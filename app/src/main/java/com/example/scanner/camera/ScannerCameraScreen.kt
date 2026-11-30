@@ -10,6 +10,7 @@ import android.net.Uri
 import android.provider.Settings
 import android.util.Size
 import android.view.HapticFeedbackConstants
+import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -105,12 +106,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.scanner.model.CameraAccessState
 import com.example.scanner.model.ScanQuad
@@ -476,8 +479,12 @@ private fun LiveCameraCaptureView(
 
     val previewView = remember {
         PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FIT_CENTER
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
         }
     }
 
@@ -485,6 +492,17 @@ private fun LiveCameraCaptureView(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var focusRingPos by remember { mutableStateOf<Offset?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
+    var isPreviewStreaming by remember { mutableStateOf(false) }
+
+    DisposableEffect(previewView, lifecycleOwner) {
+        val streamObserver = Observer<PreviewView.StreamState> { st ->
+            isPreviewStreaming = (st == PreviewView.StreamState.STREAMING)
+        }
+        previewView.previewStreamState.observe(lifecycleOwner, streamObserver)
+        onDispose {
+            previewView.previewStreamState.removeObserver(streamObserver)
+        }
+    }
 
     fun triggerCapture() {
         val cap = imageCapture ?: return
@@ -525,91 +543,114 @@ private fun LiveCameraCaptureView(
         }
     }
 
-    // Bind / re-bind CameraX use cases cleanly on lens change and release on exit
-    DisposableEffect(lifecycleOwner, uiState.isFrontCamera) {
+    // Bind / re-bind CameraX use cases cleanly after PreviewView attaches, and unbind on leave
+    DisposableEffect(lifecycleOwner, uiState.isFrontCamera, previewView) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var providerRef: ProcessCameraProvider? = null
+        var disposed = false
 
         val listener = Runnable {
-            runCatching {
-                val provider = cameraProviderFuture.get()
-                providerRef = provider
-                val hasBack = runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false)
-                val hasFront = runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
-                if (!hasBack && !hasFront) {
-                    scannerVm.setCameraAccessState(CameraAccessState.NO_CAMERA)
-                    return@Runnable
-                }
-
-                val selector = if (uiState.isFrontCamera && hasFront) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else if (hasBack) {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                }
-
-                val captureResSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(
-                        ResolutionStrategy(Size(1920, 1440), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
-                    )
-                    .build()
-
-                val analysisResSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                    .setResolutionStrategy(
-                        ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
-                    )
-                    .build()
-
-                val preview = Preview.Builder()
-                    .setResolutionSelector(captureResSelector)
-                    .build()
-                    .also { it.surfaceProvider = previewView.surfaceProvider }
-
-                val capture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    .setResolutionSelector(captureResSelector)
-                    .build()
-
-                val analysis = ImageAnalysis.Builder()
-                    .setResolutionSelector(analysisResSelector)
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                    .also { analyzerUseCase ->
-                        analyzerUseCase.setAnalyzer(cameraExecutor) { proxy ->
-                            scannerVm.analyzeCameraFrame(proxy)
-                        }
+            if (disposed) return@Runnable
+            previewView.post {
+                if (disposed) return@post
+                runCatching {
+                    val provider = cameraProviderFuture.get()
+                    providerRef = provider
+                    val hasBack = runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false)
+                    val hasFront = runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
+                    if (!hasBack && !hasFront) {
+                        scannerVm.setCameraAccessState(CameraAccessState.NO_CAMERA)
+                        return@post
                     }
 
-                provider.unbindAll()
-                val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
-                boundCamera = cam
-                imageCapture = capture
+                    val selector = if (uiState.isFrontCamera && hasFront) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else if (hasBack) {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
 
-                val zoom = cam.cameraInfo.zoomState.value
-                scannerVm.updateHardwareCapabilities(
-                    hasFlash = cam.cameraInfo.hasFlashUnit(),
-                    hasFront = hasFront && hasBack,
-                    minZoom = zoom?.minZoomRatio ?: 1f,
-                    maxZoom = zoom?.maxZoomRatio ?: 4f
-                )
-            }.onFailure { err ->
-                val msg = err.message.orEmpty()
-                if (msg.contains("in use", ignoreCase = true) || msg.contains("CAMERA_IN_USE", ignoreCase = true)) {
-                    scannerVm.setCameraAccessState(CameraAccessState.CAMERA_BUSY, msg)
-                } else {
-                    scannerVm.setCameraAccessState(CameraAccessState.ERROR, msg)
+                    val previewResSelector = ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                        .build()
+
+                    val captureResSelector = ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(1920, 1440),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                            )
+                        )
+                        .build()
+
+                    val analysisResSelector = ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(640, 480),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                            )
+                        )
+                        .build()
+
+                    val preview = Preview.Builder()
+                        .setResolutionSelector(previewResSelector)
+                        .build()
+                        .also { it.surfaceProvider = previewView.surfaceProvider }
+
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setResolutionSelector(captureResSelector)
+                        .build()
+
+                    val analysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(analysisResSelector)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also { analyzerUseCase ->
+                            analyzerUseCase.setAnalyzer(cameraExecutor) { proxy ->
+                                scannerVm.analyzeCameraFrame(proxy)
+                            }
+                        }
+
+                    provider.unbindAll()
+                    val cam = try {
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
+                    } catch (_: IllegalArgumentException) {
+                        // Fallback for LIMITED/LEGACY devices that cannot run all 3 concurrent streams
+                        provider.unbindAll()
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                    }
+                    boundCamera = cam
+                    imageCapture = capture
+
+                    val zoom = cam.cameraInfo.zoomState.value
+                    scannerVm.updateHardwareCapabilities(
+                        hasFlash = cam.cameraInfo.hasFlashUnit(),
+                        hasFront = hasFront && hasBack,
+                        minZoom = zoom?.minZoomRatio ?: 1f,
+                        maxZoom = zoom?.maxZoomRatio ?: 4f
+                    )
+                }.onFailure { err ->
+                    val msg = err.message.orEmpty()
+                    if (msg.contains("in use", ignoreCase = true) || msg.contains("CAMERA_IN_USE", ignoreCase = true)) {
+                        scannerVm.setCameraAccessState(CameraAccessState.CAMERA_BUSY, msg)
+                    } else {
+                        scannerVm.setCameraAccessState(CameraAccessState.ERROR, msg)
+                    }
                 }
             }
         }
         cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
 
         onDispose {
+            disposed = true
             runCatching { providerRef?.unbindAll() }
             boundCamera = null
             imageCapture = null
+            isPreviewStreaming = false
         }
     }
 
@@ -680,13 +721,21 @@ private fun LiveCameraCaptureView(
                     }
             ) {
                 AndroidView(
-                    factory = {
-                        previewView.apply {
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                        }
-                    },
+                    factory = { previewView },
                     modifier = Modifier.fillMaxSize()
                 )
+
+                if (!isPreviewStreaming) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            color = BurntOrange,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
 
                 // Live Grid + Detected Document Quadrilateral + Focus Ring Canvas
                 val smoothAutoProgress by animateFloatAsState(
@@ -785,14 +834,19 @@ private fun LiveCameraCaptureView(
                 Surface(
                     color = Color.Black.copy(alpha = 0.65f),
                     shape = RoundedCornerShape(99.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 8.dp)
                 ) {
                     Text(
                         text = uiState.guidance.message,
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        maxLines = 1
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
                 }
 

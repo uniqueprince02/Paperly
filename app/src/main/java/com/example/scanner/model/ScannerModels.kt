@@ -106,11 +106,11 @@ enum class CameraAccessState {
 }
 
 enum class CameraGuidance(val message: String) {
-    PLACE_DOC("Place the document on a dark flat surface in good light"),
-    MOVE_CLOSER("Move closer to fill the frame"),
+    PLACE_DOC("Align document inside frame"),
+    MOVE_CLOSER("Move closer to fill frame"),
     HOLD_STEADY("Hold steady..."),
     DOC_DETECTED("Document detected"),
-    LOW_LIGHT("Low light, turn on flash")
+    LOW_LIGHT("Low light — try Flash")
 }
 
 enum class ScanExportFormat(val label: String, val ext: String) {

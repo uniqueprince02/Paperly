@@ -1,10 +1,6 @@
 package com.example.scanner.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -81,59 +77,53 @@ fun DocumentScannerScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = uiState.step,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "scannerStepTransition"
-        ) { step ->
-            when (step) {
-                ScannerStep.PRE_PERMISSION, ScannerStep.CAMERA -> {
-                    ScannerCameraStepScreen(
-                        uiState = uiState,
-                        scannerVm = scannerVm,
-                        onClose = handleExitRequest
-                    )
-                }
-                ScannerStep.CROP_REVIEW -> {
-                    ScannerCropStepScreen(
-                        uiState = uiState,
-                        scannerVm = scannerVm
-                    )
-                }
-                ScannerStep.ENHANCE -> {
-                    ScannerEnhanceStepScreen(
-                        uiState = uiState,
-                        scannerVm = scannerVm,
-                        onAddMorePages = { scannerVm.navigateToStep(ScannerStep.CAMERA) },
-                        onBack = { scannerVm.navigateToStep(ScannerStep.CAMERA) }
-                    )
-                }
-                ScannerStep.EXPORT -> {
-                    ScannerExportStepScreen(
-                        uiState = uiState,
-                        scannerVm = scannerVm,
-                        returnToImagesToPdf = returnToImagesToPdf,
-                        onSaveToDevice = { file, name, mime ->
-                            mainVm.requestSaveAs(file, name, mime)
-                        },
-                        onShareFile = { file, ext ->
-                            mainVm.shareFile(file, ext)
-                        },
-                        onSendToPdfTool = { file, name, tab ->
-                            scannerVm.clearSession()
-                            onOpenPdfTool(file, name, tab)
-                        },
-                        onSendToMergePdf = { file, name ->
-                            scannerVm.clearSession()
-                            onOpenMergeTool(file, name)
-                        },
-                        onSendToImagesToPdf = { files ->
-                            scannerVm.clearSession()
-                            onOpenImagesToPdfTool(files)
-                        },
-                        onBackToEnhance = { scannerVm.navigateToStep(ScannerStep.ENHANCE) }
-                    )
-                }
+        when (uiState.step) {
+            ScannerStep.PRE_PERMISSION, ScannerStep.CAMERA -> {
+                ScannerCameraStepScreen(
+                    uiState = uiState,
+                    scannerVm = scannerVm,
+                    onClose = handleExitRequest
+                )
+            }
+            ScannerStep.CROP_REVIEW -> {
+                ScannerCropStepScreen(
+                    uiState = uiState,
+                    scannerVm = scannerVm
+                )
+            }
+            ScannerStep.ENHANCE -> {
+                ScannerEnhanceStepScreen(
+                    uiState = uiState,
+                    scannerVm = scannerVm,
+                    onAddMorePages = { scannerVm.navigateToStep(ScannerStep.CAMERA) },
+                    onBack = { scannerVm.navigateToStep(ScannerStep.CAMERA) }
+                )
+            }
+            ScannerStep.EXPORT -> {
+                ScannerExportStepScreen(
+                    uiState = uiState,
+                    scannerVm = scannerVm,
+                    returnToImagesToPdf = returnToImagesToPdf,
+                    onSaveToDevice = { file, name, mime ->
+                        mainVm.requestSaveAs(file, name, mime)
+                    },
+                    onShareFile = { file, ext ->
+                        mainVm.shareFile(file, ext)
+                    },
+                    onSendToPdfTool = { file, name, tab ->
+                        scannerVm.clearSession()
+                        onOpenPdfTool(file, name, tab)
+                    },
+                    onSendToMergePdf = { file, name ->
+                        scannerVm.clearSession()
+                        onOpenMergeTool(file, name)
+                    },
+                    onSendToImagesToPdf = { files ->
+                        scannerVm.clearSession()
+                        onOpenImagesToPdfTool(files)
+                    },
+                    onBackToEnhance = { scannerVm.navigateToStep(ScannerStep.ENHANCE) }
+                )
             }
         }
 
