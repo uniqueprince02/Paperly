@@ -1,28 +1,44 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -52,24 +68,111 @@ import com.example.viewmodel.MainNavEvent
 import com.example.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
+
+    private val mainVm: MainViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent {
-            PaperlyRootApp()
+        val launchedFromExternalIntent = intent?.action in listOf(
+            Intent.ACTION_VIEW,
+            Intent.ACTION_SEND,
+            Intent.ACTION_SEND_MULTIPLE
+        )
+        if (launchedFromExternalIntent) {
+            mainVm.handleIncomingIntent(intent)
         }
+        setContent {
+            PaperlyRootApp(
+                mainVm = mainVm,
+                launchedFromExternalIntent = launchedFromExternalIntent
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        mainVm.handleIncomingIntent(intent)
     }
 }
 
 @Composable
-fun PaperlyRootApp(mainVm: MainViewModel = viewModel()) {
+fun PaperlyRootApp(
+    mainVm: MainViewModel,
+    launchedFromExternalIntent: Boolean = false
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val recentFiles by mainVm.recentFiles.collectAsStateWithLifecycle()
     val progress by mainVm.progress.collectAsStateWithLifecycle()
     val pendingExport by mainVm.pendingExport.collectAsStateWithLifecycle()
 
+    val storageGranted by mainVm.storagePermissionGranted.collectAsStateWithLifecycle()
+    val deviceDocuments by mainVm.deviceDocuments.collectAsStateWithLifecycle()
+    val isScanningDocs by mainVm.isScanningDocs.collectAsStateWithLifecycle()
+    val docFilterCategory by mainVm.docFilterCategory.collectAsStateWithLifecycle()
+    val docSearchQuery by mainVm.docSearchQuery.collectAsStateWithLifecycle()
+
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        mainVm.refreshStorageAndScan()
+        if (!granted) {
+            mainVm.showToast("Storage permission denied. You can still open files with Open File.")
+        }
+    }
+
+    val allFilesSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        mainVm.refreshStorageAndScan()
+    }
+
+    val requestStoragePermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            runCatching {
+                allFilesSettingsLauncher.launch(appIntent)
+            }.onFailure {
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                allFilesSettingsLauncher.launch(fallback)
+            }
+        } else {
+            legacyStorageLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    var askedInitialPermission by rememberSaveable { mutableStateOf(false) }
+    var showStoragePromptDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(storageGranted, launchedFromExternalIntent) {
+        if (!launchedFromExternalIntent && !storageGranted && !askedInitialPermission) {
+            askedInitialPermission = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                showStoragePromptDialog = true
+            } else {
+                legacyStorageLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mainVm.refreshStorageAndScan()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val openSinglePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -136,6 +239,29 @@ fun PaperlyRootApp(mainVm: MainViewModel = viewModel()) {
     }
 
     PaperlyTheme(themeMode = settings.themeMode) {
+        if (showStoragePromptDialog && !storageGranted) {
+            AlertDialog(
+                onDismissRequest = { showStoragePromptDialog = false },
+                title = { Text("Allow Device Storage Access") },
+                text = {
+                    Text("Paperly needs storage access to scan and list all PDF, DOCX, XLSX, PPTX, TXT, and other documents stored on your device.")
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showStoragePromptDialog = false
+                        requestStoragePermission()
+                    }) {
+                        Text("Allow")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showStoragePromptDialog = false }) {
+                        Text("Not Now")
+                    }
+                }
+            )
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             NavHost(
                 navController = navController,
@@ -145,6 +271,16 @@ fun PaperlyRootApp(mainVm: MainViewModel = viewModel()) {
                     HomeScreen(
                         settings = settings,
                         recentFiles = recentFiles,
+                        storagePermissionGranted = storageGranted,
+                        isScanningDocs = isScanningDocs,
+                        deviceDocuments = deviceDocuments,
+                        docFilterCategory = docFilterCategory,
+                        docSearchQuery = docSearchQuery,
+                        onRequestStoragePermission = requestStoragePermission,
+                        onRefreshDocuments = { mainVm.refreshStorageAndScan() },
+                        onSelectDocFilter = { mainVm.setDocFilterCategory(it) },
+                        onDocSearchChange = { mainVm.setDocSearchQuery(it) },
+                        onOpenDeviceDocument = { mainVm.openDeviceDocument(it) },
                         onOpenSingleFile = { openSinglePicker.launch(arrayOf("*/*")) },
                         onOpenMultipleFiles = { openMultiplePicker.launch(arrayOf("*/*")) },
                         onPickImagesForPdf = {

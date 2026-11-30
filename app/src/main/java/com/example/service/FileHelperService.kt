@@ -107,6 +107,16 @@ class FileHelperService(private val context: Context) {
         dest
     }
 
+    suspend fun copyLocalFileToTempFile(source: File, preferredName: String): File = withContext(Dispatchers.IO) {
+        val safeName = preferredName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dest = File(workspaceDir(), "${UUID.randomUUID().toString().take(8)}_$safeName")
+        source.copyTo(dest, overwrite = true)
+        if (dest.length() == 0L) {
+            throw IllegalStateException("The selected file appears to be empty.")
+        }
+        dest
+    }
+
     suspend fun writeFileToUri(source: File, targetUri: Uri) = withContext(Dispatchers.IO) {
         context.contentResolver.openOutputStream(targetUri)?.use { output ->
             source.inputStream().use { input ->

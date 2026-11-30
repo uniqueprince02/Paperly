@@ -345,3 +345,23 @@ data class DiffLine(
     val text: String,
     val kind: DiffKind
 )
+
+enum class DocumentFilterCategory(val label: String) {
+    ALL("All"),
+    PDF("PDF"),
+    DOCX("DOCX"),
+    SHEETS("Sheets"),
+    SLIDES("Slides"),
+    TEXT("Text")
+}
+
+data class DeviceDocumentItem(
+    val id: String,
+    val name: String,
+    val path: String,
+    val folderName: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val docType: DocType
+)
+

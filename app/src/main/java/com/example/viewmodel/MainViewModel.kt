@@ -1,7 +1,9 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.PreferencesRepository
@@ -11,8 +13,10 @@ import com.example.model.BatchItemStatus
 import com.example.model.BatchOperationType
 import com.example.model.BatchQueueItem
 import com.example.model.CompressionMode
+import com.example.model.DeviceDocumentItem
 import com.example.model.DiffLine
 import com.example.model.DocType
+import com.example.model.DocumentFilterCategory
 import com.example.model.ImageEditConfig
 import com.example.model.OcrLanguage
 import com.example.model.OperationProgress
@@ -21,6 +25,7 @@ import com.example.model.RecentFileItem
 import com.example.model.RichBlock
 import com.example.model.RichBlockType
 import com.example.model.ThemeMode
+import com.example.service.DeviceDocumentScanner
 import com.example.service.DocxService
 import com.example.service.FileHelperService
 import com.example.service.ImageService
@@ -31,12 +36,12 @@ import com.example.service.SpreadsheetService
 import com.example.service.TextCodeService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -56,6 +61,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val prefsRepo = PreferencesRepository(application)
     val fileHelper = FileHelperService(application)
+    val documentScanner = DeviceDocumentScanner(application)
     val ocrService = OcrService()
     val pdfService = PdfService(ocrService)
     val docxService = DocxService()
@@ -76,11 +82,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _progress = MutableStateFlow<OperationProgress?>(null)
     val progress: StateFlow<OperationProgress?> = _progress.asStateFlow()
 
-    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val toastMessage = _toastMessage.asSharedFlow()
+    private val _toastMessage = Channel<String>(Channel.BUFFERED)
+    val toastMessage = _toastMessage.receiveAsFlow()
 
-    private val _navEvents = MutableSharedFlow<MainNavEvent>(extraBufferCapacity = 4)
-    val navEvents = _navEvents.asSharedFlow()
+    private val _navEvents = Channel<MainNavEvent>(Channel.BUFFERED)
+    val navEvents = _navEvents.receiveAsFlow()
 
     private val _pendingExport = MutableStateFlow<PendingExport?>(null)
     val pendingExport: StateFlow<PendingExport?> = _pendingExport.asStateFlow()
@@ -103,10 +109,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _diffFileNames = MutableStateFlow<Pair<String, String>>("" to "")
     val diffFileNames: StateFlow<Pair<String, String>> = _diffFileNames.asStateFlow()
 
+    // Device Storage Documents state
+    private val _storagePermissionGranted = MutableStateFlow(documentScanner.hasStoragePermission())
+    val storagePermissionGranted: StateFlow<Boolean> = _storagePermissionGranted.asStateFlow()
+
+    private val _deviceDocuments = MutableStateFlow<List<DeviceDocumentItem>>(emptyList())
+    val deviceDocuments: StateFlow<List<DeviceDocumentItem>> = _deviceDocuments.asStateFlow()
+
+    private val _isScanningDocs = MutableStateFlow(false)
+    val isScanningDocs: StateFlow<Boolean> = _isScanningDocs.asStateFlow()
+
+    private val _docFilterCategory = MutableStateFlow(DocumentFilterCategory.ALL)
+    val docFilterCategory: StateFlow<DocumentFilterCategory> = _docFilterCategory.asStateFlow()
+
+    private val _docSearchQuery = MutableStateFlow("")
+    val docSearchQuery: StateFlow<String> = _docSearchQuery.asStateFlow()
+
     private var activeJob: Job? = null
 
+    init {
+        if (_storagePermissionGranted.value) {
+            refreshStorageAndScan()
+        }
+    }
+
+    fun refreshStorageAndScan() {
+        val granted = documentScanner.hasStoragePermission()
+        _storagePermissionGranted.value = granted
+        if (!granted) {
+            _deviceDocuments.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _isScanningDocs.value = true
+            runCatching {
+                documentScanner.scanAllDocuments()
+            }.onSuccess { docs ->
+                _deviceDocuments.value = docs
+            }.onFailure {
+                showToast("Could not scan device documents.")
+            }
+            _isScanningDocs.value = false
+        }
+    }
+
+    fun setDocFilterCategory(category: DocumentFilterCategory) {
+        _docFilterCategory.value = category
+    }
+
+    fun setDocSearchQuery(query: String) {
+        _docSearchQuery.value = query
+    }
+
+    fun openDeviceDocument(item: DeviceDocumentItem) {
+        viewModelScope.launch {
+            _progress.value = OperationProgress("Opening document", item.name, null, false)
+            try {
+                val src = File(item.path)
+                val localFile = fileHelper.copyLocalFileToTempFile(src, item.name)
+                val session = ActiveDocumentSession(
+                    fileName = item.name,
+                    workingFile = localFile,
+                    docType = item.docType,
+                    sizeBytes = item.sizeBytes,
+                    sourceUri = Uri.fromFile(src),
+                    isDirty = false
+                )
+                _activeSession.value = session
+                prefsRepo.addRecentFile(
+                    RecentFileItem(
+                        name = item.name,
+                        sizeBytes = item.sizeBytes,
+                        docType = item.docType,
+                        uriString = Uri.fromFile(src).toString()
+                    )
+                )
+                _navEvents.trySend(MainNavEvent.OpenWorkspace(item.docType))
+            } catch (e: Exception) {
+                showToast(e.message ?: "Unable to open ${item.name}.")
+            } finally {
+                _progress.value = null
+            }
+        }
+    }
+
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                if (uri != null) openSingleUri(uri)
+            }
+            Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                if (uri != null) openSingleUri(uri)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (!uris.isNullOrEmpty()) openMultipleUris(uris)
+            }
+        }
+    }
+
     fun showToast(msg: String) {
-        _toastMessage.tryEmit(msg)
+        _toastMessage.trySend(msg)
     }
 
     fun cancelActiveTask() {
@@ -168,7 +275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         uriString = uri.toString()
                     )
                 )
-                _navEvents.tryEmit(MainNavEvent.OpenWorkspace(inspected.docType))
+                _navEvents.trySend(MainNavEvent.OpenWorkspace(inspected.docType))
             } catch (e: Exception) {
                 showToast(e.message ?: "Could not open ${inspected.name}.")
             } finally {
@@ -191,12 +298,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pdfs.size == inspected.size -> {
                     val copied = pdfs.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
                     _mergeList.value = copied
-                    _navEvents.tryEmit(MainNavEvent.OpenTools("MERGE"))
+                    _navEvents.trySend(MainNavEvent.OpenTools("MERGE"))
                 }
                 images.size == inspected.size -> {
                     val copied = images.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
                     _imagesForPdf.value = copied
-                    _navEvents.tryEmit(MainNavEvent.OpenTools("IMAGES_TO_PDF"))
+                    _navEvents.trySend(MainNavEvent.OpenTools("IMAGES_TO_PDF"))
                 }
                 else -> {
                     _batchItems.value = inspected
@@ -207,7 +314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (_batchItems.value.isEmpty()) {
                         showToast("None of the selected files are in a supported format.")
                     } else {
-                        _navEvents.tryEmit(MainNavEvent.OpenTools("BATCH"))
+                        _navEvents.trySend(MainNavEvent.OpenTools("BATCH"))
                     }
                 }
             }
@@ -231,7 +338,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sizeBytes = file.length(),
                 isDirty = true
             )
-            _navEvents.tryEmit(MainNavEvent.OpenWorkspace(DocType.DOCX))
+            _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.DOCX))
         }
     }
 
@@ -246,7 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sizeBytes = file.length(),
                 isDirty = true
             )
-            _navEvents.tryEmit(MainNavEvent.OpenWorkspace(DocType.MD))
+            _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.MD))
         }
     }
 

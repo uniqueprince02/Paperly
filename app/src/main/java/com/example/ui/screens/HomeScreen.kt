@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
@@ -37,18 +39,24 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,6 +77,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppSettings
+import com.example.model.DeviceDocumentItem
+import com.example.model.DocType
+import com.example.model.DocumentFilterCategory
 import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
 import com.example.service.FileHelperService
@@ -87,6 +98,16 @@ data class ToolShortcut(
 fun HomeScreen(
     settings: AppSettings,
     recentFiles: List<RecentFileItem>,
+    storagePermissionGranted: Boolean,
+    isScanningDocs: Boolean,
+    deviceDocuments: List<DeviceDocumentItem>,
+    docFilterCategory: DocumentFilterCategory,
+    docSearchQuery: String,
+    onRequestStoragePermission: () -> Unit,
+    onRefreshDocuments: () -> Unit,
+    onSelectDocFilter: (DocumentFilterCategory) -> Unit,
+    onDocSearchChange: (String) -> Unit,
+    onOpenDeviceDocument: (DeviceDocumentItem) -> Unit,
     onOpenSingleFile: () -> Unit,
     onOpenMultipleFiles: () -> Unit,
     onPickImagesForPdf: () -> Unit,
@@ -230,6 +251,150 @@ fun HomeScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // All Device Documents Section
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Storage,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (storagePermissionGranted) "All Documents (${deviceDocuments.size})" else "Device Documents",
+                                style = MaterialTheme.typography.headlineSmall
+                            )
+                        }
+                        if (storagePermissionGranted) {
+                            IconButton(
+                                onClick = onRefreshDocuments,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Rescan device documents")
+                            }
+                        }
+                    }
+                }
+
+                if (!storagePermissionGranted) {
+                    item {
+                        Card(
+                            shape = MaterialTheme.shapes.large,
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    "Allow Device Storage Access",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "Grant storage permission so Paperly can find and list all PDF, DOCX, XLSX, CSV, PPTX, TXT, MD, JSON, and HTML documents on your phone.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = onRequestStoragePermission,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_grant_storage_button")
+                                ) {
+                                    Text("Allow Storage Permission")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = docSearchQuery,
+                                onValueChange = onDocSearchChange,
+                                placeholder = { Text("Search documents by name or folder...") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                DocumentFilterCategory.entries.forEach { cat ->
+                                    FilterChip(
+                                        selected = docFilterCategory == cat,
+                                        onClick = { onSelectDocFilter(cat) },
+                                        label = { Text(cat.label) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val filteredDocs = deviceDocuments.filter { doc ->
+                        val matchesCat = when (docFilterCategory) {
+                            DocumentFilterCategory.ALL -> true
+                            DocumentFilterCategory.PDF -> doc.docType == DocType.PDF
+                            DocumentFilterCategory.DOCX -> doc.docType == DocType.DOCX
+                            DocumentFilterCategory.SHEETS -> doc.docType == DocType.XLSX || doc.docType == DocType.CSV
+                            DocumentFilterCategory.SLIDES -> doc.docType == DocType.PPTX
+                            DocumentFilterCategory.TEXT -> doc.docType in listOf(DocType.TXT, DocType.MD, DocType.JSON, DocType.HTML)
+                        }
+                        val matchesQuery = docSearchQuery.isBlank() ||
+                            doc.name.contains(docSearchQuery, ignoreCase = true) ||
+                            doc.folderName.contains(docSearchQuery, ignoreCase = true)
+                        matchesCat && matchesQuery
+                    }
+
+                    if (isScanningDocs) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Text("Scanning device storage...", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    } else if (filteredDocs.isEmpty()) {
+                        item {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                shape = MaterialTheme.shapes.large,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                EmptyStateView(
+                                    icon = Icons.Default.FolderOpen,
+                                    title = "No matching documents found",
+                                    subtitle = "Try another filter or open any document directly using Open File above."
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredDocs, key = { it.id }) { doc ->
+                            DeviceDocumentCard(doc = doc, onClick = { onOpenDeviceDocument(doc) })
                         }
                     }
                 }
@@ -544,3 +709,64 @@ private fun RecentFileCard(
         }
     }
 }
+
+@Composable
+private fun DeviceDocumentCard(
+    doc: DeviceDocumentItem,
+    onClick: () -> Unit
+) {
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onClick)
+            .minimumInteractiveComponentSize()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        doc.docType.badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    doc.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${doc.folderName} • ${FileHelperService.formatBytes(doc.sizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                Icons.Default.Description,
+                contentDescription = "Open ${doc.name}",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
