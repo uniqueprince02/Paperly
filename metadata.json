@@ -1,0 +1,6 @@
+{
+  "name": "Paperly",
+  "description": "Every document, made simple. On-device document viewer, editor, compressor, converter, and OCR studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

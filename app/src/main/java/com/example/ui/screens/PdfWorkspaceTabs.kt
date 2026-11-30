@@ -1,0 +1,819 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.model.CompressionMode
+import com.example.model.OcrLanguage
+import com.example.model.PdfMetadataInfo
+import com.example.service.FileHelperService
+import com.example.ui.components.EmptyStateView
+import com.example.viewmodel.MainViewModel
+import com.example.viewmodel.PdfUiState
+import com.example.viewmodel.PdfWorkspaceViewModel
+import kotlin.math.roundToInt
+
+@Composable
+fun PdfPagesTab(
+    state: PdfUiState,
+    pdfVm: PdfWorkspaceViewModel,
+    mainVm: MainViewModel
+) {
+    var showSplitDialog by remember { mutableStateOf(false) }
+    var splitEveryN by remember { mutableStateOf("2") }
+    var splitRange by remember { mutableStateOf("") }
+
+    if (showSplitDialog) {
+        AlertDialog(
+            onDismissRequest = { showSplitDialog = false },
+            title = { Text("Split PDF to ZIP") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Provide a page range (e.g. 1-3, 5) OR split every N pages:")
+                    OutlinedTextField(
+                        value = splitRange,
+                        onValueChange = { splitRange = it },
+                        label = { Text("Page range (optional)") },
+                        placeholder = { Text("e.g. 1-3, 5") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = splitEveryN,
+                        onValueChange = { splitEveryN = it.filter { c -> c.isDigit() } },
+                        label = { Text("Or split every N pages") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val src = state.currentFile ?: return@Button
+                    showSplitDialog = false
+                    mainVm.runTask("Splitting PDF", "Creating ZIP archive...") {
+                        val outZip = mainVm.fileHelper.createTempFile("split_pages", "zip")
+                        mainVm.pdfService.splitPdfToZip(
+                            src,
+                            splitEveryN.toIntOrNull() ?: 1,
+                            splitRange.ifBlank { null },
+                            outZip
+                        )
+                        mainVm.requestSaveAs(
+                            outZip,
+                            FileHelperService.suggestOutputName(state.fileName, "split", "zip"),
+                            "application/zip"
+                        )
+                    }
+                }) { Text("Split & Save ZIP") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSplitDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = { pdfVm.rotateSelectedOrCurrent(90) }) {
+                    Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Rotate")
+                }
+                OutlinedButton(
+                    onClick = { pdfVm.deleteSelectedPages() },
+                    enabled = state.selectedPages.isNotEmpty()
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete (${state.selectedPages.size})")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val src = state.currentFile ?: return@OutlinedButton
+                        val sel = state.selectedPages.toList()
+                        if (sel.isEmpty()) {
+                            mainVm.showToast("Select pages first.")
+                            return@OutlinedButton
+                        }
+                        mainVm.runTask("Extracting Pages", "Building new PDF...") {
+                            val out = mainVm.fileHelper.createTempFile("extracted", "pdf")
+                            mainVm.pdfService.extractSelectedPages(src, sel, out)
+                            mainVm.requestSaveAs(
+                                out,
+                                FileHelperService.suggestOutputName(state.fileName, "extracted", "pdf"),
+                                "application/pdf"
+                            )
+                        }
+                    },
+                    enabled = state.selectedPages.isNotEmpty()
+                ) {
+                    Text("Extract")
+                }
+                OutlinedButton(onClick = { showSplitDialog = true }) {
+                    Icon(Icons.Default.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Split ZIP")
+                }
+                OutlinedButton(onClick = {
+                    pdfVm.commitPageChanges(
+                        insertBlankAfter = state.pageOrder.lastOrNull(),
+                        onCommitted = { f ->
+                            mainVm.updateActiveSessionFile(f)
+                            mainVm.showToast("Blank page inserted")
+                        },
+                        onError = { mainVm.showToast(it) }
+                    )
+                }) {
+                    Icon(Icons.Default.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("+ Blank")
+                }
+                Button(onClick = {
+                    pdfVm.commitPageChanges(
+                        onCommitted = { f ->
+                            mainVm.updateActiveSessionFile(f)
+                            mainVm.showToast("Page changes applied")
+                        },
+                        onError = { mainVm.showToast(it) }
+                    )
+                }) {
+                    Text("Apply Order")
+                }
+            }
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(140.dp),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(state.pageOrder) { pos, origIndex ->
+                val isSelected = origIndex in state.selectedPages
+                val rot = state.pageRotations[origIndex] ?: 0
+                val bmp by produceState<Bitmap?>(initialValue = null, origIndex, state.currentFile) {
+                    value = pdfVm.getOrRenderPage(origIndex, 320, false)
+                }
+
+                Card(
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.clickable { pdfVm.toggleSelectPage(origIndex) }
+                ) {
+                    Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(145.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (bmp != null && !bmp!!.isRecycled) {
+                                Image(
+                                    bitmap = bmp!!.asImageBitmap(),
+                                    contentDescription = "Page ${origIndex + 1}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { rotationZ = rot.toFloat() }
+                                )
+                            }
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { pdfVm.toggleSelectPage(origIndex) },
+                                modifier = Modifier.align(Alignment.TopEnd)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("Page ${pos + 1} (orig ${origIndex + 1})", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            IconButton(
+                                onClick = { pdfVm.movePage(pos, pos - 1) },
+                                enabled = pos > 0,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Move left", modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { pdfVm.duplicatePage(origIndex) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate page", modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = { pdfVm.movePage(pos, pos + 1) },
+                                enabled = pos < state.pageOrder.lastIndex,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Move right", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PdfFormsTab(
+    state: PdfUiState,
+    pdfVm: PdfWorkspaceViewModel,
+    mainVm: MainViewModel
+) {
+    var flatten by remember { mutableStateOf(false) }
+
+    if (state.acroFormFields.isEmpty()) {
+        EmptyStateView(
+            icon = Icons.Default.CheckBox,
+            title = "No AcroForm fields detected",
+            subtitle = "This PDF doesn't contain interactive form fields. You can still use the Edit tab to add text boxes or signatures anywhere."
+        )
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(state.acroFormFields) { _, field ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(field.fullyQualifiedName, style = MaterialTheme.typography.titleSmall)
+                        Text(field.fieldType, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (field.fieldType == "Checkbox") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = field.isChecked,
+                                    onCheckedChange = { checked ->
+                                        pdfVm.updateFormField(field.fullyQualifiedName, if (checked) "Yes" else "Off", checked)
+                                    }
+                                )
+                                Text(if (field.isChecked) "Checked" else "Unchecked")
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = field.value,
+                                onValueChange = { pdfVm.updateFormField(field.fullyQualifiedName, it, false) },
+                                label = { Text("Field value") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = flatten, onCheckedChange = { flatten = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("Flatten fields", style = MaterialTheme.typography.bodyMedium)
+                }
+                Button(onClick = {
+                    pdfVm.saveFormFields(
+                        flatten = flatten,
+                        onSaved = { f ->
+                            mainVm.updateActiveSessionFile(f)
+                            mainVm.showToast("Form fields saved!")
+                        },
+                        onError = { mainVm.showToast(it) }
+                    )
+                }) {
+                    Text("Save Form")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PdfTextOcrTab(
+    state: PdfUiState,
+    pdfVm: PdfWorkspaceViewModel,
+    mainVm: MainViewModel,
+    defaultLanguage: OcrLanguage
+) {
+    val context = LocalContext.current
+    var selectedLang by remember { mutableStateOf(defaultLanguage) }
+    var searchInText by remember { mutableStateOf("") }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // OCR Banner if no text layer or user wants OCR
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = if (!state.hasTextLayer) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (!state.hasTextLayer) "No selectable text layer detected (scanned PDF)"
+                    else "On-Device OCR & Text Export",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OcrLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = selectedLang == lang,
+                            onClick = { selectedLang = lang },
+                            label = { Text(lang.label) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { pdfVm.runOcrOnPdf(selectedLang, makeSearchablePdf = false, mainVm = mainVm) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Run OCR")
+                    }
+                    Button(
+                        onClick = { pdfVm.runOcrOnPdf(selectedLang, makeSearchablePdf = true, mainVm = mainVm) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Make Searchable")
+                    }
+                }
+            }
+        }
+
+        // Actions: Copy, Export TXT, Export MD
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val allText = state.extractedPagesText.joinToString("\n\n")
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("PDF Text", allText))
+                    mainVm.showToast("Copied extracted text to clipboard")
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Copy All")
+            }
+            OutlinedButton(
+                onClick = {
+                    val f = mainVm.fileHelper.createTempFile("extracted", "txt")
+                    f.writeText(state.extractedPagesText.mapIndexed { i, t -> "--- Page ${i + 1} ---\n$t" }.joinToString("\n\n"))
+                    mainVm.requestSaveAs(f, FileHelperService.suggestOutputName(state.fileName, "text", "txt"), "text/plain")
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Export .TXT")
+            }
+            OutlinedButton(
+                onClick = {
+                    val f = mainVm.fileHelper.createTempFile("extracted", "md")
+                    f.writeText(state.extractedPagesText.mapIndexed { i, t -> "## Page ${i + 1}\n\n$t" }.joinToString("\n\n"))
+                    mainVm.requestSaveAs(f, FileHelperService.suggestOutputName(state.fileName, "text", "md"), "text/markdown")
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Export .MD")
+            }
+        }
+
+        OutlinedTextField(
+            value = searchInText,
+            onValueChange = { searchInText = it },
+            placeholder = { Text("Filter extracted pages...") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+
+        LazyColumn(
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            val filtered = state.extractedPagesText.mapIndexed { idx, txt -> idx to txt }
+                .filter { searchInText.isBlank() || it.second.contains(searchInText, ignoreCase = true) }
+            itemsIndexed(filtered) { _, (pageIdx, text) ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Page ${pageIdx + 1}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text.ifBlank { "(No text found on this page)" },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PdfCompressTab(
+    state: PdfUiState,
+    pdfVm: PdfWorkspaceViewModel,
+    mainVm: MainViewModel,
+    defaultMode: CompressionMode
+) {
+    var mode by remember { mutableStateOf(defaultMode) }
+    var dpi by remember { mutableFloatStateOf(150f) }
+    var quality by remember { mutableFloatStateOf(72f) }
+    var useTargetSize by remember { mutableStateOf(false) }
+    var targetMb by remember { mutableStateOf("1.0") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Compression Preset", style = MaterialTheme.typography.titleMedium)
+        CompressionMode.entries.forEach { m ->
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (mode == m) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+                ),
+                border = BorderStroke(1.dp, if (mode == m) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        mode = m
+                        when (m) {
+                            CompressionMode.LIGHT -> { dpi = 160f; quality = 85f }
+                            CompressionMode.BALANCED -> { dpi = 140f; quality = 70f }
+                            CompressionMode.STRONG -> { dpi = 96f; quality = 48f }
+                        }
+                    }
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(m.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(m.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        if (mode != CompressionMode.LIGHT || useTargetSize) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "Balanced/Strong modes rasterize pages to compressed JPEGs — text becomes non-selectable unless you run OCR afterward.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            Column {
+                Text("Resolution: ${dpi.roundToInt()} DPI", style = MaterialTheme.typography.labelLarge)
+                Slider(value = dpi, onValueChange = { dpi = it }, valueRange = 72f..200f)
+                Text("JPEG Quality: ${quality.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
+                Slider(value = quality, onValueChange = { quality = it }, valueRange = 20f..95f)
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Switch(checked = useTargetSize, onCheckedChange = { useTargetSize = it })
+            Text("Target max size (auto-tune)", style = MaterialTheme.typography.bodyMedium)
+        }
+        if (useTargetSize) {
+            OutlinedTextField(
+                value = targetMb,
+                onValueChange = { targetMb = it },
+                label = { Text("Target size (MB)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Button(
+            onClick = {
+                pdfVm.runCompression(
+                    mode = mode,
+                    dpi = dpi.roundToInt(),
+                    jpegQuality = quality.roundToInt(),
+                    targetSizeMb = if (useTargetSize) targetMb.toFloatOrNull() else null,
+                    mainVm = mainVm
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Compress PDF Now")
+        }
+
+        state.compressionReport?.let { report ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Compression Complete", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column {
+                            Text("Before", style = MaterialTheme.typography.labelSmall)
+                            Text(FileHelperService.formatBytes(report.originalBytes), style = MaterialTheme.typography.titleMedium)
+                        }
+                        Column {
+                            Text("After", style = MaterialTheme.typography.labelSmall)
+                            Text(FileHelperService.formatBytes(report.compressedBytes), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Column {
+                            Text("Saved", style = MaterialTheme.typography.labelSmall)
+                            Text("${report.savedPercent}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { pdfVm.applyCompressedPdf(mainVm) }, modifier = Modifier.weight(1f)) {
+                            Text("Use in Editor")
+                        }
+                        Button(
+                            onClick = {
+                                mainVm.requestSaveAs(
+                                    report.outputFile,
+                                    FileHelperService.suggestOutputName(state.fileName, "compressed", "pdf"),
+                                    "application/pdf"
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save")
+                        }
+                        IconButton(onClick = { mainVm.shareFile(report.outputFile, "pdf") }) {
+                            Icon(Icons.Default.Share, contentDescription = "Share compressed PDF")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PdfProtectTab(
+    state: PdfUiState,
+    pdfVm: PdfWorkspaceViewModel,
+    mainVm: MainViewModel
+) {
+    var newPassword by remember { mutableStateOf("") }
+    var title by remember(state.metadata) { mutableStateOf(state.metadata.title) }
+    var author by remember(state.metadata) { mutableStateOf(state.metadata.author) }
+    var subject by remember(state.metadata) { mutableStateOf(state.metadata.subject) }
+    var creator by remember(state.metadata) { mutableStateOf(state.metadata.creator) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Encrypt with Password", style = MaterialTheme.typography.titleMedium)
+                }
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = { Text("New document password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        pdfVm.protectWithPassword(newPassword, mainVm) { encryptedFile ->
+                            mainVm.requestSaveAs(
+                                encryptedFile,
+                                FileHelperService.suggestOutputName(state.fileName, "protected", "pdf"),
+                                "application/pdf"
+                            )
+                        }
+                    },
+                    enabled = newPassword.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Encrypt & Save PDF")
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Document Metadata", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text("Author") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Subject") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = creator, onValueChange = { creator = it }, label = { Text("Creator") }, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { pdfVm.saveMetadata(clearAll = true, mainVm = mainVm) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Strip All")
+                    }
+                    Button(
+                        onClick = {
+                            pdfVm.updateMetadataFields(PdfMetadataInfo(title, author, subject, creator))
+                            pdfVm.saveMetadata(clearAll = false, mainVm = mainVm)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save Metadata")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PdfConvertTab(
+    state: PdfUiState,
+    mainVm: MainViewModel
+) {
+    var asPng by remember { mutableStateOf(true) }
+    var pageRange by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("PDF to Images (ZIP)", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = asPng, onClick = { asPng = true }, label = { Text("PNG (Lossless)") })
+                    FilterChip(selected = !asPng, onClick = { asPng = false }, label = { Text("JPG (Compact)") })
+                }
+                OutlinedTextField(
+                    value = pageRange,
+                    onValueChange = { pageRange = it },
+                    label = { Text("Pages (blank = all, or e.g. 1-3, 5)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        val src = state.currentFile ?: return@Button
+                        val indices = if (pageRange.isBlank()) null else mainVm.pdfService.parsePageRanges(pageRange, state.pageCount)
+                        mainVm.runTask("Rendering Pages", "Exporting images...") { update ->
+                            val zip = mainVm.fileHelper.createTempFile("pdf_images", "zip")
+                            mainVm.pdfService.exportPagesToImagesZip(src, indices, asPng, zip) { cur, tot ->
+                                update("Rendered $cur of $tot pages...", cur.toFloat() / tot.coerceAtLeast(1))
+                            }
+                            mainVm.requestSaveAs(
+                                zip,
+                                FileHelperService.suggestOutputName(state.fileName, "images", "zip"),
+                                "application/zip"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Export Pages as ZIP")
+                }
+            }
+        }
+    }
+}

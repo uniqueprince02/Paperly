@@ -1,0 +1,519 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.PreferencesRepository
+import com.example.model.ActiveDocumentSession
+import com.example.model.AppSettings
+import com.example.model.BatchItemStatus
+import com.example.model.BatchOperationType
+import com.example.model.BatchQueueItem
+import com.example.model.CompressionMode
+import com.example.model.DiffLine
+import com.example.model.DocType
+import com.example.model.ImageEditConfig
+import com.example.model.OcrLanguage
+import com.example.model.OperationProgress
+import com.example.model.PdfPageSize
+import com.example.model.RecentFileItem
+import com.example.model.RichBlock
+import com.example.model.RichBlockType
+import com.example.model.ThemeMode
+import com.example.service.DocxService
+import com.example.service.FileHelperService
+import com.example.service.ImageService
+import com.example.service.OcrService
+import com.example.service.PdfService
+import com.example.service.PptxService
+import com.example.service.SpreadsheetService
+import com.example.service.TextCodeService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+
+sealed interface MainNavEvent {
+    data class OpenWorkspace(val docType: DocType) : MainNavEvent
+    data class OpenTools(val tool: String) : MainNavEvent
+}
+
+data class PendingExport(
+    val file: File,
+    val suggestedName: String,
+    val mimeType: String
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    val prefsRepo = PreferencesRepository(application)
+    val fileHelper = FileHelperService(application)
+    val ocrService = OcrService()
+    val pdfService = PdfService(ocrService)
+    val docxService = DocxService()
+    val spreadsheetService = SpreadsheetService()
+    val pptxService = PptxService()
+    val imageService = ImageService()
+    val textCodeService = TextCodeService()
+
+    val settings: StateFlow<AppSettings> = prefsRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val recentFiles: StateFlow<List<RecentFileItem>> = prefsRepo.recentFilesFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _activeSession = MutableStateFlow<ActiveDocumentSession?>(null)
+    val activeSession: StateFlow<ActiveDocumentSession?> = _activeSession.asStateFlow()
+
+    private val _progress = MutableStateFlow<OperationProgress?>(null)
+    val progress: StateFlow<OperationProgress?> = _progress.asStateFlow()
+
+    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastMessage = _toastMessage.asSharedFlow()
+
+    private val _navEvents = MutableSharedFlow<MainNavEvent>(extraBufferCapacity = 4)
+    val navEvents = _navEvents.asSharedFlow()
+
+    private val _pendingExport = MutableStateFlow<PendingExport?>(null)
+    val pendingExport: StateFlow<PendingExport?> = _pendingExport.asStateFlow()
+
+    // Merge PDFs state
+    private val _mergeList = MutableStateFlow<List<Pair<String, File>>>(emptyList())
+    val mergeList: StateFlow<List<Pair<String, File>>> = _mergeList.asStateFlow()
+
+    // Images to PDF state
+    private val _imagesForPdf = MutableStateFlow<List<Pair<String, File>>>(emptyList())
+    val imagesForPdf: StateFlow<List<Pair<String, File>>> = _imagesForPdf.asStateFlow()
+
+    // Batch Queue state
+    private val _batchItems = MutableStateFlow<List<BatchQueueItem>>(emptyList())
+    val batchItems: StateFlow<List<BatchQueueItem>> = _batchItems.asStateFlow()
+
+    // Diff state
+    private val _diffLines = MutableStateFlow<List<DiffLine>>(emptyList())
+    val diffLines: StateFlow<List<DiffLine>> = _diffLines.asStateFlow()
+    private val _diffFileNames = MutableStateFlow<Pair<String, String>>("" to "")
+    val diffFileNames: StateFlow<Pair<String, String>> = _diffFileNames.asStateFlow()
+
+    private var activeJob: Job? = null
+
+    fun showToast(msg: String) {
+        _toastMessage.tryEmit(msg)
+    }
+
+    fun cancelActiveTask() {
+        activeJob?.cancel()
+        _progress.value = null
+        showToast("Operation cancelled")
+    }
+
+    fun runTask(
+        title: String,
+        detail: String = "",
+        cancellable: Boolean = true,
+        block: suspend (updateProgress: (String, Float?) -> Unit) -> Unit
+    ) {
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            _progress.value = OperationProgress(title, detail, null, cancellable)
+            try {
+                block { msg, pct ->
+                    _progress.value = OperationProgress(title, msg, pct, cancellable)
+                }
+            } catch (_: CancellationException) {
+                // User cancelled
+            } catch (oom: OutOfMemoryError) {
+                showToast("File is too large for available memory. Try a smaller resolution or page range.")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Something went wrong while processing.")
+            } finally {
+                _progress.value = null
+            }
+        }
+    }
+
+    fun openSingleUri(uri: Uri) {
+        viewModelScope.launch {
+            val inspected = fileHelper.inspectUri(uri)
+            if (inspected.docType == DocType.UNSUPPORTED) {
+                showToast(inspected.unsupportedReason ?: "Unsupported file format.")
+                return@launch
+            }
+            _progress.value = OperationProgress("Opening file", inspected.name, null, false)
+            try {
+                val localFile = fileHelper.copyUriToTempFile(uri, inspected.name)
+                val size = if (inspected.sizeBytes > 0) inspected.sizeBytes else localFile.length()
+                val session = ActiveDocumentSession(
+                    fileName = inspected.name,
+                    workingFile = localFile,
+                    docType = inspected.docType,
+                    sizeBytes = size,
+                    sourceUri = uri,
+                    isDirty = false
+                )
+                _activeSession.value = session
+                prefsRepo.addRecentFile(
+                    RecentFileItem(
+                        name = inspected.name,
+                        sizeBytes = size,
+                        docType = inspected.docType,
+                        uriString = uri.toString()
+                    )
+                )
+                _navEvents.tryEmit(MainNavEvent.OpenWorkspace(inspected.docType))
+            } catch (e: Exception) {
+                showToast(e.message ?: "Could not open ${inspected.name}.")
+            } finally {
+                _progress.value = null
+            }
+        }
+    }
+
+    fun openMultipleUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            openSingleUri(uris.first())
+            return
+        }
+        viewModelScope.launch {
+            val inspected = uris.map { it to fileHelper.inspectUri(it) }
+            val pdfs = inspected.filter { it.second.docType == DocType.PDF }
+            val images = inspected.filter { it.second.docType == DocType.IMAGE }
+            when {
+                pdfs.size == inspected.size -> {
+                    val copied = pdfs.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
+                    _mergeList.value = copied
+                    _navEvents.tryEmit(MainNavEvent.OpenTools("MERGE"))
+                }
+                images.size == inspected.size -> {
+                    val copied = images.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
+                    _imagesForPdf.value = copied
+                    _navEvents.tryEmit(MainNavEvent.OpenTools("IMAGES_TO_PDF"))
+                }
+                else -> {
+                    _batchItems.value = inspected
+                        .filter { it.second.docType != DocType.UNSUPPORTED }
+                        .map { (uri, info) ->
+                            BatchQueueItem(name = info.name, sizeBytes = info.sizeBytes, uri = uri)
+                        }
+                    if (_batchItems.value.isEmpty()) {
+                        showToast("None of the selected files are in a supported format.")
+                    } else {
+                        _navEvents.tryEmit(MainNavEvent.OpenTools("BATCH"))
+                    }
+                }
+            }
+        }
+    }
+
+    fun createNewDocx() {
+        viewModelScope.launch {
+            val file = fileHelper.createTempFile("Untitled_Document", "docx")
+            docxService.writeDocx(
+                listOf(
+                    RichBlock(type = RichBlockType.HEADING_1, text = "Untitled Document", isBold = true, fontSizeSp = 24),
+                    RichBlock(type = RichBlockType.PARAGRAPH, text = "Start writing your document here...")
+                ),
+                file
+            )
+            _activeSession.value = ActiveDocumentSession(
+                fileName = "Untitled Document.docx",
+                workingFile = file,
+                docType = DocType.DOCX,
+                sizeBytes = file.length(),
+                isDirty = true
+            )
+            _navEvents.tryEmit(MainNavEvent.OpenWorkspace(DocType.DOCX))
+        }
+    }
+
+    fun createNewTextFile() {
+        viewModelScope.launch {
+            val file = fileHelper.createTempFile("notes", "md")
+            file.writeText("# New Note\n\nWrite Markdown, plain text, or paste JSON here.\n")
+            _activeSession.value = ActiveDocumentSession(
+                fileName = "notes.md",
+                workingFile = file,
+                docType = DocType.MD,
+                sizeBytes = file.length(),
+                isDirty = true
+            )
+            _navEvents.tryEmit(MainNavEvent.OpenWorkspace(DocType.MD))
+        }
+    }
+
+    fun updateActiveSessionFile(newFile: File, newName: String? = null, markDirty: Boolean = true) {
+        val current = _activeSession.value ?: return
+        _activeSession.value = current.copy(
+            workingFile = newFile,
+            fileName = newName ?: current.fileName,
+            sizeBytes = newFile.length(),
+            isDirty = markDirty
+        )
+    }
+
+    fun markSessionSaved() {
+        _activeSession.value = _activeSession.value?.copy(isDirty = false)
+    }
+
+    fun requestSaveAs(file: File, suggestedName: String, mimeType: String) {
+        _pendingExport.value = PendingExport(file, suggestedName, mimeType)
+    }
+
+    fun completeSaveAs(targetUri: Uri?) {
+        val pending = _pendingExport.value ?: return
+        _pendingExport.value = null
+        if (targetUri == null) return
+        viewModelScope.launch {
+            runCatching {
+                fileHelper.writeFileToUri(pending.file, targetUri)
+                markSessionSaved()
+            }.onSuccess {
+                showToast("Saved ${pending.suggestedName}")
+            }.onFailure {
+                showToast(it.message ?: "Failed to save file.")
+            }
+        }
+    }
+
+    fun shareFile(file: File, ext: String) {
+        runCatching {
+            fileHelper.shareFile(file, FileHelperService.mimeForExtension(ext))
+        }.onFailure {
+            showToast(it.message ?: "Unable to open share sheet.")
+        }
+    }
+
+    // --- Merge PDFs ---
+    fun addMergeFiles(uris: List<Uri>) {
+        viewModelScope.launch {
+            val added = uris.mapNotNull { uri ->
+                val info = fileHelper.inspectUri(uri)
+                if (info.docType == DocType.PDF) {
+                    info.name to fileHelper.copyUriToTempFile(uri, info.name)
+                } else null
+            }
+            _mergeList.value = _mergeList.value + added
+            if (added.size < uris.size) showToast("Skipped non-PDF files.")
+        }
+    }
+
+    fun moveMergeItem(from: Int, to: Int) {
+        val list = _mergeList.value.toMutableList()
+        if (from in list.indices && to in list.indices) {
+            val item = list.removeAt(from)
+            list.add(to, item)
+            _mergeList.value = list
+        }
+    }
+
+    fun removeMergeItem(index: Int) {
+        val list = _mergeList.value.toMutableList()
+        if (index in list.indices) {
+            list.removeAt(index)
+            _mergeList.value = list
+        }
+    }
+
+    fun executeMergePdfs(onReady: (File, String) -> Unit) {
+        val items = _mergeList.value
+        if (items.size < 2) {
+            showToast("Add at least 2 PDF files to merge.")
+            return
+        }
+        runTask("Merging PDFs", "Combining ${items.size} documents...") { update ->
+            val out = fileHelper.createTempFile("merged", "pdf")
+            update("Merging pages...", 0.5f)
+            pdfService.mergePdfs(items.map { it.second }, out)
+            onReady(out, "merged_document.pdf")
+        }
+    }
+
+    // --- Images to PDF ---
+    fun addImagesForPdf(uris: List<Uri>) {
+        viewModelScope.launch {
+            val added = uris.mapNotNull { uri ->
+                val info = fileHelper.inspectUri(uri)
+                if (info.docType == DocType.IMAGE) {
+                    info.name to fileHelper.copyUriToTempFile(uri, info.name)
+                } else null
+            }
+            _imagesForPdf.value = _imagesForPdf.value + added
+        }
+    }
+
+    fun removeImageForPdf(index: Int) {
+        val list = _imagesForPdf.value.toMutableList()
+        if (index in list.indices) {
+            list.removeAt(index)
+            _imagesForPdf.value = list
+        }
+    }
+
+    fun moveImageForPdf(from: Int, to: Int) {
+        val list = _imagesForPdf.value.toMutableList()
+        if (from in list.indices && to in list.indices) {
+            val item = list.removeAt(from)
+            list.add(to, item)
+            _imagesForPdf.value = list
+        }
+    }
+
+    fun convertImagesToPdf(
+        pageSize: PdfPageSize,
+        marginPt: Float,
+        landscape: Boolean,
+        onReady: (File, String) -> Unit
+    ) {
+        val items = _imagesForPdf.value
+        if (items.isEmpty()) {
+            showToast("Select at least one image.")
+            return
+        }
+        runTask("Creating PDF", "Converting ${items.size} images...") { update ->
+            val out = fileHelper.createTempFile("images_bundle", "pdf")
+            pdfService.imagesToPdf(items.map { it.second }, out, pageSize, marginPt, landscape) { cur, total ->
+                update("Embedding image $cur of $total", cur.toFloat() / total.coerceAtLeast(1))
+            }
+            onReady(out, "images_to_pdf.pdf")
+        }
+    }
+
+    // --- Batch Queue ---
+    fun addBatchFiles(uris: List<Uri>) {
+        viewModelScope.launch {
+            val added = uris.mapNotNull { uri ->
+                val info = fileHelper.inspectUri(uri)
+                if (info.docType != DocType.UNSUPPORTED) {
+                    BatchQueueItem(name = info.name, sizeBytes = info.sizeBytes, uri = uri)
+                } else null
+            }
+            _batchItems.value = _batchItems.value + added
+        }
+    }
+
+    fun clearBatchQueue() {
+        _batchItems.value = emptyList()
+    }
+
+    fun runBatchQueue(operation: BatchOperationType, onOutputReady: (File, String, String) -> Unit) {
+        val queue = _batchItems.value
+        if (queue.isEmpty()) {
+            showToast("Add files to the batch queue first.")
+            return
+        }
+        runTask("Running Batch Queue", operation.label) { update ->
+            val localPairs = mutableListOf<Pair<String, File>>()
+            queue.forEachIndexed { idx, item ->
+                _batchItems.value = _batchItems.value.map {
+                    if (it.id == item.id) it.copy(status = BatchItemStatus.RUNNING, detail = "Preparing...") else it
+                }
+                val copied = fileHelper.copyUriToTempFile(item.uri, item.name)
+                localPairs.add(item.name to copied)
+                update("Prepared ${idx + 1}/${queue.size}", (idx + 1).toFloat() / (queue.size * 2f))
+            }
+
+            when (operation) {
+                BatchOperationType.COMPRESS_IMAGES -> {
+                    val outZip = fileHelper.createTempFile("batch_compressed_images", "zip")
+                    imageService.batchCompressToZip(localPairs, ImageEditConfig(), outZip) { idx, name ->
+                        update("Compressing $name...", 0.5f + (idx + 1).toFloat() / (localPairs.size * 2f))
+                        _batchItems.value = _batchItems.value.mapIndexed { i, q ->
+                            if (i <= idx) q.copy(status = BatchItemStatus.DONE, detail = "Compressed") else q
+                        }
+                    }
+                    onOutputReady(outZip, "compressed_images.zip", "application/zip")
+                }
+                BatchOperationType.IMAGES_TO_PDF -> {
+                    val outPdf = fileHelper.createTempFile("batch_images", "pdf")
+                    pdfService.imagesToPdf(localPairs.map { it.second }, outPdf, settings.value.defaultPageSize) { cur, total ->
+                        update("Adding image $cur/$total...", 0.5f + cur.toFloat() / (total * 2f))
+                    }
+                    _batchItems.value = _batchItems.value.map { it.copy(status = BatchItemStatus.DONE, detail = "Added to PDF") }
+                    onOutputReady(outPdf, "batch_images.pdf", "application/pdf")
+                }
+                BatchOperationType.MERGE_PDFS -> {
+                    val outPdf = fileHelper.createTempFile("batch_merged", "pdf")
+                    pdfService.mergePdfs(localPairs.map { it.second }, outPdf)
+                    _batchItems.value = _batchItems.value.map { it.copy(status = BatchItemStatus.DONE, detail = "Merged") }
+                    onOutputReady(outPdf, "merged_batch.pdf", "application/pdf")
+                }
+                BatchOperationType.OCR_IMAGES -> {
+                    val combined = StringBuilder()
+                    localPairs.forEachIndexed { idx, (name, file) ->
+                        update("OCR $name...", 0.5f + (idx + 1).toFloat() / (localPairs.size * 2f))
+                        val bmp = imageService.loadBitmapSafely(file)
+                        try {
+                            val res = ocrService.recognizeBitmap(bmp, settings.value.defaultOcrLanguage)
+                            combined.append("=== $name ===\n${res.fullText}\n\n")
+                            _batchItems.value = _batchItems.value.mapIndexed { i, q ->
+                                if (i == idx) q.copy(status = BatchItemStatus.DONE, detail = "OCR complete") else q
+                            }
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                    val outTxt = fileHelper.createTempFile("batch_ocr", "txt")
+                    outTxt.writeText(combined.toString())
+                    onOutputReady(outTxt, "ocr_results.txt", "text/plain")
+                }
+            }
+        }
+    }
+
+    // --- Diff Compare ---
+    fun compareTextFiles(leftUri: Uri, rightUri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val leftInfo = fileHelper.inspectUri(leftUri)
+                val rightInfo = fileHelper.inspectUri(rightUri)
+                val leftFile = fileHelper.copyUriToTempFile(leftUri, leftInfo.name)
+                val rightFile = fileHelper.copyUriToTempFile(rightUri, rightInfo.name)
+                val lines = textCodeService.computeDiff(leftFile.readText(), rightFile.readText())
+                _diffFileNames.value = leftInfo.name to rightInfo.name
+                _diffLines.value = lines
+            }.onFailure {
+                showToast(it.message ?: "Failed to compare files.")
+            }
+        }
+    }
+
+    // --- Settings ---
+    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(themeMode = mode) }
+    }
+
+    fun cycleThemeMode() {
+        val next = when (settings.value.themeMode) {
+            ThemeMode.SYSTEM -> ThemeMode.LIGHT
+            ThemeMode.LIGHT -> ThemeMode.DARK
+            ThemeMode.DARK -> ThemeMode.SYSTEM
+        }
+        setThemeMode(next)
+    }
+
+    fun setDefaultCompression(mode: CompressionMode) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(defaultCompression = mode) }
+    }
+
+    fun setDefaultOcrLanguage(lang: OcrLanguage) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(defaultOcrLanguage = lang) }
+    }
+
+    fun setDefaultPageSize(size: PdfPageSize) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(defaultPageSize = size) }
+    }
+
+    fun clearRecentFiles() = viewModelScope.launch {
+        prefsRepo.clearRecentFiles()
+        showToast("Recent files list cleared")
+    }
+}

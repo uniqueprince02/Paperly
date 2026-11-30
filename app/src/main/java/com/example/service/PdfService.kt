@@ -1,0 +1,834 @@
+package com.example.service
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import com.example.model.AcroFormFieldItem
+import com.example.model.CompressionMode
+import com.example.model.CropConfig
+import com.example.model.HeaderFooterConfig
+import com.example.model.MarkupKind
+import com.example.model.OcrLanguage
+import com.example.model.PdfAnnotation
+import com.example.model.PdfCompressionReport
+import com.example.model.PdfMetadataInfo
+import com.example.model.PdfPageSize
+import com.example.model.PdfSearchMatch
+import com.example.model.ShapeKind
+import com.example.model.WatermarkConfig
+import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
+import com.tom_roush.pdfbox.multipdf.Splitter
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.util.Matrix
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.coroutines.coroutineContext
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+class PdfPasswordRequiredException : Exception("This PDF is password-protected.")
+
+class PdfService(private val ocrService: OcrService) {
+
+    private val renderMutex = Mutex()
+
+    suspend fun getPageCount(file: File): Int = withContext(Dispatchers.IO) {
+        renderMutex.withLock {
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            try {
+                PdfRenderer(pfd).use { renderer ->
+                    renderer.pageCount
+                }
+            } catch (sec: SecurityException) {
+                throw PdfPasswordRequiredException()
+            } finally {
+                pfd.close()
+            }
+        }
+    }
+
+    suspend fun unlockPdf(encryptedFile: File, password: String, outputFile: File): File =
+        withContext(Dispatchers.IO) {
+            try {
+                PDDocument.load(encryptedFile, password).use { doc ->
+                    doc.isAllSecurityToBeRemoved = true
+                    doc.save(outputFile)
+                }
+                outputFile
+            } catch (e: InvalidPasswordException) {
+                throw IllegalArgumentException("Incorrect PDF password. Please try again.")
+            }
+        }
+
+    suspend fun renderPageBitmap(
+        file: File,
+        pageIndex: Int,
+        targetWidthPx: Int = 1080,
+        darkReadingMode: Boolean = false
+    ): Bitmap = withContext(Dispatchers.IO) {
+        renderMutex.withLock {
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            try {
+                PdfRenderer(pfd).use { renderer ->
+                    if (pageIndex < 0 || pageIndex >= renderer.pageCount) {
+                        throw IndexOutOfBoundsException("Page ${pageIndex + 1} out of range")
+                    }
+                    renderer.openPage(pageIndex).use { page ->
+                        val aspect = page.height.toFloat() / page.width.toFloat().coerceAtLeast(1f)
+                        val w = targetWidthPx.coerceIn(120, 2400)
+                        val h = (w * aspect).roundToInt().coerceAtLeast(120)
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bmp)
+                        canvas.drawColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                        if (darkReadingMode) {
+                            val inverted = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            val invCanvas = Canvas(inverted)
+                            val matrix = ColorMatrix(
+                                floatArrayOf(
+                                    -0.9f, 0f, 0f, 0f, 240f,
+                                    0f, -0.9f, 0f, 0f, 235f,
+                                    0f, 0f, -0.9f, 0f, 230f,
+                                    0f, 0f, 0f, 1f, 0f
+                                )
+                            )
+                            val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) }
+                            invCanvas.drawBitmap(bmp, 0f, 0f, paint)
+                            bmp.recycle()
+                            inverted
+                        } else {
+                            bmp
+                        }
+                    }
+                }
+            } catch (sec: SecurityException) {
+                throw PdfPasswordRequiredException()
+            } finally {
+                pfd.close()
+            }
+        }
+    }
+
+    suspend fun extractTextPerPage(
+        file: File,
+        onProgress: (page: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<String> = withContext(Dispatchers.IO) {
+        PDDocument.load(file).use { doc ->
+            val total = doc.numberOfPages
+            val stripper = PDFTextStripper()
+            val pages = mutableListOf<String>()
+            for (i in 1..total) {
+                coroutineContext.ensureActive()
+                onProgress(i, total)
+                stripper.startPage = i
+                stripper.endPage = i
+                pages.add(stripper.getText(doc).trim())
+            }
+            pages
+        }
+    }
+
+    fun searchPages(pagesText: List<String>, query: String): List<PdfSearchMatch> {
+        if (query.isBlank()) return emptyList()
+        val matches = mutableListOf<PdfSearchMatch>()
+        pagesText.forEachIndexed { idx, text ->
+            val count = Regex(Regex.escape(query), RegexOption.IGNORE_CASE).findAll(text).count()
+            if (count > 0) {
+                val firstIdx = text.indexOf(query, ignoreCase = true)
+                val start = (firstIdx - 32).coerceAtLeast(0)
+                val end = (firstIdx + query.length + 48).coerceAtMost(text.length)
+                val snippet = text.substring(start, end).replace('\n', ' ').trim()
+                matches.add(PdfSearchMatch(idx, snippet, count))
+            }
+        }
+        return matches
+    }
+
+    suspend fun applyPageOperations(
+        sourceFile: File,
+        outputFile: File,
+        pageOrderIndices: List<Int>,
+        rotations: Map<Int, Int>,
+        insertBlankAfterIndex: Int? = null
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument.load(sourceFile).use { srcDoc ->
+            PDDocument().use { dstDoc ->
+                for (origIdx in pageOrderIndices) {
+                    coroutineContext.ensureActive()
+                    if (origIdx in 0 until srcDoc.numberOfPages) {
+                        val imported = dstDoc.importPage(srcDoc.getPage(origIdx))
+                        val extraRot = rotations[origIdx] ?: 0
+                        if (extraRot != 0) {
+                            imported.rotation = (imported.rotation + extraRot) % 360
+                        }
+                        if (insertBlankAfterIndex == origIdx) {
+                            dstDoc.addPage(PDPage(PDRectangle.A4))
+                        }
+                    }
+                }
+                if (dstDoc.numberOfPages == 0) {
+                    dstDoc.addPage(PDPage(PDRectangle.A4))
+                }
+                dstDoc.save(outputFile)
+            }
+        }
+        outputFile
+    }
+
+    suspend fun extractSelectedPages(
+        sourceFile: File,
+        selectedIndices: List<Int>,
+        outputFile: File
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument.load(sourceFile).use { srcDoc ->
+            PDDocument().use { dstDoc ->
+                selectedIndices.sorted().forEach { idx ->
+                    if (idx in 0 until srcDoc.numberOfPages) {
+                        dstDoc.importPage(srcDoc.getPage(idx))
+                    }
+                }
+                dstDoc.save(outputFile)
+            }
+        }
+        outputFile
+    }
+
+    suspend fun splitPdfToZip(
+        sourceFile: File,
+        everyNPages: Int,
+        rangeSpec: String?,
+        outputZip: File
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument.load(sourceFile).use { srcDoc ->
+            val total = srcDoc.numberOfPages
+            ZipOutputStream(FileOutputStream(outputZip)).use { zos ->
+                if (!rangeSpec.isNullOrBlank()) {
+                    val indices = parsePageRanges(rangeSpec, total)
+                    val partDoc = PDDocument()
+                    indices.forEach { idx -> partDoc.importPage(srcDoc.getPage(idx)) }
+                    val tmp = File.createTempFile("split_range_", ".pdf")
+                    try {
+                        partDoc.save(tmp)
+                        partDoc.close()
+                        zos.putNextEntry(ZipEntry("extracted_pages.pdf"))
+                        tmp.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    } finally {
+                        tmp.delete()
+                    }
+                } else {
+                    val splitter = Splitter().apply { setSplitAtPage(everyNPages.coerceAtLeast(1)) }
+                    val parts = splitter.split(srcDoc)
+                    parts.forEachIndexed { idx, partDoc ->
+                        coroutineContext.ensureActive()
+                        val tmp = File.createTempFile("split_part_", ".pdf")
+                        try {
+                            partDoc.save(tmp)
+                            partDoc.close()
+                            zos.putNextEntry(ZipEntry("part_${(idx + 1).toString().padStart(2, '0')}.pdf"))
+                            tmp.inputStream().use { it.copyTo(zos) }
+                            zos.closeEntry()
+                        } finally {
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+        }
+        outputZip
+    }
+
+    fun parsePageRanges(spec: String, totalPages: Int): List<Int> {
+        val result = linkedSetOf<Int>()
+        for (part in spec.split(",")) {
+            val trimmed = part.trim()
+            if ("-" in trimmed) {
+                val bounds = trimmed.split("-")
+                val start = bounds.getOrNull(0)?.trim()?.toIntOrNull()?.coerceIn(1, totalPages)
+                val end = bounds.getOrNull(1)?.trim()?.toIntOrNull()?.coerceIn(1, totalPages)
+                if (start != null && end != null) {
+                    val lo = minOf(start, end)
+                    val hi = maxOf(start, end)
+                    for (p in lo..hi) result.add(p - 1)
+                }
+            } else {
+                val single = trimmed.toIntOrNull()?.coerceIn(1, totalPages)
+                if (single != null) result.add(single - 1)
+            }
+        }
+        return result.toList()
+    }
+
+    suspend fun mergePdfs(files: List<File>, outputFile: File): File = withContext(Dispatchers.IO) {
+        val merger = PDFMergerUtility()
+        merger.destinationFileName = outputFile.absolutePath
+        files.forEach { file ->
+            coroutineContext.ensureActive()
+            merger.addSource(file)
+        }
+        merger.mergeDocuments(null)
+        outputFile
+    }
+
+    suspend fun bakeEditsAndSave(
+        sourceFile: File,
+        outputFile: File,
+        annotations: List<PdfAnnotation>,
+        watermark: WatermarkConfig?,
+        headerFooter: HeaderFooterConfig?,
+        cropConfig: CropConfig?
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument.load(sourceFile).use { doc ->
+            val totalPages = doc.numberOfPages
+            for (pageIdx in 0 until totalPages) {
+                coroutineContext.ensureActive()
+                val page = doc.getPage(pageIdx)
+                val box = page.cropBox ?: page.mediaBox
+                val pageW = box.width
+                val pageH = box.height
+
+                // Crop if requested
+                if (cropConfig != null && (cropConfig.leftPercent > 0f || cropConfig.rightPercent > 0f || cropConfig.topPercent > 0f || cropConfig.bottomPercent > 0f)) {
+                    val l = box.lowerLeftX + pageW * (cropConfig.leftPercent / 100f)
+                    val b = box.lowerLeftY + pageH * (cropConfig.bottomPercent / 100f)
+                    val r = box.upperRightX - pageW * (cropConfig.rightPercent / 100f)
+                    val t = box.upperRightY - pageH * (cropConfig.topPercent / 100f)
+                    if (r > l + 20f && t > b + 20f) {
+                        page.cropBox = PDRectangle(l, b, r - l, t - b)
+                    }
+                }
+
+                val pageAnns = annotations.filter { it.pageIndex == pageIdx }
+                val hasWatermark = watermark != null && watermark.text.isNotBlank()
+                val hasHF = headerFooter != null && (headerFooter.headerText.isNotBlank() || headerFooter.footerText.isNotBlank() || headerFooter.includePageNumbers)
+
+                if (pageAnns.isNotEmpty() || hasWatermark || hasHF) {
+                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                        // Annotations
+                        for (ann in pageAnns) {
+                            when (ann) {
+                                is PdfAnnotation.MarkupRect -> {
+                                    val x = box.lowerLeftX + ann.normLeft * pageW
+                                    val w = (ann.normRight - ann.normLeft) * pageW
+                                    val yTop = box.upperRightY - ann.normTop * pageH
+                                    val yBot = box.upperRightY - ann.normBottom * pageH
+                                    val h = (yTop - yBot).coerceAtLeast(2f)
+
+                                    val r = Color.red(ann.colorArgb)
+                                    val g = Color.green(ann.colorArgb)
+                                    val b = Color.blue(ann.colorArgb)
+
+                                    when (ann.kind) {
+                                        MarkupKind.HIGHLIGHT -> {
+                                            val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.35f }
+                                            cs.saveGraphicsState()
+                                            cs.setGraphicsStateParameters(gs)
+                                            cs.setNonStrokingColor(r, g, b)
+                                            cs.addRect(x, yBot, w, h)
+                                            cs.fill()
+                                            cs.restoreGraphicsState()
+                                        }
+                                        MarkupKind.WHITEOUT -> {
+                                            cs.setNonStrokingColor(255, 255, 255)
+                                            cs.addRect(x, yBot, w, h)
+                                            cs.fill()
+                                        }
+                                        MarkupKind.UNDERLINE -> {
+                                            cs.setStrokingColor(r, g, b)
+                                            cs.setLineWidth(1.8f)
+                                            cs.moveTo(x, yBot)
+                                            cs.lineTo(x + w, yBot)
+                                            cs.stroke()
+                                        }
+                                        MarkupKind.STRIKE -> {
+                                            cs.setStrokingColor(r, g, b)
+                                            cs.setLineWidth(1.8f)
+                                            val midY = yBot + h / 2f
+                                            cs.moveTo(x, midY)
+                                            cs.lineTo(x + w, midY)
+                                            cs.stroke()
+                                        }
+                                    }
+                                }
+                                is PdfAnnotation.TextBox -> {
+                                    val x = box.lowerLeftX + ann.normX * pageW
+                                    val y = box.upperRightY - ann.normY * pageH
+                                    val font = when {
+                                        ann.isBold && ann.isItalic -> PDType1Font.HELVETICA_BOLD_OBLIQUE
+                                        ann.isBold -> PDType1Font.HELVETICA_BOLD
+                                        ann.isItalic -> PDType1Font.HELVETICA_OBLIQUE
+                                        else -> PDType1Font.HELVETICA
+                                    }
+                                    cs.beginText()
+                                    cs.setFont(font, ann.fontSizePt)
+                                    cs.setNonStrokingColor(Color.red(ann.colorArgb), Color.green(ann.colorArgb), Color.blue(ann.colorArgb))
+                                    cs.newLineAtOffset(x, y)
+                                    cs.showText(sanitizePdfText(ann.text))
+                                    cs.endText()
+                                }
+                                is PdfAnnotation.FreehandPath -> {
+                                    if (ann.points.size >= 2) {
+                                        cs.setStrokingColor(Color.red(ann.colorArgb), Color.green(ann.colorArgb), Color.blue(ann.colorArgb))
+                                        cs.setLineWidth(ann.strokeWidthPt)
+                                        val first = ann.points.first()
+                                        cs.moveTo(box.lowerLeftX + first.first * pageW, box.upperRightY - first.second * pageH)
+                                        for (pt in ann.points.drop(1)) {
+                                            cs.lineTo(box.lowerLeftX + pt.first * pageW, box.upperRightY - pt.second * pageH)
+                                        }
+                                        cs.stroke()
+                                    }
+                                }
+                                is PdfAnnotation.Shape -> {
+                                    val x1 = box.lowerLeftX + ann.normStartX * pageW
+                                    val y1 = box.upperRightY - ann.normStartY * pageH
+                                    val x2 = box.lowerLeftX + ann.normEndX * pageW
+                                    val y2 = box.upperRightY - ann.normEndY * pageH
+                                    cs.setStrokingColor(Color.red(ann.colorArgb), Color.green(ann.colorArgb), Color.blue(ann.colorArgb))
+                                    cs.setLineWidth(ann.strokeWidthPt)
+                                    when (ann.kind) {
+                                        ShapeKind.RECTANGLE -> {
+                                            cs.addRect(minOf(x1, x2), minOf(y1, y2), kotlin.math.abs(x2 - x1), kotlin.math.abs(y2 - y1))
+                                            cs.stroke()
+                                        }
+                                        ShapeKind.LINE -> {
+                                            cs.moveTo(x1, y1)
+                                            cs.lineTo(x2, y2)
+                                            cs.stroke()
+                                        }
+                                        ShapeKind.ARROW -> {
+                                            cs.moveTo(x1, y1)
+                                            cs.lineTo(x2, y2)
+                                            val angle = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
+                                            val headLen = 12.0
+                                            val a1 = angle - Math.PI / 6
+                                            val a2 = angle + Math.PI / 6
+                                            cs.moveTo(x2, y2)
+                                            cs.lineTo((x2 - headLen * cos(a1)).toFloat(), (y2 - headLen * sin(a1)).toFloat())
+                                            cs.moveTo(x2, y2)
+                                            cs.lineTo((x2 - headLen * cos(a2)).toFloat(), (y2 - headLen * sin(a2)).toFloat())
+                                            cs.stroke()
+                                        }
+                                        ShapeKind.ELLIPSE -> {
+                                            val cx = (x1 + x2) / 2f
+                                            val cy = (y1 + y2) / 2f
+                                            val rx = kotlin.math.abs(x2 - x1) / 2f
+                                            val ry = kotlin.math.abs(y2 - y1) / 2f
+                                            val k = 0.5522848f
+                                            cs.moveTo(cx, cy + ry)
+                                            cs.curveTo(cx + k * rx, cy + ry, cx + rx, cy + k * ry, cx + rx, cy)
+                                            cs.curveTo(cx + rx, cy - k * ry, cx + k * rx, cy - ry, cx, cy - ry)
+                                            cs.curveTo(cx - k * rx, cy - ry, cx - rx, cy - k * ry, cx - rx, cy)
+                                            cs.curveTo(cx - rx, cy + k * ry, cx - k * rx, cy + ry, cx, cy + ry)
+                                            cs.stroke()
+                                        }
+                                    }
+                                }
+                                is PdfAnnotation.BitmapStamp -> {
+                                    val x = box.lowerLeftX + ann.normX * pageW
+                                    val w = ann.normWidth * pageW
+                                    val h = ann.normHeight * pageH
+                                    val y = box.upperRightY - ann.normY * pageH - h
+                                    val pdImg = LosslessFactory.createFromImage(doc, ann.bitmap)
+                                    cs.drawImage(pdImg, x, y, w, h)
+                                }
+                            }
+                        }
+
+                        // Watermark
+                        if (hasWatermark && watermark != null) {
+                            val gs = PDExtendedGraphicsState().apply {
+                                nonStrokingAlphaConstant = watermark.opacity.coerceIn(0.05f, 0.9f)
+                            }
+                            cs.saveGraphicsState()
+                            cs.setGraphicsStateParameters(gs)
+                            cs.beginText()
+                            cs.setFont(PDType1Font.HELVETICA_BOLD, watermark.fontSizePt)
+                            cs.setNonStrokingColor(196, 80, 27)
+                            val cx = box.lowerLeftX + pageW * 0.25f
+                            val cy = box.lowerLeftY + pageH * 0.4f
+                            cs.setTextMatrix(Matrix.getRotateInstance(Math.toRadians(watermark.angleDegrees.toDouble()), cx, cy))
+                            cs.showText(sanitizePdfText(watermark.text))
+                            cs.endText()
+                            cs.restoreGraphicsState()
+                        }
+
+                        // Header & Footer / Page Numbers
+                        if (hasHF && headerFooter != null) {
+                            cs.setNonStrokingColor(90, 82, 76)
+                            if (headerFooter.headerText.isNotBlank()) {
+                                cs.beginText()
+                                cs.setFont(PDType1Font.HELVETICA, 10f)
+                                cs.newLineAtOffset(box.lowerLeftX + 36f, box.upperRightY - 24f)
+                                cs.showText(sanitizePdfText(headerFooter.headerText))
+                                cs.endText()
+                            }
+                            val footerStr = buildString {
+                                if (headerFooter.footerText.isNotBlank()) append(headerFooter.footerText)
+                                if (headerFooter.includePageNumbers) {
+                                    if (isNotEmpty()) append("   •   ")
+                                    append("Page ${pageIdx + 1} of $totalPages")
+                                }
+                            }
+                            if (footerStr.isNotBlank()) {
+                                cs.beginText()
+                                cs.setFont(PDType1Font.HELVETICA, 10f)
+                                cs.newLineAtOffset(box.lowerLeftX + 36f, box.lowerLeftY + 18f)
+                                cs.showText(sanitizePdfText(footerStr))
+                                cs.endText()
+                            }
+                        }
+                    }
+                }
+            }
+            doc.save(outputFile)
+        }
+        outputFile
+    }
+
+    suspend fun getAcroFormFields(file: File): List<AcroFormFieldItem> = withContext(Dispatchers.IO) {
+        PDDocument.load(file).use { doc ->
+            val form = doc.documentCatalog.acroForm ?: return@withContext emptyList()
+            form.fieldTree.mapNotNull { field ->
+                val name = field.fullyQualifiedName ?: return@mapNotNull null
+                when (field) {
+                    is PDCheckBox -> AcroFormFieldItem(
+                        fullyQualifiedName = name,
+                        fieldType = "Checkbox",
+                        value = field.valueAsString,
+                        isChecked = field.isChecked
+                    )
+                    is PDTextField -> AcroFormFieldItem(
+                        fullyQualifiedName = name,
+                        fieldType = "Text",
+                        value = field.value.orEmpty()
+                    )
+                    else -> AcroFormFieldItem(
+                        fullyQualifiedName = name,
+                        fieldType = field.fieldType ?: "Field",
+                        value = field.valueAsString.orEmpty()
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun saveAcroFormFields(
+        sourceFile: File,
+        outputFile: File,
+        updates: List<AcroFormFieldItem>,
+        flatten: Boolean
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument.load(sourceFile).use { doc ->
+            val form = doc.documentCatalog.acroForm
+            if (form != null) {
+                val updateMap = updates.associateBy { it.fullyQualifiedName }
+                for (field in form.fieldTree) {
+                    val item = updateMap[field.fullyQualifiedName] ?: continue
+                    runCatching {
+                        when (field) {
+                            is PDCheckBox -> if (item.isChecked) field.check() else field.unCheck()
+                            else -> field.setValue(item.value)
+                        }
+                    }
+                }
+                if (flatten) {
+                    form.flatten()
+                }
+            }
+            doc.save(outputFile)
+        }
+        outputFile
+    }
+
+    suspend fun compressPdf(
+        sourceFile: File,
+        outputFile: File,
+        mode: CompressionMode,
+        dpi: Int,
+        jpegQuality: Int,
+        targetSizeBytes: Long?,
+        onProgress: (page: Int, total: Int, status: String) -> Unit
+    ): PdfCompressionReport = withContext(Dispatchers.IO) {
+        val originalSize = sourceFile.length()
+
+        if (mode == CompressionMode.LIGHT && targetSizeBytes == null) {
+            onProgress(1, 1, "Optimizing PDF streams...")
+            PDDocument.load(sourceFile).use { doc ->
+                doc.save(outputFile)
+            }
+            val newSize = outputFile.length()
+            val saved = if (originalSize > 0) (((originalSize - newSize).toDouble() / originalSize) * 100).roundToInt() else 0
+            return@withContext PdfCompressionReport(
+                outputFile = outputFile,
+                originalBytes = originalSize,
+                compressedBytes = newSize,
+                savedPercent = saved,
+                warning = null
+            )
+        }
+
+        val effectiveDpi = when (mode) {
+            CompressionMode.LIGHT -> dpi.coerceIn(120, 200)
+            CompressionMode.BALANCED -> dpi.coerceIn(100, 180)
+            CompressionMode.STRONG -> dpi.coerceIn(72, 120)
+        }
+
+        suspend fun rasterizeWithQuality(q: Int, curDpi: Int, targetOut: File) {
+            val totalPages = getPageCount(sourceFile)
+            val widthPx = ((8.27f * curDpi).roundToInt()).coerceIn(480, 1800)
+            PDDocument().use { dstDoc ->
+                for (i in 0 until totalPages) {
+                    coroutineContext.ensureActive()
+                    onProgress(i + 1, totalPages, "Compressing page ${i + 1} of $totalPages...")
+                    val bmp = renderPageBitmap(sourceFile, i, targetWidthPx = widthPx, darkReadingMode = false)
+                    try {
+                        val pageRect = PDRectangle(bmp.width * 72f / curDpi, bmp.height * 72f / curDpi)
+                        val page = PDPage(pageRect)
+                        dstDoc.addPage(page)
+                        val jpegBytes = ByteArrayOutputStream().use { bos ->
+                            bmp.compress(Bitmap.CompressFormat.JPEG, q.coerceIn(15, 95), bos)
+                            bos.toByteArray()
+                        }
+                        val pdImage = JPEGFactory.createFromByteArray(dstDoc, jpegBytes)
+                        PDPageContentStream(dstDoc, page).use { cs ->
+                            cs.drawImage(pdImage, 0f, 0f, pageRect.width, pageRect.height)
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                dstDoc.save(targetOut)
+            }
+        }
+
+        if (targetSizeBytes != null && targetSizeBytes > 0) {
+            var q = jpegQuality.coerceIn(25, 85)
+            var curDpi = effectiveDpi
+            for (attempt in 0 until 4) {
+                coroutineContext.ensureActive()
+                onProgress(0, 1, "Auto-tuning compression (pass ${attempt + 1})...")
+                rasterizeWithQuality(q, curDpi, outputFile)
+                if (outputFile.length() <= targetSizeBytes) break
+                q = (q - 18).coerceAtLeast(22)
+                curDpi = (curDpi - 24).coerceAtLeast(72)
+            }
+        } else {
+            rasterizeWithQuality(jpegQuality, effectiveDpi, outputFile)
+        }
+
+        val compressedSize = outputFile.length()
+        val saved = if (originalSize > 0) (((originalSize - compressedSize).toDouble() / originalSize) * 100).roundToInt() else 0
+        PdfCompressionReport(
+            outputFile = outputFile,
+            originalBytes = originalSize,
+            compressedBytes = compressedSize,
+            savedPercent = saved,
+            warning = "Rasterized pages convert vector text into compressed images — text will no longer be selectable unless re-OCR'd."
+        )
+    }
+
+    suspend fun getMetadata(file: File): PdfMetadataInfo = withContext(Dispatchers.IO) {
+        PDDocument.load(file).use { doc ->
+            val info = doc.documentInformation
+            PdfMetadataInfo(
+                title = info.title.orEmpty(),
+                author = info.author.orEmpty(),
+                subject = info.subject.orEmpty(),
+                creator = info.creator.orEmpty()
+            )
+        }
+    }
+
+    suspend fun updateMetadata(
+        sourceFile: File,
+        outputFile: File,
+        metadata: PdfMetadataInfo,
+        clearAll: Boolean
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument.load(sourceFile).use { doc ->
+            val info = doc.documentInformation
+            if (clearAll) {
+                info.title = null
+                info.author = null
+                info.subject = null
+                info.creator = null
+                info.producer = null
+                info.keywords = null
+            } else {
+                info.title = metadata.title.ifBlank { null }
+                info.author = metadata.author.ifBlank { null }
+                info.subject = metadata.subject.ifBlank { null }
+                info.creator = metadata.creator.ifBlank { null }
+            }
+            doc.save(outputFile)
+        }
+        outputFile
+    }
+
+    suspend fun setPassword(
+        sourceFile: File,
+        outputFile: File,
+        userPassword: String
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument.load(sourceFile).use { doc ->
+            val ap = AccessPermission()
+            val policy = StandardProtectionPolicy(userPassword, userPassword, ap).apply {
+                encryptionKeyLength = 128
+                permissions = ap
+            }
+            doc.protect(policy)
+            doc.save(outputFile)
+        }
+        outputFile
+    }
+
+    suspend fun exportPagesToImagesZip(
+        sourceFile: File,
+        selectedIndices: List<Int>?,
+        asPng: Boolean,
+        outputZip: File,
+        onProgress: (Int, Int) -> Unit
+    ): File = withContext(Dispatchers.IO) {
+        val total = getPageCount(sourceFile)
+        val targets = selectedIndices?.filter { it in 0 until total }?.ifEmpty { null } ?: (0 until total).toList()
+        val ext = if (asPng) "png" else "jpg"
+        val fmt = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        ZipOutputStream(FileOutputStream(outputZip)).use { zos ->
+            targets.forEachIndexed { idx, pageIdx ->
+                coroutineContext.ensureActive()
+                onProgress(idx + 1, targets.size)
+                val bmp = renderPageBitmap(sourceFile, pageIdx, targetWidthPx = 1440)
+                try {
+                    zos.putNextEntry(ZipEntry("page_${(pageIdx + 1).toString().padStart(3, '0')}.$ext"))
+                    bmp.compress(fmt, 92, zos)
+                    zos.closeEntry()
+                } finally {
+                    bmp.recycle()
+                }
+            }
+        }
+        outputZip
+    }
+
+    suspend fun imagesToPdf(
+        imageFiles: List<File>,
+        outputFile: File,
+        pageSize: PdfPageSize,
+        marginPt: Float = 24f,
+        landscape: Boolean = false,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): File = withContext(Dispatchers.IO) {
+        val imageService = ImageService()
+        PDDocument().use { doc ->
+            imageFiles.forEachIndexed { idx, imgFile ->
+                coroutineContext.ensureActive()
+                onProgress(idx + 1, imageFiles.size)
+                val bmp = imageService.loadBitmapSafely(imgFile, maxDimension = 2048)
+                try {
+                    val rect = when (pageSize) {
+                        PdfPageSize.FIT_IMAGE -> PDRectangle(bmp.width.toFloat(), bmp.height.toFloat())
+                        else -> {
+                            val w = if (landscape) pageSize.heightPt else pageSize.widthPt
+                            val h = if (landscape) pageSize.widthPt else pageSize.heightPt
+                            PDRectangle(w, h)
+                        }
+                    }
+                    val page = PDPage(rect)
+                    doc.addPage(page)
+                    val pdImage = LosslessFactory.createFromImage(doc, bmp)
+                    val availW = (rect.width - marginPt * 2).coerceAtLeast(20f)
+                    val availH = (rect.height - marginPt * 2).coerceAtLeast(20f)
+                    val scale = minOf(availW / bmp.width, availH / bmp.height)
+                    val drawW = bmp.width * scale
+                    val drawH = bmp.height * scale
+                    val drawX = (rect.width - drawW) / 2f
+                    val drawY = (rect.height - drawH) / 2f
+                    PDPageContentStream(doc, page).use { cs ->
+                        cs.drawImage(pdImage, drawX, drawY, drawW, drawH)
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            doc.save(outputFile)
+        }
+        outputFile
+    }
+
+    suspend fun makeSearchablePdfWithOcr(
+        sourceFile: File,
+        outputFile: File,
+        language: OcrLanguage,
+        onProgress: (page: Int, total: Int) -> Unit
+    ): Pair<File, List<String>> = withContext(Dispatchers.IO) {
+        val total = getPageCount(sourceFile)
+        val extractedPages = mutableListOf<String>()
+        PDDocument.load(sourceFile).use { doc ->
+            for (i in 0 until total) {
+                coroutineContext.ensureActive()
+                onProgress(i + 1, total)
+                val bmp = renderPageBitmap(sourceFile, i, targetWidthPx = 1440)
+                try {
+                    val ocr = ocrService.recognizeBitmap(bmp, language)
+                    extractedPages.add(ocr.fullText)
+                    val page = doc.getPage(i)
+                    val box = page.cropBox ?: page.mediaBox
+                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                        cs.setRenderingMode(RenderingMode.NEITHER)
+                        for (line in ocr.lineBoxes) {
+                            val normX = line.left.toFloat() / bmp.width.coerceAtLeast(1)
+                            val normY = line.bottom.toFloat() / bmp.height.coerceAtLeast(1)
+                            val boxH = ((line.bottom - line.top).toFloat() / bmp.height.coerceAtLeast(1)) * box.height
+                            val fontPt = boxH.coerceIn(6f, 36f)
+                            val pdfX = box.lowerLeftX + normX * box.width
+                            val pdfY = box.upperRightY - normY * box.height
+                            cs.beginText()
+                            cs.setFont(PDType1Font.HELVETICA, fontPt)
+                            cs.newLineAtOffset(pdfX, pdfY)
+                            cs.showText(sanitizePdfText(line.text))
+                            cs.endText()
+                        }
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            doc.save(outputFile)
+        }
+        outputFile to extractedPages
+    }
+
+    private fun sanitizePdfText(text: String): String {
+        return text.map { ch ->
+            if (ch.code in 32..126) ch else ' '
+        }.joinToString("")
+    }
+}

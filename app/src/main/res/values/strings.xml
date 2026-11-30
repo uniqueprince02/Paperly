@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Paperly</string>
+    <string name="app_tagline">Every document, made simple.</string>
+    <string name="open_files">Open files</string>
+    <string name="new_document">New document</string>
+    <string name="new_text_file">New text file</string>
+    <string name="images_to_pdf">Images to PDF</string>
+    <string name="recent_files">Recent files</string>
+    <string name="tool_shortcuts">Tools</string>
+    <string name="settings_title">Settings</string>
+    <string name="privacy_note">Everything stays on your device. Paperly processes all documents, images, and OCR locally with zero server uploads.</string>
+</resources>
