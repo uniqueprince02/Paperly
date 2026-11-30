@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayArrow
@@ -85,6 +86,7 @@ fun ToolsHubScreen(
     initialTool: String,
     mainVm: MainViewModel,
     onOpenSinglePicker: () -> Unit,
+    onOpenScannerFromImages: () -> Unit,
     onNavigateBack: () -> Unit
 ) {
     val tabs = listOf("Merge PDF", "Images to PDF", "Batch Queue", "Compare Text", "Convert")
@@ -128,7 +130,7 @@ fun ToolsHubScreen(
 
             when (selectedTab) {
                 0 -> MergePdfToolPane(mainVm)
-                1 -> ImagesToPdfToolPane(mainVm)
+                1 -> ImagesToPdfToolPane(mainVm, onOpenScanner = onOpenScannerFromImages)
                 2 -> BatchQueueToolPane(mainVm)
                 3 -> TextDiffToolPane(mainVm)
                 4 -> UniversalConvertPane(onOpenSinglePicker)
@@ -235,7 +237,10 @@ private fun MergePdfToolPane(mainVm: MainViewModel) {
 }
 
 @Composable
-private fun ImagesToPdfToolPane(mainVm: MainViewModel) {
+private fun ImagesToPdfToolPane(
+    mainVm: MainViewModel,
+    onOpenScanner: () -> Unit
+) {
     val images by mainVm.imagesForPdf.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     var pageSize by remember { mutableStateOf(settings.defaultPageSize) }
@@ -265,18 +270,26 @@ private fun ImagesToPdfToolPane(mainVm: MainViewModel) {
                 Spacer(Modifier.width(4.dp))
                 Text("Pick Images")
             }
-            Button(
-                onClick = {
-                    mainVm.convertImagesToPdf(pageSize, marginPt, landscape) { f, name ->
-                        resultPdf = f to name
-                        mainVm.showToast("PDF created from ${images.size} image(s)!")
-                    }
-                },
-                enabled = images.isNotEmpty(),
+            OutlinedButton(
+                onClick = onOpenScanner,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Create PDF (${images.size})")
+                Icon(Icons.Default.DocumentScanner, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Scan")
             }
+        }
+        Button(
+            onClick = {
+                mainVm.convertImagesToPdf(pageSize, marginPt, landscape) { f, name ->
+                    resultPdf = f to name
+                    mainVm.showToast("PDF created from ${images.size} image(s)!")
+                }
+            },
+            enabled = images.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Create PDF (${images.size})")
         }
 
         resultPdf?.let { (file, name) ->

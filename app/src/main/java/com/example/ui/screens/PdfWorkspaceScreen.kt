@@ -140,6 +140,15 @@ fun PdfWorkspaceScreen(
     LaunchedEffect(session?.id) {
         session?.let { s ->
             pdfVm.loadPdf(s.workingFile, s.fileName)
+            when (mainVm.consumePendingPdfInitialTab()) {
+                "EDIT" -> pdfVm.selectTab(PdfWorkspaceTab.EDIT)
+                "SIGN" -> {
+                    pdfVm.selectTab(PdfWorkspaceTab.EDIT)
+                    pdfVm.setEditTool(PdfEditTool.SIGNATURE)
+                }
+                "COMPRESS" -> pdfVm.selectTab(PdfWorkspaceTab.COMPRESS)
+                else -> Unit
+            }
         }
     }
 

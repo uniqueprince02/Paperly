@@ -125,6 +125,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _docSearchQuery = MutableStateFlow("")
     val docSearchQuery: StateFlow<String> = _docSearchQuery.asStateFlow()
 
+    private val _pendingPdfInitialTab = MutableStateFlow<String?>(null)
+    val pendingPdfInitialTab: StateFlow<String?> = _pendingPdfInitialTab.asStateFlow()
+
     private var activeJob: Job? = null
 
     init {
@@ -471,6 +474,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val item = list.removeAt(from)
             list.add(to, item)
             _imagesForPdf.value = list
+        }
+    }
+
+    fun appendImagesForPdf(files: List<Pair<String, File>>) {
+        if (files.isEmpty()) return
+        _imagesForPdf.value = _imagesForPdf.value + files
+    }
+
+    fun openGeneratedPdfInWorkspace(file: File, name: String, initialTab: String = "VIEW") {
+        viewModelScope.launch {
+            val workingCopy = fileHelper.copyLocalFileToTempFile(file, name)
+            _pendingPdfInitialTab.value = initialTab
+            _activeSession.value = ActiveDocumentSession(
+                fileName = name,
+                workingFile = workingCopy,
+                docType = DocType.PDF,
+                sizeBytes = workingCopy.length(),
+                sourceUri = Uri.fromFile(workingCopy),
+                isDirty = false
+            )
+            _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.PDF))
+        }
+    }
+
+    fun consumePendingPdfInitialTab(): String? {
+        val tab = _pendingPdfInitialTab.value
+        _pendingPdfInitialTab.value = null
+        return tab
+    }
+
+    fun addGeneratedPdfToMerge(file: File, name: String) {
+        viewModelScope.launch {
+            val copy = fileHelper.copyLocalFileToTempFile(file, name)
+            _mergeList.value = _mergeList.value + (name to copy)
+            _navEvents.trySend(MainNavEvent.OpenTools("MERGE"))
         }
     }
 

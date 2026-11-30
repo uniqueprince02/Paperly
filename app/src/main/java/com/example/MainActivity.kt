@@ -44,12 +44,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.model.DocType
+import com.example.scanner.ui.DocumentScannerScreen
 import com.example.ui.components.ProgressOverlayDialog
 import com.example.ui.navigation.DocxWorkspaceRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.ImageWorkspaceRoute
 import com.example.ui.navigation.PdfWorkspaceRoute
 import com.example.ui.navigation.PptxWorkspaceRoute
+import com.example.ui.navigation.ScannerRoute
 import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.SpreadsheetWorkspaceRoute
 import com.example.ui.navigation.TextCodeWorkspaceRoute
@@ -313,6 +315,8 @@ fun PaperlyRootApp(
                                 else -> navController.navigate(ToolsHubRoute("CONVERT"))
                             }
                         },
+                        onOpenScanner = { navController.navigate(ScannerRoute()) },
+                        onOpenToolsHub = { navController.navigate(ToolsHubRoute("MERGE")) },
                         onCycleTheme = { mainVm.cycleThemeMode() },
                         onOpenSettings = { navController.navigate(SettingsRoute) }
                     )
@@ -366,7 +370,32 @@ fun PaperlyRootApp(
                         initialTool = route.initialTool,
                         mainVm = mainVm,
                         onOpenSinglePicker = { openSinglePicker.launch(arrayOf("*/*")) },
+                        onOpenScannerFromImages = { navController.navigate(ScannerRoute(returnToImagesToPdf = true)) },
                         onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<ScannerRoute> { entry ->
+                    val route = entry.toRoute<ScannerRoute>()
+                    DocumentScannerScreen(
+                        mainVm = mainVm,
+                        returnToImagesToPdf = route.returnToImagesToPdf,
+                        onExitToHome = { navController.popBackStack() },
+                        onOpenPdfTool = { file, name, tab ->
+                            navController.popBackStack()
+                            mainVm.openGeneratedPdfInWorkspace(file, name, tab)
+                        },
+                        onOpenMergeTool = { file, name ->
+                            navController.popBackStack()
+                            mainVm.addGeneratedPdfToMerge(file, name)
+                        },
+                        onOpenImagesToPdfTool = { files ->
+                            mainVm.appendImagesForPdf(files)
+                            navController.popBackStack()
+                            if (!route.returnToImagesToPdf) {
+                                navController.navigate(ToolsHubRoute("IMAGES_TO_PDF"))
+                            }
+                        }
                     )
                 }
 

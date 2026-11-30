@@ -1,0 +1,1023 @@
+package com.example.scanner.camera
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import android.util.Size
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoMode
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GridOff
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.scanner.model.CameraAccessState
+import com.example.scanner.model.ScanQuad
+import com.example.scanner.model.ScannerStep
+import com.example.scanner.viewmodel.ScannerUiState
+import com.example.scanner.viewmodel.ScannerViewModel
+import com.example.ui.theme.BurntOrange
+import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+@Composable
+fun ScannerCameraStepScreen(
+    uiState: ScannerUiState,
+    scannerVm: ScannerViewModel,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scannerVm.onGalleryImagesPicked(uris)
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scannerVm.setCameraAccessState(CameraAccessState.READY)
+        } else {
+            val activity = context.findActivity()
+            val shouldShowRationale = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+            scannerVm.setCameraAccessState(
+                if (shouldShowRationale) CameraAccessState.DENIED else CameraAccessState.PERMANENTLY_DENIED
+            )
+        }
+    }
+
+    // Initial check & resume re-check (after returning from Settings)
+    LaunchedEffect(Unit) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            scannerVm.setCameraAccessState(CameraAccessState.READY)
+        } else {
+            scannerVm.setCameraAccessState(CameraAccessState.PRE_PERMISSION)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (granted && uiState.cameraAccessState != CameraAccessState.READY) {
+                    scannerVm.setCameraAccessState(CameraAccessState.READY)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    when (uiState.cameraAccessState) {
+        CameraAccessState.CHECKING,
+        CameraAccessState.PRE_PERMISSION -> {
+            PrePermissionScreen(
+                onAllowCamera = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                onPickFromGallery = {
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onClose = onClose
+            )
+        }
+
+        CameraAccessState.DENIED,
+        CameraAccessState.PERMANENTLY_DENIED,
+        CameraAccessState.NO_CAMERA,
+        CameraAccessState.CAMERA_BUSY,
+        CameraAccessState.ERROR -> {
+            CameraUnavailableFallbackScreen(
+                state = uiState.cameraAccessState,
+                detail = uiState.cameraErrorDetail,
+                onRequestAgain = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                onOpenAppSettings = {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)
+                    )
+                    context.startActivity(intent)
+                },
+                onPickFromGallery = {
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onClose = onClose
+            )
+        }
+
+        CameraAccessState.READY -> {
+            LiveCameraCaptureView(
+                uiState = uiState,
+                scannerVm = scannerVm,
+                onPickFromGallery = {
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onShutterHaptic = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                },
+                onClose = onClose
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrePermissionScreen(
+    onAllowCamera: () -> Unit,
+    onPickFromGallery: () -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close scanner")
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(84.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.DocumentScanner,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Scan Documents Privately",
+                    style = MaterialTheme.typography.headlineMedium,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Paperly needs camera access to detect document edges, straighten pages, and enhance text clearly.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = MaterialTheme.shapes.large,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "100% on-device. Photos and scans stay on your phone and are never uploaded anywhere.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onAllowCamera,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("scanner_allow_camera_button")
+                ) {
+                    Text("Allow Camera")
+                }
+                OutlinedButton(
+                    onClick = onPickFromGallery,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("scanner_preperm_gallery_button")
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Upload from Gallery")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraUnavailableFallbackScreen(
+    state: CameraAccessState,
+    detail: String?,
+    onRequestAgain: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onPickFromGallery: () -> Unit,
+    onClose: () -> Unit
+) {
+    val (title, body) = when (state) {
+        CameraAccessState.DENIED -> "Camera Permission Needed" to
+            "Camera access was declined. Allow camera access to scan documents live, or pick existing photos from your gallery."
+        CameraAccessState.PERMANENTLY_DENIED -> "Enable Camera in Settings" to
+            "Camera permission is turned off. Open Phone Settings -> Permissions -> Camera and set to Allow, then return to Paperly."
+        CameraAccessState.NO_CAMERA -> "No Camera Detected" to
+            "This device doesn't report an available camera. You can still scan and straighten photos imported from your gallery."
+        CameraAccessState.CAMERA_BUSY -> "Camera Is Busy" to
+            "Another app is currently using the camera. Close the other camera app and tap Retry, or pick photos from your gallery."
+        else -> "Camera Unavailable" to
+            (detail ?: "Unable to open the camera right now. You can retry or import document photos from your gallery.")
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = onClose, modifier = Modifier.minimumInteractiveComponentSize()) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+                Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                Text(
+                    body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (state == CameraAccessState.PERMANENTLY_DENIED) {
+                    Button(
+                        onClick = onOpenAppSettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open App Settings")
+                    }
+                } else if (state != CameraAccessState.NO_CAMERA) {
+                    Button(
+                        onClick = onRequestAgain,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state == CameraAccessState.DENIED) "Allow Camera" else "Retry Camera")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onPickFromGallery,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Upload from Gallery")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveCameraCaptureView(
+    uiState: ScannerUiState,
+    scannerVm: ScannerViewModel,
+    onPickFromGallery: () -> Unit,
+    onShutterHaptic: () -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FIT_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var focusRingPos by remember { mutableStateOf<Offset?>(null) }
+    var isCapturing by remember { mutableStateOf(false) }
+
+    fun triggerCapture() {
+        val cap = imageCapture ?: return
+        if (isCapturing) return
+        isCapturing = true
+        onShutterHaptic()
+        val destFile = scannerVm.createCaptureTempFile()
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(destFile).build()
+        cap.takePicture(
+            outputOptions,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    isCapturing = false
+                    scannerVm.onPhotoCaptured(destFile)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    isCapturing = false
+                    destFile.delete()
+                }
+            }
+        )
+    }
+
+    // Auto-capture trigger from edge detector stability
+    LaunchedEffect(Unit) {
+        scannerVm.autoCaptureTrigger.collect {
+            triggerCapture()
+        }
+    }
+
+    // Clear focus ring after brief display
+    LaunchedEffect(focusRingPos) {
+        if (focusRingPos != null) {
+            delay(950)
+            focusRingPos = null
+        }
+    }
+
+    // Bind / re-bind CameraX use cases cleanly on lens change and release on exit
+    DisposableEffect(lifecycleOwner, uiState.isFrontCamera) {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        var providerRef: ProcessCameraProvider? = null
+
+        val listener = Runnable {
+            runCatching {
+                val provider = cameraProviderFuture.get()
+                providerRef = provider
+                val hasBack = runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false)
+                val hasFront = runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
+                if (!hasBack && !hasFront) {
+                    scannerVm.setCameraAccessState(CameraAccessState.NO_CAMERA)
+                    return@Runnable
+                }
+
+                val selector = if (uiState.isFrontCamera && hasFront) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else if (hasBack) {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                }
+
+                val captureResSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(Size(1920, 1440), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                    )
+                    .build()
+
+                val analysisResSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                    )
+                    .build()
+
+                val preview = Preview.Builder()
+                    .setResolutionSelector(captureResSelector)
+                    .build()
+                    .also { it.surfaceProvider = previewView.surfaceProvider }
+
+                val capture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setResolutionSelector(captureResSelector)
+                    .build()
+
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(analysisResSelector)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { analyzerUseCase ->
+                        analyzerUseCase.setAnalyzer(cameraExecutor) { proxy ->
+                            scannerVm.analyzeCameraFrame(proxy)
+                        }
+                    }
+
+                provider.unbindAll()
+                val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
+                boundCamera = cam
+                imageCapture = capture
+
+                val zoom = cam.cameraInfo.zoomState.value
+                scannerVm.updateHardwareCapabilities(
+                    hasFlash = cam.cameraInfo.hasFlashUnit(),
+                    hasFront = hasFront && hasBack,
+                    minZoom = zoom?.minZoomRatio ?: 1f,
+                    maxZoom = zoom?.maxZoomRatio ?: 4f
+                )
+            }.onFailure { err ->
+                val msg = err.message.orEmpty()
+                if (msg.contains("in use", ignoreCase = true) || msg.contains("CAMERA_IN_USE", ignoreCase = true)) {
+                    scannerVm.setCameraAccessState(CameraAccessState.CAMERA_BUSY, msg)
+                } else {
+                    scannerVm.setCameraAccessState(CameraAccessState.ERROR, msg)
+                }
+            }
+        }
+        cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
+
+        onDispose {
+            runCatching { providerRef?.unbindAll() }
+            boundCamera = null
+            imageCapture = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cameraExecutor.shutdown()
+        }
+    }
+
+    // Sync flash & zoom reactively
+    LaunchedEffect(uiState.flashEnabled, boundCamera) {
+        boundCamera?.let { cam ->
+            if (cam.cameraInfo.hasFlashUnit()) {
+                cam.cameraControl.enableTorch(uiState.flashEnabled)
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.zoomRatio, boundCamera) {
+        boundCamera?.cameraControl?.setZoomRatio(uiState.zoomRatio)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        // Center camera viewfinder matching the 4:3 stream aspect so edge quad aligns 1:1
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            val isPortraitViewport = maxHeight >= maxWidth
+            val viewfinderModifier = if (isPortraitViewport) {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(3f / 4f)
+            } else {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(4f / 3f)
+            }
+
+            // Camera Preview + Gestures (Pinch to zoom & Tap to focus)
+            Box(
+                modifier = viewfinderModifier
+                    .pointerInput(boundCamera) {
+                        detectTransformGestures { _, _, zoomChange, _ ->
+                            if (zoomChange != 1f) {
+                                scannerVm.setZoomRatio(uiState.zoomRatio * zoomChange)
+                            }
+                        }
+                    }
+                    .pointerInput(boundCamera) {
+                        detectTapGestures { offset ->
+                            focusRingPos = offset
+                            val cam = boundCamera ?: return@detectTapGestures
+                            val factory = previewView.meteringPointFactory
+                            val point = factory.createPoint(offset.x, offset.y)
+                            val action = FocusMeteringAction.Builder(
+                                point,
+                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                            )
+                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                .build()
+                            cam.cameraControl.startFocusAndMetering(action)
+                        }
+                    }
+            ) {
+                AndroidView(
+                    factory = {
+                        previewView.apply {
+                            scaleType = PreviewView.ScaleType.FILL_CENTER
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Live Grid + Detected Document Quadrilateral + Focus Ring Canvas
+                val smoothAutoProgress by animateFloatAsState(
+                    targetValue = uiState.autoCaptureProgress,
+                    label = "autoCaptureRing"
+                )
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+
+                    // Rule-of-thirds grid overlay
+                    if (uiState.showGrid) {
+                        val gridColor = Color.White.copy(alpha = 0.25f)
+                        val stroke = 1.dp.toPx()
+                        drawLine(gridColor, Offset(w / 3f, 0f), Offset(w / 3f, h), stroke)
+                        drawLine(gridColor, Offset(2f * w / 3f, 0f), Offset(2f * w / 3f, h), stroke)
+                        drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), stroke)
+                        drawLine(gridColor, Offset(0f, 2f * h / 3f), Offset(w, 2f * h / 3f), stroke)
+                    }
+
+                    // Live detected paper quad
+                    val quad: ScanQuad? = uiState.liveQuad
+                    if (quad != null) {
+                        val pts = quad.asList().map { Offset(it.x * w, it.y * h) }
+                        val path = Path().apply {
+                            moveTo(pts[0].x, pts[0].y)
+                            lineTo(pts[1].x, pts[1].y)
+                            lineTo(pts[2].x, pts[2].y)
+                            lineTo(pts[3].x, pts[3].y)
+                            close()
+                        }
+                        drawPath(
+                            path = path,
+                            color = BurntOrange.copy(alpha = 0.22f)
+                        )
+                        drawPath(
+                            path = path,
+                            color = BurntOrange,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                        pts.forEach { corner ->
+                            drawCircle(
+                                color = Color.White,
+                                radius = 7.dp.toPx(),
+                                center = corner
+                            )
+                            drawCircle(
+                                color = BurntOrange,
+                                radius = 5.dp.toPx(),
+                                center = corner
+                            )
+                        }
+                    }
+
+                    // Tap-to-focus indicator
+                    focusRingPos?.let { pos ->
+                        drawCircle(
+                            color = Color.White,
+                            radius = 28.dp.toPx(),
+                            center = pos,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+
+                    // Avoid unused read warning
+                    smoothAutoProgress.let {}
+                }
+            }
+        }
+
+        // Top Bar: Close, Guidance Pill, Front/Back Switch
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                        .testTag("camera_close_button")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
+                }
+
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(99.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                ) {
+                    Text(
+                        text = uiState.guidance.message,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        maxLines = 1
+                    )
+                }
+
+                if (uiState.hasFrontCamera) {
+                    IconButton(
+                        onClick = { scannerVm.toggleFrontBackCamera() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                    ) {
+                        Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White)
+                    }
+                } else {
+                    Spacer(Modifier.size(48.dp))
+                }
+            }
+
+            AnimatedVisibility(
+                visible = uiState.showFirstTimeTip,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Tip: Place the document on a dark flat surface in good light.",
+                            color = Color.White.copy(alpha = 0.92f),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { scannerVm.dismissFirstTimeTip() }) {
+                            Text("Got it", color = BurntOrange)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom One-Thumb Controls
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Secondary toggles row reachable with one thumb
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CameraToggleChip(
+                    icon = if (uiState.flashEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                    label = if (uiState.flashEnabled) "Flash On" else "Flash",
+                    active = uiState.flashEnabled,
+                    enabled = uiState.hasFlashUnit,
+                    onClick = { scannerVm.toggleFlash() }
+                )
+                CameraToggleChip(
+                    icon = if (uiState.showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
+                    label = "Grid",
+                    active = uiState.showGrid,
+                    enabled = true,
+                    onClick = { scannerVm.toggleGrid() }
+                )
+                CameraToggleChip(
+                    icon = Icons.Default.AutoMode,
+                    label = if (uiState.autoCaptureEnabled) "Auto On" else "Auto",
+                    active = uiState.autoCaptureEnabled,
+                    enabled = true,
+                    onClick = { scannerVm.toggleAutoCapture() }
+                )
+                CameraToggleChip(
+                    icon = Icons.Default.Layers,
+                    label = if (uiState.batchModeEnabled) "Batch On" else "Batch",
+                    active = uiState.batchModeEnabled,
+                    enabled = true,
+                    onClick = { scannerVm.toggleBatchMode() }
+                )
+            }
+
+            // Primary Shutter Row: Gallery | Big Shutter | Review Stack
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onPickFromGallery,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .background(Color.White.copy(alpha = 0.16f), CircleShape)
+                        .testTag("camera_gallery_button")
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Upload from gallery", tint = Color.White)
+                }
+
+                // Large circular shutter button with optional auto-capture progress ring
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !isCapturing && !uiState.isBusy) { triggerCapture() }
+                        .testTag("camera_shutter_button")
+                ) {
+                    val progress = uiState.autoCaptureProgress
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.35f),
+                            style = Stroke(width = 4.dp.toPx())
+                        )
+                        if (progress > 0.01f) {
+                            drawArc(
+                                color = BurntOrange,
+                                startAngle = -90f,
+                                sweepAngle = progress * 360f,
+                                useCenter = false,
+                                style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .background(Color.White, CircleShape)
+                            .border(3.dp, BurntOrange, CircleShape)
+                    )
+                }
+
+                if (uiState.pages.isNotEmpty()) {
+                    Surface(
+                        color = BurntOrange,
+                        shape = RoundedCornerShape(99.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable { scannerVm.navigateToStep(ScannerStep.ENHANCE) }
+                            .testTag("camera_review_pages_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(containerColor = Color.White, contentColor = BurntOrange) {
+                                        Text("${uiState.pages.size}")
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Review scanned pages",
+                                    tint = Color.White
+                                )
+                            }
+                            Text("Next", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.size(52.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraToggleChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = when {
+            !enabled -> Color.White.copy(alpha = 0.06f)
+            active -> BurntOrange
+            else -> Color.White.copy(alpha = 0.14f)
+        },
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                color = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

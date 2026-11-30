@@ -28,3 +28,6 @@ data class ToolsHubRoute(val initialTool: String = "CONVERT")
 
 @Serializable
 data object SettingsRoute
+
+@Serializable
+data class ScannerRoute(val returnToImagesToPdf: Boolean = false)

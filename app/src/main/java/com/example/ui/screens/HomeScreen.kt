@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -52,11 +54,13 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -116,6 +120,8 @@ fun HomeScreen(
     onOpenRecent: (RecentFileItem) -> Unit,
     onClearRecents: () -> Unit,
     onOpenTool: (String) -> Unit,
+    onOpenScanner: () -> Unit,
+    onOpenToolsHub: () -> Unit,
     onCycleTheme: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -130,15 +136,21 @@ fun HomeScreen(
         ToolShortcut("DIFF", "Compare", "Diff two texts", Icons.AutoMirrored.Filled.CompareArrows)
     )
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            HomeBottomScanBar(
+                onOpenFiles = onOpenSingleFile,
+                onOpenScanner = onOpenScanner,
+                onOpenTools = onOpenToolsHub
+            )
+        }
+    ) { innerPadding ->
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(innerPadding)
                 .statusBarsPadding()
-                .navigationBarsPadding()
         ) {
             val isWide = maxWidth >= 720.dp
 
@@ -459,6 +471,117 @@ fun HomeScreen(
                             modifier = Modifier.padding(14.dp)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeBottomScanBar(
+    onOpenFiles: () -> Unit,
+    onOpenScanner: () -> Unit,
+    onOpenTools: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left Tab: Files
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenFiles)
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 4.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(99.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Home,
+                            contentDescription = "Files",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "Files",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                // Centered Large Scan CTA
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(24.dp),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(onClick = onOpenScanner)
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_scan_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DocumentScanner,
+                            contentDescription = "Scan document",
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Scan",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // Right Tab: Tools
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenTools)
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 4.dp)
+                        .testTag("home_tools_tab")
+                ) {
+                    Icon(
+                        Icons.Default.SwapHoriz,
+                        contentDescription = "Tools",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).size(20.dp)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "Tools",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
