@@ -25,6 +25,8 @@ class PreferencesRepository(private val context: Context) {
     private object Keys {
         val SETTINGS = stringPreferencesKey("app_settings")
         val RECENT_FILES = stringPreferencesKey("recent_files")
+        val FAVORITE_DOC_IDS = stringPreferencesKey("favorite_doc_ids")
+        val GITHUB_REPO = stringPreferencesKey("github_repo")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -45,12 +47,57 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    val favoriteDocIdsFlow: Flow<Set<String>> = context.paperlyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.FAVORITE_DOC_IDS]
+        if (raw.isNullOrBlank()) {
+            emptySet()
+        } else {
+            runCatching { json.decodeFromString<Set<String>>(raw) }.getOrDefault(emptySet())
+        }
+    }
+
+    val githubRepoFlow: Flow<String> = context.paperlyDataStore.data.map { prefs ->
+        prefs[Keys.GITHUB_REPO].orEmpty()
+    }
+
+    suspend fun setGithubRepo(repo: String) {
+        context.paperlyDataStore.edit { prefs ->
+            prefs[Keys.GITHUB_REPO] = repo.trim()
+        }
+    }
+
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         context.paperlyDataStore.edit { prefs ->
             val current = prefs[Keys.SETTINGS]?.let {
                 runCatching { json.decodeFromString<AppSettings>(it) }.getOrNull()
             } ?: AppSettings()
             prefs[Keys.SETTINGS] = json.encodeToString(transform(current))
+        }
+    }
+
+    suspend fun resetSettings() {
+        context.paperlyDataStore.edit { prefs ->
+            prefs[Keys.SETTINGS] = json.encodeToString(AppSettings())
+        }
+    }
+
+    suspend fun toggleFavoriteDoc(docId: String) {
+        context.paperlyDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_DOC_IDS]?.let {
+                runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
+            } ?: emptySet()
+            val updated = if (docId in current) current - docId else current + docId
+            prefs[Keys.FAVORITE_DOC_IDS] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeFavoriteDocs(docIds: Set<String>) {
+        if (docIds.isEmpty()) return
+        context.paperlyDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_DOC_IDS]?.let {
+                runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
+            } ?: emptySet()
+            prefs[Keys.FAVORITE_DOC_IDS] = json.encodeToString(current - docIds)
         }
     }
 

@@ -1,0 +1,513 @@
+package com.example.ui.components
+
+import android.animation.ValueAnimator
+import android.os.Build
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.model.ThemeMode
+import com.example.ui.theme.BurntOrange
+import com.example.ui.theme.BurntOrangeLight
+import kotlin.math.cos
+import kotlin.math.sin
+
+@Immutable
+data class GlassAccessibilityPrefs(
+    val reduceMotion: Boolean,
+    val reduceTransparency: Boolean
+)
+
+@Composable
+fun rememberGlassAccessibilityPrefs(): GlassAccessibilityPrefs {
+    val context = LocalContext.current
+    return remember(context) {
+        val animScale = runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+        }.getOrDefault(1f)
+        val animatorsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ValueAnimator.areAnimatorsEnabled()
+        } else {
+            true
+        }
+        val reduceMotion = !animatorsEnabled || animScale == 0f
+
+        val a11yManager = context.getSystemService(AccessibilityManager::class.java)
+        val highTextContrast = runCatching {
+            Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1
+        }.getOrDefault(false)
+        val reduceTransparency = highTextContrast || (a11yManager?.isTouchExplorationEnabled == true && highTextContrast)
+
+        GlassAccessibilityPrefs(
+            reduceMotion = reduceMotion,
+            reduceTransparency = reduceTransparency
+        )
+    }
+}
+
+@Composable
+fun isPaperlyDarkTheme(themeMode: ThemeMode): Boolean {
+    return when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+}
+
+/**
+ * Soft layered liquid glass backdrop with slowly drifting warm gradient blobs.
+ * Limits large blurs to 3 smooth radial gradient orbs for 60fps performance on mid-range phones.
+ */
+@Composable
+fun LiquidGlassBackground(
+    isDark: Boolean,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val phase = if (reduceMotion) {
+        0.25f
+    } else {
+        val transition = rememberInfiniteTransition(label = "liquidGlassBlobs")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (Math.PI * 2.0).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 22000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "blobPhase"
+        )
+        animated
+    }
+
+    val baseColor = if (isDark) Color(0xFF13100E) else Color(0xFFFAF7F2)
+    val blob1Color = if (isDark) Color(0xFF9E3B10).copy(alpha = 0.28f) else BurntOrange.copy(alpha = 0.22f)
+    val blob2Color = if (isDark) Color(0xFF53284A).copy(alpha = 0.32f) else Color(0xFFF6C2A3).copy(alpha = 0.45f)
+    val blob3Color = if (isDark) Color(0xFF7A3818).copy(alpha = 0.20f) else Color(0xFFFFECD9).copy(alpha = 0.72f)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(baseColor)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val minDim = minOf(w, h)
+
+            // Blob 1: Burnt Orange (top-right drifting)
+            val c1 = Offset(
+                x = w * 0.78f + cos(phase) * w * 0.08f,
+                y = h * 0.16f + sin(phase) * h * 0.05f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(blob1Color, blob1Color.copy(alpha = 0.06f), Color.Transparent),
+                    center = c1,
+                    radius = minDim * 0.72f
+                ),
+                center = c1,
+                radius = minDim * 0.72f
+            )
+
+            // Blob 2: Peach / Plum (mid-left drifting)
+            val c2 = Offset(
+                x = w * 0.18f + sin(phase * 0.8f) * w * 0.07f,
+                y = h * 0.52f + cos(phase * 0.8f) * h * 0.06f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(blob2Color, blob2Color.copy(alpha = 0.08f), Color.Transparent),
+                    center = c2,
+                    radius = minDim * 0.82f
+                ),
+                center = c2,
+                radius = minDim * 0.82f
+            )
+
+            // Blob 3: Soft Cream / Warm Ember (bottom-right drifting)
+            val c3 = Offset(
+                x = w * 0.70f - cos(phase * 0.6f) * w * 0.07f,
+                y = h * 0.84f - sin(phase * 0.6f) * h * 0.05f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(blob3Color, blob3Color.copy(alpha = 0.06f), Color.Transparent),
+                    center = c3,
+                    radius = minDim * 0.78f
+                ),
+                center = c3,
+                radius = minDim * 0.78f
+            )
+        }
+        content()
+    }
+}
+
+@Composable
+fun GlassCard(
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    modifier: Modifier = Modifier,
+    tintColor: Color? = null,
+    cornerRadius: Dp = 24.dp,
+    contentPadding: Dp = 18.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val baseFill = when {
+        reduceTransparency && isDark -> Color(0xFF211C19).copy(alpha = 0.94f)
+        reduceTransparency && !isDark -> Color(0xFFFFFFFF).copy(alpha = 0.94f)
+        isDark -> Color.White.copy(alpha = 0.08f)
+        else -> Color.White.copy(alpha = 0.52f)
+    }
+    val borderBrush = if (isDark) {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.88f), Color.White.copy(alpha = 0.26f))
+        )
+    }
+    val topGloss = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.78f)
+    val shadowColor = if (isDark) Color.Black.copy(alpha = 0.40f) else BurntOrange.copy(alpha = 0.10f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = if (isDark) 8.dp else 10.dp,
+                shape = shape,
+                ambientColor = shadowColor,
+                spotColor = shadowColor
+            )
+            .clip(shape)
+            .background(baseFill)
+            .then(if (tintColor != null) Modifier.background(tintColor) else Modifier)
+            .border(width = 1.dp, brush = borderBrush, shape = shape)
+            .drawWithContent {
+                drawContent()
+                // Subtle inner top glossy highlight edge
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0f to topGloss,
+                        0.08f to Color.Transparent
+                    ),
+                    cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
+            }
+            .padding(contentPadding)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+    }
+}
+
+@Composable
+fun GlassChip(
+    label: String,
+    selected: Boolean,
+    isDark: Boolean,
+    reduceMotion: Boolean,
+    reduceTransparency: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (!reduceMotion && pressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+        label = "chipScale"
+    )
+    val accent = if (isDark) BurntOrangeLight else BurntOrange
+    val targetBg = when {
+        selected && reduceTransparency -> accent.copy(alpha = if (isDark) 0.34f else 0.20f)
+        selected -> accent.copy(alpha = if (isDark) 0.26f else 0.16f)
+        reduceTransparency -> if (isDark) Color(0xFF2B2420) else Color(0xFFF6EFE8)
+        else -> if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.42f)
+    }
+    val bgColor by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = if (reduceMotion) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
+        label = "chipBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            selected -> accent.copy(alpha = if (isDark) 0.75f else 0.65f)
+            isDark -> Color.White.copy(alpha = 0.14f)
+            else -> Color.White.copy(alpha = 0.72f)
+        },
+        animationSpec = if (reduceMotion) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
+        label = "chipBorder"
+    )
+    val textColor = when {
+        selected -> if (isDark) Color(0xFFFFD8C6) else Color(0xFF8C3108)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    val pillShape = RoundedCornerShape(99.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(
+                elevation = if (selected) 4.dp else 0.dp,
+                shape = pillShape,
+                ambientColor = accent.copy(alpha = 0.25f),
+                spotColor = accent.copy(alpha = 0.25f)
+            )
+            .clip(pillShape)
+            .background(bgColor)
+            .border(
+                BorderStroke(width = if (selected) 1.3.dp else 1.dp, color = borderColor),
+                shape = pillShape
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                role = Role.RadioButton,
+                onClick = onClick
+            )
+            .semantics { this.selected = selected }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun GlassRow(
+    title: String,
+    subtitle: String,
+    accessibilityLabel: String,
+    isDark: Boolean,
+    reduceMotion: Boolean,
+    reduceTransparency: Boolean,
+    onClick: () -> Unit,
+    leadingContent: @Composable () -> Unit,
+    trailingAction: (@Composable RowScope.() -> Unit)? = null,
+    trailingChevron: @Composable () -> Unit,
+    highlightTint: Color? = null,
+    highlightBorder: Color? = null,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (!reduceMotion && pressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "rowScale"
+    )
+    val rowShape = RoundedCornerShape(18.dp)
+    val baseBg = when {
+        highlightTint != null -> highlightTint
+        reduceTransparency && isDark -> Color(0xFF2B2420)
+        reduceTransparency && !isDark -> Color(0xFFFAF3EC)
+        isDark -> Color.White.copy(alpha = 0.06f)
+        else -> Color.White.copy(alpha = 0.44f)
+    }
+    val border = highlightBorder ?: if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.74f)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(rowShape)
+            .background(baseBg)
+            .border(1.dp, border, rowShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                role = Role.Button,
+                onClick = onClick
+            )
+            .semantics { contentDescription = accessibilityLabel }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        leadingContent()
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailingAction != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, content = trailingAction)
+        }
+        trailingChevron()
+    }
+}
+
+/** Clean inline vector icons (no external image requests) for Support section */
+@Composable
+fun SupportMailIcon(tint: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.1f, h * 0.2f),
+            size = androidx.compose.ui.geometry.Size(w * 0.8f, h * 0.6f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+            style = stroke
+        )
+        val flap = Path().apply {
+            moveTo(w * 0.14f, h * 0.26f)
+            lineTo(w * 0.50f, h * 0.54f)
+            lineTo(w * 0.86f, h * 0.26f)
+        }
+        drawPath(flap, color = tint, style = stroke)
+    }
+}
+
+@Composable
+fun SupportInstagramIcon(tint: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.14f, h * 0.14f),
+            size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.72f),
+            cornerRadius = CornerRadius(w * 0.22f, w * 0.22f),
+            style = stroke
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.17f,
+            center = Offset(w * 0.5f, h * 0.5f),
+            style = stroke
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.055f,
+            center = Offset(w * 0.70f, h * 0.30f)
+        )
+    }
+}
+
+@Composable
+fun SupportCoffeeIcon(tint: Color, modifier: Modifier = Modifier.size(22.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        // Cup body
+        val cup = Path().apply {
+            moveTo(w * 0.18f, h * 0.38f)
+            lineTo(w * 0.70f, h * 0.38f)
+            lineTo(w * 0.64f, h * 0.76f)
+            quadraticTo(w * 0.62f, h * 0.84f, w * 0.54f, h * 0.84f)
+            lineTo(w * 0.34f, h * 0.84f)
+            quadraticTo(w * 0.26f, h * 0.84f, w * 0.24f, h * 0.76f)
+            close()
+        }
+        drawPath(cup, color = tint, style = stroke)
+        // Cup handle
+        val handle = Path().apply {
+            moveTo(w * 0.70f, h * 0.44f)
+            cubicTo(w * 0.86f, h * 0.44f, w * 0.86f, h * 0.66f, w * 0.67f, h * 0.66f)
+        }
+        drawPath(handle, color = tint, style = stroke)
+        // Steam wisps
+        drawLine(tint, Offset(w * 0.34f, h * 0.27f), Offset(w * 0.37f, h * 0.16f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.52f, h * 0.27f), Offset(w * 0.55f, h * 0.16f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
+    }
+}

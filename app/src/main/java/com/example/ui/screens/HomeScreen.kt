@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,28 +28,31 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.filled.CallMerge
-import androidx.compose.material.icons.filled.CallSplit
-import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -66,15 +72,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,13 +103,6 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PaperlyLogo
 import com.example.ui.components.PaperlyWordmark
 
-data class ToolShortcut(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector
-)
-
 @Composable
 fun HomeScreen(
     settings: AppSettings,
@@ -105,6 +110,7 @@ fun HomeScreen(
     storagePermissionGranted: Boolean,
     isScanningDocs: Boolean,
     deviceDocuments: List<DeviceDocumentItem>,
+    favoriteDocIds: Set<String>,
     docFilterCategory: DocumentFilterCategory,
     docSearchQuery: String,
     onRequestStoragePermission: () -> Unit,
@@ -112,6 +118,9 @@ fun HomeScreen(
     onSelectDocFilter: (DocumentFilterCategory) -> Unit,
     onDocSearchChange: (String) -> Unit,
     onOpenDeviceDocument: (DeviceDocumentItem) -> Unit,
+    onToggleFavoriteDocument: (DeviceDocumentItem) -> Unit,
+    onShareSelectedDocuments: (List<DeviceDocumentItem>) -> Unit,
+    onDeleteSelectedDocuments: (List<DeviceDocumentItem>, onDone: () -> Unit) -> Unit,
     onOpenSingleFile: () -> Unit,
     onOpenMultipleFiles: () -> Unit,
     onPickImagesForPdf: () -> Unit,
@@ -119,31 +128,72 @@ fun HomeScreen(
     onNewTextFile: () -> Unit,
     onOpenRecent: (RecentFileItem) -> Unit,
     onClearRecents: () -> Unit,
-    onOpenTool: (String) -> Unit,
     onOpenScanner: () -> Unit,
     onOpenToolsHub: () -> Unit,
     onCycleTheme: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val shortcuts = listOf(
-        ToolShortcut("MERGE", "Merge", "Combine PDFs", Icons.Default.CallMerge),
-        ToolShortcut("SPLIT", "Split", "Extract or divide", Icons.Default.CallSplit),
-        ToolShortcut("COMPRESS", "Compress", "Shrink PDF/Image", Icons.Default.Compress),
-        ToolShortcut("CONVERT", "Convert", "Switch formats", Icons.Default.SwapHoriz),
-        ToolShortcut("OCR", "OCR", "Scan text", Icons.Default.DocumentScanner),
-        ToolShortcut("SIGN", "Sign", "Draw or stamp", Icons.Default.Draw),
-        ToolShortcut("BATCH", "Batch", "Multi-file queue", Icons.Default.PlaylistPlay),
-        ToolShortcut("DIFF", "Compare", "Diff two texts", Icons.AutoMirrored.Filled.CompareArrows)
-    )
+    val haptic = LocalHapticFeedback.current
+    var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showPermanentDeleteDialog by remember { mutableStateOf(false) }
+
+    val availableIds = remember(deviceDocuments) { deviceDocuments.map { it.id }.toSet() }
+    val activeSelectedIds = remember(selectedDocIds, availableIds) { selectedDocIds.intersect(availableIds) }
+    val isSelectionMode = activeSelectedIds.isNotEmpty()
+    val selectedDocs = remember(deviceDocuments, activeSelectedIds) {
+        deviceDocuments.filter { it.id in activeSelectedIds }
+    }
+
+    val filteredDocs = remember(deviceDocuments, favoriteDocIds, docFilterCategory, docSearchQuery) {
+        deviceDocuments.filter { doc ->
+            val matchesCat = when (docFilterCategory) {
+                DocumentFilterCategory.ALL -> true
+                DocumentFilterCategory.STARRED -> doc.id in favoriteDocIds
+                DocumentFilterCategory.PDF -> doc.docType == DocType.PDF
+                DocumentFilterCategory.DOCX -> doc.docType == DocType.DOCX
+                DocumentFilterCategory.SHEETS -> doc.docType == DocType.XLSX || doc.docType == DocType.CSV
+                DocumentFilterCategory.SLIDES -> doc.docType == DocType.PPTX
+                DocumentFilterCategory.TEXT -> doc.docType in listOf(DocType.TXT, DocType.MD, DocType.JSON, DocType.HTML)
+            }
+            val matchesQuery = docSearchQuery.isBlank() ||
+                doc.name.contains(docSearchQuery, ignoreCase = true) ||
+                doc.folderName.contains(docSearchQuery, ignoreCase = true)
+            matchesCat && matchesQuery
+        }
+    }
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedDocIds = emptySet()
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            HomeBottomScanBar(
-                onOpenFiles = onOpenSingleFile,
-                onOpenScanner = onOpenScanner,
-                onOpenTools = onOpenToolsHub
-            )
+            if (isSelectionMode) {
+                SelectionActionBottomBar(
+                    selectedCount = selectedDocs.size,
+                    allFilteredSelected = filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds },
+                    onToggleSelectAll = {
+                        selectedDocIds = if (filteredDocs.all { it.id in activeSelectedIds }) {
+                            emptySet()
+                        } else {
+                            filteredDocs.map { it.id }.toSet()
+                        }
+                    },
+                    onClearSelection = { selectedDocIds = emptySet() },
+                    onShareSelected = {
+                        onShareSelectedDocuments(selectedDocs)
+                        selectedDocIds = emptySet()
+                    },
+                    onDeleteSelected = { showPermanentDeleteDialog = true }
+                )
+            } else {
+                HomeBottomScanBar(
+                    onOpenFiles = onOpenSingleFile,
+                    onOpenScanner = onOpenScanner,
+                    onOpenTools = onOpenToolsHub
+                )
+            }
         }
     ) { innerPadding ->
         BoxWithConstraints(
@@ -239,35 +289,7 @@ fun HomeScreen(
                     }
                 }
 
-                // Tool Shortcuts Grid
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Tools", style = MaterialTheme.typography.headlineSmall)
-                        val cols = if (isWide) 4 else 2
-                        val chunked = shortcuts.chunked(cols)
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            chunked.forEach { rowItems ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    rowItems.forEach { tool ->
-                                        ToolShortcutCard(
-                                            tool = tool,
-                                            onClick = { onOpenTool(tool.id) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    repeat(cols - rowItems.size) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // All Device Documents Section
+                // All Device Documents Section (Quick Tools moved to Tools page)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -361,21 +383,6 @@ fun HomeScreen(
                         }
                     }
 
-                    val filteredDocs = deviceDocuments.filter { doc ->
-                        val matchesCat = when (docFilterCategory) {
-                            DocumentFilterCategory.ALL -> true
-                            DocumentFilterCategory.PDF -> doc.docType == DocType.PDF
-                            DocumentFilterCategory.DOCX -> doc.docType == DocType.DOCX
-                            DocumentFilterCategory.SHEETS -> doc.docType == DocType.XLSX || doc.docType == DocType.CSV
-                            DocumentFilterCategory.SLIDES -> doc.docType == DocType.PPTX
-                            DocumentFilterCategory.TEXT -> doc.docType in listOf(DocType.TXT, DocType.MD, DocType.JSON, DocType.HTML)
-                        }
-                        val matchesQuery = docSearchQuery.isBlank() ||
-                            doc.name.contains(docSearchQuery, ignoreCase = true) ||
-                            doc.folderName.contains(docSearchQuery, ignoreCase = true)
-                        matchesCat && matchesQuery
-                    }
-
                     if (isScanningDocs) {
                         item {
                             Row(
@@ -399,14 +406,49 @@ fun HomeScreen(
                             ) {
                                 EmptyStateView(
                                     icon = Icons.Default.FolderOpen,
-                                    title = "No matching documents found",
-                                    subtitle = "Try another filter or open any document directly using Open File above."
+                                    title = if (docFilterCategory == DocumentFilterCategory.STARRED) {
+                                        "No starred documents yet"
+                                    } else {
+                                        "No matching documents found"
+                                    },
+                                    subtitle = if (docFilterCategory == DocumentFilterCategory.STARRED) {
+                                        "Tap the star icon on any document to pin it to your favourites."
+                                    } else {
+                                        "Try another filter or open any document directly using Open File above."
+                                    }
                                 )
                             }
                         }
                     } else {
                         items(filteredDocs, key = { it.id }) { doc ->
-                            DeviceDocumentCard(doc = doc, onClick = { onOpenDeviceDocument(doc) })
+                            val isSelected = doc.id in activeSelectedIds
+                            val isFavorite = doc.id in favoriteDocIds
+                            DeviceDocumentCard(
+                                doc = doc,
+                                isFavorite = isFavorite,
+                                isSelected = isSelected,
+                                isSelectionMode = isSelectionMode,
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        selectedDocIds = if (isSelected) {
+                                            selectedDocIds - doc.id
+                                        } else {
+                                            selectedDocIds + doc.id
+                                        }
+                                    } else {
+                                        onOpenDeviceDocument(doc)
+                                    }
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedDocIds = if (isSelected) {
+                                        selectedDocIds - doc.id
+                                    } else {
+                                        selectedDocIds + doc.id
+                                    }
+                                },
+                                onToggleFavorite = { onToggleFavoriteDocument(doc) }
+                            )
                         }
                     }
                 }
@@ -465,11 +507,140 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "100% on-device processing • Zero cloud uploads • Only recent file names and sizes are remembered locally",
+                            text = "100% on-device processing • Zero cloud uploads • Hold any document to multi-select, share, or delete",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPermanentDeleteDialog && selectedDocs.isNotEmpty()) {
+        val previewNames = selectedDocs.take(3).joinToString("\n") { "• ${it.name}" }
+        val extraCount = (selectedDocs.size - 3).coerceAtLeast(0)
+        AlertDialog(
+            onDismissRequest = { showPermanentDeleteDialog = false },
+            title = {
+                Text(
+                    if (selectedDocs.size == 1) "Delete document permanently?"
+                    else "Delete ${selectedDocs.size} documents permanently?"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This will permanently remove the selected file(s) from your device storage. This action cannot be undone.")
+                    Text(
+                        text = if (extraCount > 0) "$previewNames\n…and $extraCount more" else previewNames,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toDelete = selectedDocs
+                        showPermanentDeleteDialog = false
+                        onDeleteSelectedDocuments(toDelete) {
+                            selectedDocIds = emptySet()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_permanent_delete_ok_button")
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermanentDeleteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SelectionActionBottomBar(
+    selectedCount: Int,
+    allFilteredSelected: Boolean,
+    onToggleSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onShareSelected: () -> Unit,
+    onDeleteSelected: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 6.dp,
+        shadowElevation = 10.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = onClearSelection,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                    }
+                    Text(
+                        text = "$selectedCount selected",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onToggleSelectAll,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            Icons.Default.SelectAll,
+                            contentDescription = if (allFilteredSelected) "Deselect all" else "Select all",
+                            tint = if (allFilteredSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onShareSelected,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_share_selected_button")
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share")
+                    }
+                    Button(
+                        onClick = onDeleteSelected,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_delete_selected_button")
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Delete")
                     }
                 }
             }
@@ -724,56 +895,7 @@ private fun QuickStartButtons(
     }
 }
 
-@Composable
-private fun ToolShortcutCard(
-    tool: ToolShortcut,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
-            .minimumInteractiveComponentSize()
-            .testTag("tool_shortcut_${tool.id.lowercase()}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(38.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        tool.icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Column {
-                Text(tool.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(
-                    tool.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
+
 
 @Composable
 private fun RecentFileCard(
@@ -833,28 +955,56 @@ private fun RecentFileCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeviceDocumentCard(
     doc: DeviceDocumentItem,
-    onClick: () -> Unit
+    isFavorite: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onToggleFavorite: () -> Unit
 ) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderStroke = if (isSelected) {
+        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
+
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        border = borderStroke,
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .minimumInteractiveComponentSize()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (isSelectionMode) {
+                Icon(
+                    imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -870,12 +1020,18 @@ private fun DeviceDocumentCard(
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    doc.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = doc.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
                 Text(
                     "${doc.folderName} • ${FileHelperService.formatBytes(doc.sizeBytes)}",
                     style = MaterialTheme.typography.bodySmall,
@@ -884,11 +1040,18 @@ private fun DeviceDocumentCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(
-                Icons.Default.Description,
-                contentDescription = "Open ${doc.name}",
-                tint = MaterialTheme.colorScheme.primary
-            )
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("doc_star_${doc.name}")
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Default.StarBorder,
+                    contentDescription = if (isFavorite) "Remove ${doc.name} from favourites" else "Add ${doc.name} to favourites",
+                    tint = if (isFavorite) Color(0xFFE09112) else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

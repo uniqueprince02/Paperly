@@ -1,0 +1,935 @@
+package com.example.ui.screens
+
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.model.CompressionMode
+import com.example.model.OcrLanguage
+import com.example.model.PdfPageSize
+import com.example.model.ThemeMode
+import com.example.ui.components.GlassCard
+import com.example.ui.components.GlassChip
+import com.example.ui.components.GlassRow
+import com.example.ui.components.LiquidGlassBackground
+import com.example.ui.components.PaperlyLogo
+import com.example.ui.components.SupportCoffeeIcon
+import com.example.ui.components.SupportInstagramIcon
+import com.example.ui.components.SupportMailIcon
+import com.example.ui.components.isPaperlyDarkTheme
+import com.example.ui.components.rememberGlassAccessibilityPrefs
+import com.example.ui.theme.BurntOrange
+import com.example.ui.theme.BurntOrangeLight
+import com.example.util.SupportConstants
+import com.example.viewmodel.AppUpdateUiState
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    mainVm: com.example.viewmodel.MainViewModel,
+    onNavigateBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val settings by mainVm.settings.collectAsStateWithLifecycle()
+    val savedGithubRepo by mainVm.githubRepo.collectAsStateWithLifecycle()
+    val updateState by mainVm.appUpdateState.collectAsStateWithLifecycle()
+    val isDark = isPaperlyDarkTheme(settings.themeMode)
+    val a11y = rememberGlassAccessibilityPrefs()
+    val scrollState = rememberScrollState()
+    val isScrolled = scrollState.value > 10
+
+    var showClearRecentsConfirm by remember { mutableStateOf(false) }
+    var showResetSettingsConfirm by remember { mutableStateOf(false) }
+    var showGithubRepoDialog by remember { mutableStateOf(false) }
+    val effectiveGithubRepo = savedGithubRepo.ifBlank { SupportConstants.GITHUB_REPO }
+
+    BackHandler(onBack = onNavigateBack)
+
+    val accent = if (isDark) BurntOrangeLight else BurntOrange
+    val versionName = BuildConfig.VERSION_NAME.ifBlank { "1.0" }
+
+    val headerBg by animateColorAsState(
+        targetValue = when {
+            a11y.reduceTransparency && isDark -> Color(0xFF1A1513)
+            a11y.reduceTransparency && !isDark -> Color(0xFFFAF7F2)
+            isScrolled && isDark -> Color(0xFF1A1513).copy(alpha = 0.86f)
+            isScrolled && !isDark -> Color(0xFFFAF7F2).copy(alpha = 0.86f)
+            isDark -> Color(0xFF14110F).copy(alpha = 0.42f)
+            else -> Color(0xFFFAF7F2).copy(alpha = 0.48f)
+        },
+        animationSpec = if (a11y.reduceMotion) tween(0) else tween(220),
+        label = "stickyHeaderBg"
+    )
+
+    LiquidGlassBackground(
+        isDark = isDark,
+        reduceMotion = a11y.reduceMotion
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Sticky Liquid Glass Header
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerBg)
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 58.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_back_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (isScrolled) {
+                    HorizontalDivider(
+                        color = if (isDark) Color.White.copy(alpha = 0.12f) else BurntOrange.copy(alpha = 0.14f)
+                    )
+                }
+            }
+
+            // Scrollable Settings Body
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // 1. Theme
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency
+                ) {
+                    GlassSectionHeader(
+                        icon = Icons.Outlined.Palette,
+                        title = "Theme",
+                        accent = accent
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            GlassChip(
+                                label = mode.label,
+                                selected = settings.themeMode == mode,
+                                isDark = isDark,
+                                reduceMotion = a11y.reduceMotion,
+                                reduceTransparency = a11y.reduceTransparency,
+                                onClick = { mainVm.setThemeMode(mode) }
+                            )
+                        }
+                    }
+                }
+
+                // 2. Default PDF Compression
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency
+                ) {
+                    GlassSectionHeader(
+                        icon = Icons.Outlined.Compress,
+                        title = "Default PDF Compression",
+                        accent = accent
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CompressionMode.entries.forEach { mode ->
+                            GlassChip(
+                                label = mode.label,
+                                selected = settings.defaultCompression == mode,
+                                isDark = isDark,
+                                reduceMotion = a11y.reduceMotion,
+                                reduceTransparency = a11y.reduceTransparency,
+                                onClick = { mainVm.setDefaultCompression(mode) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = settings.defaultCompression.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // 3. Default OCR Language (horizontally scrollable with soft edge fade)
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency
+                ) {
+                    GlassSectionHeader(
+                        icon = Icons.Outlined.Translate,
+                        title = "Default OCR Language",
+                        accent = accent
+                    )
+                    val ocrScroll = rememberScrollState()
+                    val showLeftFade = ocrScroll.value > 4
+                    val showRightFade = ocrScroll.value < ocrScroll.maxValue - 4
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                if (showLeftFade || showRightFade) {
+                                    val leftStop = if (showLeftFade) 0.08f else 0f
+                                    val rightStop = if (showRightFade) 0.92f else 1f
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            0f to if (showLeftFade) Color.Transparent else Color.Black,
+                                            leftStop to Color.Black,
+                                            rightStop to Color.Black,
+                                            1f to if (showRightFade) Color.Transparent else Color.Black
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                            }
+                            .horizontalScroll(ocrScroll),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OcrLanguage.entries.forEach { lang ->
+                            GlassChip(
+                                label = lang.label,
+                                selected = settings.defaultOcrLanguage == lang,
+                                isDark = isDark,
+                                reduceMotion = a11y.reduceMotion,
+                                reduceTransparency = a11y.reduceTransparency,
+                                onClick = { mainVm.setDefaultOcrLanguage(lang) }
+                            )
+                        }
+                    }
+                }
+
+                // 4. Default Page Size (Images to PDF)
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency
+                ) {
+                    GlassSectionHeader(
+                        icon = Icons.Outlined.Description,
+                        title = "Default Page Size (Images to PDF)",
+                        accent = accent
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PdfPageSize.entries.forEach { sz ->
+                            GlassChip(
+                                label = sz.label,
+                                selected = settings.defaultPageSize == sz,
+                                isDark = isDark,
+                                reduceMotion = a11y.reduceMotion,
+                                reduceTransparency = a11y.reduceTransparency,
+                                onClick = { mainVm.setDefaultPageSize(sz) }
+                            )
+                        }
+                    }
+                }
+
+                // 5. Recent Files + Reset Settings
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency
+                ) {
+                    GlassSectionHeader(
+                        icon = Icons.Outlined.DeleteOutline,
+                        title = "Data & Preferences",
+                        accent = accent
+                    )
+                    val clearShape = RoundedCornerShape(16.dp)
+                    Surface(
+                        color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f),
+                        shape = clearShape,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(clearShape)
+                            .clickable { showClearRecentsConfirm = true }
+                            .testTag("settings_clear_recents_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "Clear Recent Files List",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accent
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        TextButton(
+                            onClick = { showResetSettingsConfirm = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_reset_defaults_button")
+                        ) {
+                            Text(
+                                text = "Reset all settings to default",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // 6. Help & Support (placed right above the Privacy card)
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency
+                ) {
+                    GlassSectionHeader(
+                        icon = Icons.Outlined.HelpOutline,
+                        title = "Help & Support",
+                        accent = accent
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Contact the admin",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "We read every message. Typical reply within a few days.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // a) Email Support
+                    GlassRow(
+                        title = "Email Support",
+                        subtitle = "Questions, bugs or feature requests",
+                        accessibilityLabel = "Email support, opens your mail app",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onClick = {
+                            openSupportEmail(
+                                context = context,
+                                versionName = versionName,
+                                onFallbackCopied = {
+                                    mainVm.showToast("No mail app found. Email copied instead.")
+                                }
+                            )
+                        },
+                        leadingContent = {
+                            GlassIconBadge(isDark = isDark, tint = accent) {
+                                SupportMailIcon(tint = accent)
+                            }
+                        },
+                        trailingAction = {
+                            Surface(
+                                color = accent.copy(alpha = if (isDark) 0.22f else 0.12f),
+                                shape = RoundedCornerShape(99.dp),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .clickable {
+                                        copyTextToClipboard(
+                                            context = context,
+                                            label = "Support Email",
+                                            text = SupportConstants.SUPPORT_EMAIL
+                                        )
+                                        mainVm.showToast("Email copied")
+                                    }
+                                    .testTag("settings_copy_email_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ContentCopy,
+                                        contentDescription = "Copy email",
+                                        tint = accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Copy email",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        },
+                        trailingChevron = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    )
+
+                    // b) Instagram
+                    GlassRow(
+                        title = "Chat on Instagram",
+                        subtitle = "Message the developer",
+                        accessibilityLabel = "Chat on Instagram, opens Instagram in browser",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onClick = {
+                            openExternalUrl(context, SupportConstants.INSTAGRAM_URL) {
+                                mainVm.showToast("Unable to open Instagram link.")
+                            }
+                        },
+                        leadingContent = {
+                            GlassIconBadge(isDark = isDark, tint = accent) {
+                                SupportInstagramIcon(tint = accent)
+                            }
+                        },
+                        trailingChevron = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+
+                    // c) Buy Me a Coffee (highlighted warm yellow-orange glass card)
+                    val coffeeTint = if (isDark) {
+                        Color(0xFFFFA726).copy(alpha = 0.16f)
+                    } else {
+                        Color(0xFFFFB74D).copy(alpha = 0.24f)
+                    }
+                    val coffeeBorder = if (isDark) {
+                        Color(0xFFFFB74D).copy(alpha = 0.42f)
+                    } else {
+                        Color(0xFFE68A1E).copy(alpha = 0.48f)
+                    }
+                    val coffeeIconColor = if (isDark) Color(0xFFFFCC80) else Color(0xFFB54708)
+
+                    GlassRow(
+                        title = "Support the developer",
+                        subtitle = "Buy me a coffee \u2615",
+                        accessibilityLabel = "Support the developer, buy me a coffee, opens browser",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        highlightTint = coffeeTint,
+                        highlightBorder = coffeeBorder,
+                        onClick = {
+                            openExternalUrl(context, SupportConstants.COFFEE_URL) {
+                                mainVm.showToast("Unable to open Buy Me a Coffee link.")
+                            }
+                        },
+                        leadingContent = {
+                            GlassIconBadge(
+                                isDark = isDark,
+                                tint = coffeeIconColor,
+                                containerColor = if (isDark) {
+                                    Color(0xFFFFB74D).copy(alpha = 0.20f)
+                                } else {
+                                    Color(0xFFFFE0B2).copy(alpha = 0.85f)
+                                }
+                            ) {
+                                SupportCoffeeIcon(tint = coffeeIconColor)
+                            }
+                        },
+                        trailingChevron = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = coffeeIconColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
+
+                // 7. Privacy Card (tinted glass card with shield icon)
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency,
+                    tintColor = accent.copy(alpha = if (isDark) 0.10f else 0.08f)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        GlassIconBadge(isDark = isDark, tint = accent) {
+                            Icon(
+                                Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "100% On-Device Privacy",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Paperly processes every PDF, Word document, spreadsheet, image, and OCR scan completely locally on your device. No files or document contents are ever uploaded or stored on any server.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // 8. About Paperly & Version / Check for Updates Card
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        PaperlyLogo(size = 44.dp)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Paperly",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    color = accent.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(99.dp)
+                                ) {
+                                    Text(
+                                        text = "Version $versionName (Build ${BuildConfig.VERSION_CODE})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Every document, made simple.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Made with \u2764\uFE0F by Prathap",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    val updateSubtitle = when (val st = updateState) {
+                        AppUpdateUiState.Idle -> {
+                            if (effectiveGithubRepo.isNotBlank()) {
+                                "v$versionName • Repo: $effectiveGithubRepo"
+                            } else {
+                                "Current version v$versionName • Tap to check GitHub Releases"
+                            }
+                        }
+                        AppUpdateUiState.Checking -> "Checking GitHub Releases..."
+                        is AppUpdateUiState.Available -> "Update ${st.latestVersion} available — tap to open release"
+                        is AppUpdateUiState.NotAvailable -> st.message
+                        is AppUpdateUiState.Error -> st.message
+                    }
+
+                    GlassRow(
+                        title = "Check for Updates",
+                        subtitle = updateSubtitle,
+                        accessibilityLabel = "Check for app updates on GitHub Releases",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onClick = {
+                            when (val st = updateState) {
+                                AppUpdateUiState.Checking -> Unit
+                                is AppUpdateUiState.Available -> {
+                                    openExternalUrl(context, st.releaseUrl) {
+                                        mainVm.showToast("Unable to open GitHub release link.")
+                                    }
+                                }
+                                else -> {
+                                    if (effectiveGithubRepo.isBlank()) {
+                                        showGithubRepoDialog = true
+                                    } else {
+                                        mainVm.checkForAppUpdates { releaseUrl ->
+                                            openExternalUrl(context, releaseUrl) {
+                                                mainVm.showToast("Unable to open GitHub release link.")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        leadingContent = {
+                            GlassIconBadge(isDark = isDark, tint = accent) {
+                                if (updateState == AppUpdateUiState.Checking) {
+                                    CircularProgressIndicator(
+                                        color = accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Outlined.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        },
+                        trailingAction = {
+                            IconButton(
+                                onClick = { showGithubRepoDialog = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_edit_github_repo_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Edit,
+                                    contentDescription = "Configure GitHub release repository",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        trailingChevron = {
+                            Icon(
+                                if (updateState is AppUpdateUiState.Available) {
+                                    Icons.AutoMirrored.Filled.OpenInNew
+                                } else {
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_check_updates_row")
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
+    if (showClearRecentsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearRecentsConfirm = false },
+            containerColor = if (isDark) Color(0xFF241E1A) else Color(0xFFFFFAF5),
+            title = { Text("Clear recent files?") },
+            text = { Text("This removes your recent files list from Paperly. Your documents on device storage will not be deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearRecentsConfirm = false
+                        mainVm.clearRecentFiles()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                ) {
+                    Text("Clear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearRecentsConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showResetSettingsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetSettingsConfirm = false },
+            containerColor = if (isDark) Color(0xFF241E1A) else Color(0xFFFFFAF5),
+            title = { Text("Reset all settings?") },
+            text = { Text("Restore Theme, PDF Compression, OCR Language, and Page Size back to their defaults?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetSettingsConfirm = false
+                        mainVm.resetAllSettings()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetSettingsConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showGithubRepoDialog) {
+        var repoDraft by remember(effectiveGithubRepo) { mutableStateOf(effectiveGithubRepo) }
+        AlertDialog(
+            onDismissRequest = { showGithubRepoDialog = false },
+            containerColor = if (isDark) Color(0xFF241E1A) else Color(0xFFFFFAF5),
+            title = { Text("GitHub Release Link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your GitHub repository (e.g. username/Paperly or full GitHub URL) to check GitHub Releases for new app updates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = repoDraft,
+                        onValueChange = { repoDraft = it },
+                        label = { Text("GitHub repo or URL") },
+                        placeholder = { Text("username/Paperly") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showGithubRepoDialog = false
+                        mainVm.saveGithubRepo(
+                            rawInput = repoDraft,
+                            checkAfterSave = true,
+                            onUpdateAvailable = { releaseUrl ->
+                                openExternalUrl(context, releaseUrl) {
+                                    mainVm.showToast("Unable to open GitHub release link.")
+                                }
+                            }
+                        )
+                    },
+                    enabled = repoDraft.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                ) {
+                    Text("Save & Check")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showGithubRepoDialog = false
+                    if (effectiveGithubRepo.isBlank()) {
+                        mainVm.checkForAppUpdates {}
+                    }
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun GlassSectionHeader(
+    icon: ImageVector,
+    title: String,
+    accent: Color
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun GlassIconBadge(
+    isDark: Boolean,
+    tint: Color,
+    containerColor: Color? = null,
+    content: @Composable () -> Unit
+) {
+    val bg = containerColor ?: tint.copy(alpha = if (isDark) 0.18f else 0.12f)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, tint.copy(alpha = 0.25f), CircleShape)
+    ) {
+        content()
+    }
+}
+
+private fun openSupportEmail(
+    context: Context,
+    versionName: String,
+    onFallbackCopied: () -> Unit
+) {
+    val body = "Hi, I need help with:\n\n\nApp: Paperly\nVersion: $versionName"
+    val mailUri = Uri.parse(
+        "mailto:${SupportConstants.SUPPORT_EMAIL}" +
+            "?subject=${Uri.encode(SupportConstants.SUPPORT_EMAIL_SUBJECT)}" +
+            "&body=${Uri.encode(body)}"
+    )
+    val intent = Intent(Intent.ACTION_SENDTO, mailUri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        copyTextToClipboard(context, "Support Email", SupportConstants.SUPPORT_EMAIL)
+        onFallbackCopied()
+    } catch (_: Exception) {
+        copyTextToClipboard(context, "Support Email", SupportConstants.SUPPORT_EMAIL)
+        onFallbackCopied()
+    }
+}
+
+private fun openExternalUrl(
+    context: Context,
+    url: String,
+    onError: () -> Unit
+) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        onError()
+    }
+}
+
+private fun copyTextToClipboard(context: Context, label: String, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+}

@@ -118,6 +118,7 @@ fun PaperlyRootApp(
     val isScanningDocs by mainVm.isScanningDocs.collectAsStateWithLifecycle()
     val docFilterCategory by mainVm.docFilterCategory.collectAsStateWithLifecycle()
     val docSearchQuery by mainVm.docSearchQuery.collectAsStateWithLifecycle()
+    val favoriteDocIds by mainVm.favoriteDocIds.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -278,6 +279,7 @@ fun PaperlyRootApp(
                         storagePermissionGranted = storageGranted,
                         isScanningDocs = isScanningDocs,
                         deviceDocuments = deviceDocuments,
+                        favoriteDocIds = favoriteDocIds,
                         docFilterCategory = docFilterCategory,
                         docSearchQuery = docSearchQuery,
                         onRequestStoragePermission = requestStoragePermission,
@@ -285,6 +287,11 @@ fun PaperlyRootApp(
                         onSelectDocFilter = { mainVm.setDocFilterCategory(it) },
                         onDocSearchChange = { mainVm.setDocSearchQuery(it) },
                         onOpenDeviceDocument = { mainVm.openDeviceDocument(it) },
+                        onToggleFavoriteDocument = { mainVm.toggleFavoriteDocument(it) },
+                        onShareSelectedDocuments = { mainVm.shareDeviceDocuments(it) },
+                        onDeleteSelectedDocuments = { docs, onDone ->
+                            mainVm.deleteDeviceDocuments(docs, onDone)
+                        },
                         onOpenSingleFile = { openSinglePicker.launch(arrayOf("*/*")) },
                         onOpenMultipleFiles = { openMultiplePicker.launch(arrayOf("*/*")) },
                         onPickImagesForPdf = {
@@ -304,21 +311,8 @@ fun PaperlyRootApp(
                             }
                         },
                         onClearRecents = { mainVm.clearRecentFiles() },
-                        onOpenTool = { toolId ->
-                            when (toolId) {
-                                "MERGE" -> navController.navigate(ToolsHubRoute("MERGE"))
-                                "BATCH" -> navController.navigate(ToolsHubRoute("BATCH"))
-                                "DIFF" -> navController.navigate(ToolsHubRoute("DIFF"))
-                                "CONVERT" -> navController.navigate(ToolsHubRoute("CONVERT"))
-                                "SPLIT", "COMPRESS", "OCR", "SIGN" -> {
-                                    mainVm.showToast("Pick a PDF or Image to use $toolId")
-                                    openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
-                                }
-                                else -> navController.navigate(ToolsHubRoute("CONVERT"))
-                            }
-                        },
                         onOpenScanner = { navController.navigate(ScannerRoute()) },
-                        onOpenToolsHub = { navController.navigate(ToolsHubRoute("MERGE")) },
+                        onOpenToolsHub = { navController.navigate(ToolsHubRoute("QUICK_TOOLS")) },
                         onCycleTheme = { mainVm.cycleThemeMode() },
                         onOpenSettings = { navController.navigate(SettingsRoute) }
                     )
@@ -372,6 +366,10 @@ fun PaperlyRootApp(
                         initialTool = route.initialTool,
                         mainVm = mainVm,
                         onOpenSinglePicker = { openSinglePicker.launch(arrayOf("*/*")) },
+                        onOpenPdfToolPicker = { toolId ->
+                            mainVm.showToast("Pick a PDF or Image to use $toolId")
+                            openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
+                        },
                         onOpenScannerFromImages = { navController.navigate(ScannerRoute(returnToImagesToPdf = true)) },
                         onNavigateBack = { navController.popBackStack() }
                     )

@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.PreferencesRepository
 import com.example.model.ActiveDocumentSession
 import com.example.model.AppSettings
@@ -34,6 +35,9 @@ import com.example.service.PdfService
 import com.example.service.PptxService
 import com.example.service.SpreadsheetService
 import com.example.service.TextCodeService
+import com.example.service.UpdateCheckResult
+import com.example.service.UpdateCheckerService
+import com.example.util.SupportConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -57,6 +61,14 @@ data class PendingExport(
     val mimeType: String
 )
 
+sealed interface AppUpdateUiState {
+    data object Idle : AppUpdateUiState
+    data object Checking : AppUpdateUiState
+    data class Available(val latestVersion: String, val releaseUrl: String) : AppUpdateUiState
+    data class NotAvailable(val message: String) : AppUpdateUiState
+    data class Error(val message: String) : AppUpdateUiState
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val prefsRepo = PreferencesRepository(application)
@@ -75,6 +87,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val recentFiles: StateFlow<List<RecentFileItem>> = prefsRepo.recentFilesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val favoriteDocIds: StateFlow<Set<String>> = prefsRepo.favoriteDocIdsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val githubRepo: StateFlow<String> = prefsRepo.githubRepoFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
 
     private val _activeSession = MutableStateFlow<ActiveDocumentSession?>(null)
     val activeSession: StateFlow<ActiveDocumentSession?> = _activeSession.asStateFlow()
@@ -162,6 +183,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDocSearchQuery(query: String) {
         _docSearchQuery.value = query
+    }
+
+    fun toggleFavoriteDocument(doc: DeviceDocumentItem) {
+        viewModelScope.launch {
+            prefsRepo.toggleFavoriteDoc(doc.id)
+        }
+    }
+
+    fun shareDeviceDocuments(docs: List<DeviceDocumentItem>) {
+        if (docs.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                fileHelper.shareFiles(
+                    files = docs.map { File(it.path) },
+                    title = if (docs.size == 1) "Share ${docs.first().name}" else "Share ${docs.size} documents"
+                )
+            }.onFailure {
+                showToast(it.message ?: "Unable to share selected document(s).")
+            }
+        }
+    }
+
+    fun deleteDeviceDocuments(docs: List<DeviceDocumentItem>, onComplete: () -> Unit = {}) {
+        if (docs.isEmpty()) return
+        viewModelScope.launch {
+            val deletedIds = mutableSetOf<String>()
+            var failedCount = 0
+            docs.forEach { doc ->
+                val ok = runCatching { fileHelper.deleteDeviceFile(File(doc.path)) }.getOrDefault(false)
+                if (ok) deletedIds.add(doc.id) else failedCount++
+            }
+            if (deletedIds.isNotEmpty()) {
+                _deviceDocuments.value = _deviceDocuments.value.filterNot { it.id in deletedIds }
+                prefsRepo.removeFavoriteDocs(deletedIds)
+            }
+            onComplete()
+            when {
+                failedCount == 0 -> showToast(
+                    if (deletedIds.size == 1) "Deleted 1 document permanently"
+                    else "Deleted ${deletedIds.size} documents permanently"
+                )
+                deletedIds.isNotEmpty() -> showToast(
+                    "Deleted ${deletedIds.size}, failed to delete $failedCount file(s)"
+                )
+                else -> showToast("Could not delete selected file(s). Check storage permissions.")
+            }
+        }
     }
 
     fun openDeviceDocument(item: DeviceDocumentItem) {
@@ -634,6 +702,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Settings ---
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(themeMode = mode) }
+        showToast("Theme set to ${mode.label}")
     }
 
     fun cycleThemeMode() {
@@ -647,18 +716,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDefaultCompression(mode: CompressionMode) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(defaultCompression = mode) }
+        showToast("Default compression set to ${mode.label}")
     }
 
     fun setDefaultOcrLanguage(lang: OcrLanguage) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(defaultOcrLanguage = lang) }
+        showToast("OCR language set to ${lang.label}")
     }
 
     fun setDefaultPageSize(size: PdfPageSize) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(defaultPageSize = size) }
+        showToast("Default page size set to ${size.label}")
     }
 
     fun clearRecentFiles() = viewModelScope.launch {
         prefsRepo.clearRecentFiles()
         showToast("Recent files list cleared")
+    }
+
+    fun resetAllSettings() = viewModelScope.launch {
+        prefsRepo.resetSettings()
+        showToast("All settings reset to default")
+    }
+
+    fun saveGithubRepo(
+        rawInput: String,
+        checkAfterSave: Boolean = false,
+        onUpdateAvailable: (String) -> Unit = {}
+    ) = viewModelScope.launch {
+        val normalized = UpdateCheckerService.normalizeGithubRepoInput(rawInput)
+        if (normalized == null) {
+            showToast("Enter a valid GitHub repo (e.g. username/Paperly)")
+            return@launch
+        }
+        prefsRepo.setGithubRepo(normalized)
+        _appUpdateState.value = AppUpdateUiState.Idle
+        showToast("GitHub repo saved: $normalized")
+        if (checkAfterSave) {
+            checkForAppUpdates(repoOverride = normalized, onUpdateAvailable = onUpdateAvailable)
+        }
+    }
+
+    fun checkForAppUpdates(
+        repoOverride: String? = null,
+        onUpdateAvailable: (String) -> Unit
+    ) {
+        val targetRepo = (repoOverride ?: githubRepo.value).ifBlank { SupportConstants.GITHUB_REPO }
+        if (targetRepo.isBlank()) {
+            _appUpdateState.value = AppUpdateUiState.NotAvailable("Not available — no GitHub release link configured")
+            showToast("Update not available")
+            return
+        }
+        viewModelScope.launch {
+            _appUpdateState.value = AppUpdateUiState.Checking
+            runCatching {
+                UpdateCheckerService.checkForUpdate(
+                    repoInput = targetRepo,
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    currentVersionCode = BuildConfig.VERSION_CODE
+                )
+            }.onSuccess { result ->
+                when (result) {
+                    is UpdateCheckResult.Available -> {
+                        _appUpdateState.value = AppUpdateUiState.Available(result.latestVersion, result.releaseUrl)
+                        showToast("Update ${result.latestVersion} available! Opening GitHub release...")
+                        onUpdateAvailable(result.releaseUrl)
+                    }
+                    is UpdateCheckResult.NotAvailable -> {
+                        _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
+                        showToast("Update not available")
+                    }
+                    is UpdateCheckResult.Error -> {
+                        _appUpdateState.value = AppUpdateUiState.Error(result.message)
+                        showToast(result.message)
+                    }
+                }
+            }.onFailure { err ->
+                val msg = "Unable to check for updates. Check your internet connection."
+                _appUpdateState.value = AppUpdateUiState.Error(msg)
+                showToast(msg)
+            }
+        }
     }
 }

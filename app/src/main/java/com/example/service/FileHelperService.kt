@@ -1,8 +1,10 @@
 package com.example.service
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.model.DocType
@@ -146,6 +148,76 @@ class FileHelperService(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
+    }
+
+    suspend fun shareFiles(files: List<File>, title: String = "Share via Paperly") {
+        val validFiles = files.filter { it.exists() && it.isFile }
+        if (validFiles.isEmpty()) throw IllegalStateException("No readable files selected.")
+        if (validFiles.size == 1) {
+            val single = validFiles.first()
+            val mime = mimeForExtension(single.extension)
+            withContext(Dispatchers.IO) {
+                if (single.parentFile != exportsDir()) {
+                    single.copyTo(File(exportsDir(), single.name), overwrite = true)
+                }
+            }
+            shareFile(single, mime, title)
+            return
+        }
+
+        val uris = withContext(Dispatchers.IO) {
+            validFiles.mapIndexed { idx, file ->
+                val target = if (file.parentFile == exportsDir()) {
+                    file
+                } else {
+                    val safeName = file.name.ifBlank { "document_$idx" }
+                    File(exportsDir(), safeName).also { file.copyTo(it, overwrite = true) }
+                }
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    target
+                )
+            }
+        }
+
+        val distinctMimes = validFiles.map { mimeForExtension(it.extension) }.distinct()
+        val commonMime = if (distinctMimes.size == 1) distinctMimes.first() else "*/*"
+
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = commonMime
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            val clip = ClipData.newUri(context.contentResolver, title, uris.first())
+            uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(intent, title).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    suspend fun deleteDeviceFile(file: File): Boolean = withContext(Dispatchers.IO) {
+        val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        val deletedFromDisk = !file.exists() || runCatching { file.delete() }.getOrDefault(false)
+        runCatching {
+            val collection = MediaStore.Files.getContentUri("external")
+            context.contentResolver.delete(
+                collection,
+                "${MediaStore.Files.FileColumns.DATA} = ?",
+                arrayOf(canonical)
+            )
+            if (canonical != file.absolutePath) {
+                context.contentResolver.delete(
+                    collection,
+                    "${MediaStore.Files.FileColumns.DATA} = ?",
+                    arrayOf(file.absolutePath)
+                )
+            }
+        }
+        deletedFromDisk && !file.exists()
     }
 
     companion object {

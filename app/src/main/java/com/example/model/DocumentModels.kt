@@ -348,6 +348,7 @@ data class DiffLine(
 
 enum class DocumentFilterCategory(val label: String) {
     ALL("All"),
+    STARRED("Starred"),
     PDF("PDF"),
     DOCX("DOCX"),
     SHEETS("Sheets"),
