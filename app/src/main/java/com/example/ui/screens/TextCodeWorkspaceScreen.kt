@@ -318,7 +318,7 @@ fun TextCodeWorkspaceScreen(
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                settings.javaScriptEnabled = false
+                                this.settings.javaScriptEnabled = false
                             }
                         },
                         update = { webView ->

@@ -993,16 +993,16 @@ private fun PdfEditTab(
                                             )
                                         )
                                         PdfEditTool.RECT -> pdfVm.addAnnotation(
-                                            PdfAnnotation.Shape(state.currentPage, ShapeKind.RECTANGLE, sx, sy, ex, ey, colorArgb = state.activeColorArgb)
+                                            PdfAnnotation.Shape(pageIndex = state.currentPage, kind = ShapeKind.RECTANGLE, normStartX = sx, normStartY = sy, normEndX = ex, normEndY = ey, colorArgb = state.activeColorArgb)
                                         )
                                         PdfEditTool.ELLIPSE -> pdfVm.addAnnotation(
-                                            PdfAnnotation.Shape(state.currentPage, ShapeKind.ELLIPSE, sx, sy, ex, ey, colorArgb = state.activeColorArgb)
+                                            PdfAnnotation.Shape(pageIndex = state.currentPage, kind = ShapeKind.ELLIPSE, normStartX = sx, normStartY = sy, normEndX = ex, normEndY = ey, colorArgb = state.activeColorArgb)
                                         )
                                         PdfEditTool.LINE -> pdfVm.addAnnotation(
-                                            PdfAnnotation.Shape(state.currentPage, ShapeKind.LINE, sx, sy, ex, ey, colorArgb = state.activeColorArgb)
+                                            PdfAnnotation.Shape(pageIndex = state.currentPage, kind = ShapeKind.LINE, normStartX = sx, normStartY = sy, normEndX = ex, normEndY = ey, colorArgb = state.activeColorArgb)
                                         )
                                         PdfEditTool.ARROW -> pdfVm.addAnnotation(
-                                            PdfAnnotation.Shape(state.currentPage, ShapeKind.ARROW, sx, sy, ex, ey, colorArgb = state.activeColorArgb)
+                                            PdfAnnotation.Shape(pageIndex = state.currentPage, kind = ShapeKind.ARROW, normStartX = sx, normStartY = sy, normEndX = ex, normEndY = ey, colorArgb = state.activeColorArgb)
                                         )
                                         else -> Unit
                                     }
