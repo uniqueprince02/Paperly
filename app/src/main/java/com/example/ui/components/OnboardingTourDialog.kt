@@ -70,7 +70,7 @@ private val TOUR_STEPS = listOf(
     OnboardingTourStep(
         stepTitle = "Step 1 of 4",
         headline = "All Your Documents in One Place",
-        description = "Browse, search, and edit PDF, Word (DOCX), Excel (XLSX/CSV), PowerPoint (PPTX), and Text/Code files stored on your device.",
+        description = "Browse, search, and edit PDF, Word (DOCX), Excel (XLSX/CSV), PowerPoint (PPT/PPTX), and Text/Code files stored on your device.",
         highlights = listOf(
             "Switch between List and Grid views on Home",
             "Star favourites & hold any file to share or delete"
@@ -93,7 +93,7 @@ private val TOUR_STEPS = listOf(
         description = "Design custom A4 collages with drag snapping, rotate, crop, and borders—or hold any tool in Tools to pin it to Home.",
         highlights = listOf(
             "Hold any Quick Tool to pin for 1-tap fast access",
-            "Convert PDF ↔ Word / Excel / PPTX offline"
+            "Convert PDF ↔ Word / Excel / PPT/PPTX offline"
         ),
         icon = Icons.Default.GridView
     ),
@@ -124,6 +124,24 @@ fun OnboardingTourDialog(
         onDismissRequest = onSkip,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        val cardShape = RoundedCornerShape(28.dp)
+        val frostedFill = if (reduceTransparency) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else if (isDark) {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+        }
+        val borderBrush = if (isDark) {
+            Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.08f))
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = 0.96f), BurntOrange.copy(alpha = 0.22f))
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -132,12 +150,8 @@ fun OnboardingTourDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassSurface(
-                        isDark = isDark,
-                        reduceTransparency = reduceTransparency,
-                        cornerRadius = 28.dp,
-                        elevation = 16.dp
-                    )
+                    .clip(cardShape)
+                    .background(frostedFill)
                     .background(
                         Brush.verticalGradient(
                             listOf(
@@ -146,6 +160,7 @@ fun OnboardingTourDialog(
                             )
                         )
                     )
+                    .border(1.2.dp, borderBrush, cardShape)
                     .padding(22.dp)
             ) {
                 Column(
@@ -235,8 +250,13 @@ fun OnboardingTourDialog(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(
-                                        if (isDark) Color.White.copy(alpha = 0.05f)
-                                        else Color.White.copy(alpha = 0.55f)
+                                        if (isDark) MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
+                                        else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                        RoundedCornerShape(16.dp)
                                     )
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -308,7 +328,10 @@ fun OnboardingTourDialog(
                             onClick = {
                                 if (isLast) onFinish() else stepIndex += 1
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BurntOrange,
+                                contentColor = Color.White
+                            ),
                             modifier = Modifier
                                 .weight(1.4f)
                                 .minimumInteractiveComponentSize()

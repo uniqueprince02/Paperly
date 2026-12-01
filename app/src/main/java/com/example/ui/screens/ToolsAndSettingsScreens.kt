@@ -992,10 +992,10 @@ private fun UniversalConvertPane(
         Triple("Word (.docx)  →  PDF (.pdf)", "Render Word document to shareable PDF", Icons.Default.PictureAsPdf) to {
             wordToPdfLauncher.launch(arrayOf("*/*"))
         },
-        Triple("PowerPoint (.pptx)  →  PDF (.pdf)", "Export all presentation slides as PDF pages", Icons.Default.Slideshow) to {
+        Triple("PowerPoint (.ppt / .pptx)  →  PDF (.pdf)", "Export all presentation slides as PDF pages", Icons.Default.Slideshow) to {
             pptxToPdfLauncher.launch(arrayOf("*/*"))
         },
-        Triple("PowerPoint (.pptx)  →  Images (.zip)", "Save every slide as a high-res PNG bundle", Icons.Default.Image) to {
+        Triple("PowerPoint (.ppt / .pptx)  →  Images (.zip)", "Save every slide as a high-res PNG bundle", Icons.Default.Image) to {
             pptxToImagesLauncher.launch(arrayOf("*/*"))
         },
         Triple("Images  →  PDF (.pdf)", "Combine photos or scans into A4/Letter PDF", Icons.Default.Image) to {

@@ -79,19 +79,17 @@ class FileHelperService(private val context: Context) {
                 "Legacy binary .doc files are not supported on-device. Please convert or save the file as .docx or .pdf first."
             ext == "xls" || mimeType == "application/vnd.ms-excel" -> DocType.UNSUPPORTED to
                 "Legacy binary .xls files are not supported. Please save as .xlsx or .csv first."
-            ext == "ppt" || mimeType == "application/vnd.ms-powerpoint" -> DocType.UNSUPPORTED to
-                "Legacy binary .ppt files are not supported. Please save as .pptx or .pdf first."
             ext == "pdf" || mimeType == "application/pdf" -> DocType.PDF to null
             ext == "docx" || mimeType.contains("wordprocessingml") -> DocType.DOCX to null
             ext == "xlsx" || mimeType.contains("spreadsheetml") -> DocType.XLSX to null
             ext == "csv" || mimeType == "text/csv" || mimeType == "text/comma-separated-values" -> DocType.CSV to null
-            ext == "pptx" || mimeType.contains("presentationml") -> DocType.PPTX to null
+            ext == "ppt" || ext == "pptx" || mimeType == "application/vnd.ms-powerpoint" || mimeType.contains("presentationml") -> DocType.PPTX to null
             ext == "md" || ext == "markdown" || mimeType == "text/markdown" -> DocType.MD to null
             ext == "json" || mimeType == "application/json" -> DocType.JSON to null
             ext == "html" || ext == "htm" || mimeType == "text/html" -> DocType.HTML to null
             ext == "txt" || ext == "log" || ext == "xml" || ext == "kt" || mimeType.startsWith("text/") -> DocType.TXT to null
             ext in listOf("jpg", "jpeg", "png", "webp", "bmp") || mimeType.startsWith("image/") -> DocType.IMAGE to null
-            else -> DocType.UNSUPPORTED to "Unsupported format (${if (ext.isNotBlank()) ".$ext" else mimeType.ifBlank { "unknown" }}). Supported: PDF, DOCX, XLSX, CSV, PPTX, TXT, MD, JSON, HTML, JPG, PNG, WebP."
+            else -> DocType.UNSUPPORTED to "Unsupported format (${if (ext.isNotBlank()) ".$ext" else mimeType.ifBlank { "unknown" }}). Supported: PDF, DOCX, XLSX, CSV, PPT, PPTX, TXT, MD, JSON, HTML, JPG, PNG, WebP."
         }
     }
 

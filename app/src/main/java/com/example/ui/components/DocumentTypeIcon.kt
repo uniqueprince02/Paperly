@@ -31,7 +31,8 @@ private data class DocIconStyle(
 fun DocumentTypeIcon(
     docType: DocType,
     isDark: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fileName: String = ""
 ) {
     val style = when (docType) {
         DocType.PDF -> DocIconStyle(
@@ -62,7 +63,7 @@ fun DocumentTypeIcon(
             accent = Color(0xFFD6561E),
             foldColor = Color(0xFFA83E10),
             sheetBg = if (isDark) Color(0xFF34231A) else Color(0xFFFFF2EB),
-            badgeText = "PPTX"
+            badgeText = if (fileName.endsWith(".ppt", ignoreCase = true)) "PPT" else "PPTX"
         )
         DocType.TXT -> DocIconStyle(
             accent = Color(0xFF5A6877),

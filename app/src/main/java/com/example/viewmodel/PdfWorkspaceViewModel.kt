@@ -17,6 +17,7 @@ import com.example.model.PdfSearchMatch
 import com.example.model.PdfWorkspaceTab
 import com.example.model.WatermarkConfig
 import com.example.service.FileHelperService
+import com.example.service.OcrService
 import com.example.service.PdfPasswordRequiredException
 import com.example.service.PdfService
 import kotlinx.coroutines.CancellationException
@@ -380,6 +381,28 @@ class PdfWorkspaceViewModel(
                 )
                 mainVm.showToast("OCR extracted text from $total pages.")
             }
+        }
+    }
+
+    suspend fun extractSinglePageOcr(
+        pageIndex: Int,
+        language: OcrLanguage,
+        ocrService: OcrService
+    ): String {
+        val src = _state.value.currentFile ?: return ""
+        val bmp = pdfService.renderPageBitmap(src, pageIndex, targetWidthPx = 1440)
+        return try {
+            val res = ocrService.recognizeBitmap(bmp, language)
+            val existing = _state.value.extractedPagesText.toMutableList()
+            while (existing.size <= pageIndex) existing.add("")
+            existing[pageIndex] = res.fullText
+            _state.value = _state.value.copy(
+                extractedPagesText = existing,
+                hasTextLayer = existing.any { it.isNotBlank() }
+            )
+            res.fullText
+        } finally {
+            bmp.recycle()
         }
     }
 

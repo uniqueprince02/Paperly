@@ -865,7 +865,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runTask("PowerPoint to PDF", "Reading slides...") { update ->
             val info = fileHelper.inspectUri(uri)
             if (info.docType != DocType.PPTX) {
-                throw IllegalArgumentException("Please select a valid PowerPoint (.pptx) file.")
+                throw IllegalArgumentException("Please select a valid PowerPoint (.ppt / .pptx) file.")
             }
             val src = fileHelper.copyUriToTempFile(uri, info.name)
             update("Parsing slides...", 0.35f)
@@ -885,7 +885,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runTask("PowerPoint to Images", "Reading slides...") { update ->
             val info = fileHelper.inspectUri(uri)
             if (info.docType != DocType.PPTX) {
-                throw IllegalArgumentException("Please select a valid PowerPoint (.pptx) file.")
+                throw IllegalArgumentException("Please select a valid PowerPoint (.ppt / .pptx) file.")
             }
             val src = fileHelper.copyUriToTempFile(uri, info.name)
             val slides = pptxService.readPptx(src)

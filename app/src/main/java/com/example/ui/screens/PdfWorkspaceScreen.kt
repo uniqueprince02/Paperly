@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +50,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -73,6 +78,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -324,7 +330,7 @@ fun PdfWorkspaceScreen(
                                 subtitle = "Open a PDF document to view, annotate, or compress it."
                             )
                             else -> when (state.activeTab) {
-                                PdfWorkspaceTab.VIEW -> PdfViewTab(state, pdfVm, isDark, a11y.reduceTransparency)
+                                PdfWorkspaceTab.VIEW -> PdfViewTab(state, pdfVm, mainVm, settings.defaultOcrLanguage, isDark, a11y.reduceTransparency)
                                 PdfWorkspaceTab.PAGES -> PdfPagesTab(state, pdfVm, mainVm)
                                 PdfWorkspaceTab.EDIT -> PdfEditTab(state, pdfVm, mainVm)
                                 PdfWorkspaceTab.FORMS -> PdfFormsTab(state, pdfVm, mainVm)
@@ -356,19 +362,109 @@ private fun iconForPdfTab(tab: PdfWorkspaceTab) = when (tab) {
 private fun PdfViewTab(
     state: PdfUiState,
     pdfVm: PdfWorkspaceViewModel,
+    mainVm: MainViewModel,
+    defaultOcrLanguage: com.example.model.OcrLanguage,
     isDark: Boolean,
     reduceTransparency: Boolean
 ) {
+    val context = LocalContext.current
     var showSearch by remember { mutableStateOf(false) }
     var showThumbs by remember { mutableStateOf(false) }
     var jumpInput by remember { mutableStateOf("") }
     var showJumpDialog by remember { mutableStateOf(false) }
+    var selectTextPageIdx by remember { mutableStateOf<Int?>(null) }
+    var ocrBusy by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val horizScroll = rememberScrollState()
     val singleVertScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val isZoomed = state.zoomScale > 1.05f
     val currentZoom by rememberUpdatedState(state.zoomScale)
+
+    if (selectTextPageIdx != null) {
+        val pageIdx = selectTextPageIdx!!.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+        val pageText = state.extractedPagesText.getOrNull(pageIdx).orEmpty()
+        AlertDialog(
+            onDismissRequest = { if (!ocrBusy) selectTextPageIdx = null },
+            title = { Text("Page ${pageIdx + 1} • Select & Copy") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (ocrBusy) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text("Running on-device OCR on Page ${pageIdx + 1}...", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else if (pageText.isNotBlank()) {
+                        Text(
+                            "Hold any word below to select & copy:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = pageText,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    } else {
+                        Text(
+                            "No embedded text found on this page. Run quick OCR to recognize selectable text.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (pageText.isNotBlank()) {
+                    Button(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Page ${pageIdx + 1}", pageText))
+                        mainVm.showToast("Copied page ${pageIdx + 1} text")
+                        selectTextPageIdx = null
+                    }) {
+                        Text("Copy All")
+                    }
+                } else {
+                    Button(
+                        enabled = !ocrBusy,
+                        onClick = {
+                            scope.launch {
+                                ocrBusy = true
+                                runCatching {
+                                    pdfVm.extractSinglePageOcr(pageIdx, defaultOcrLanguage, mainVm.ocrService)
+                                }.onSuccess { txt ->
+                                    if (txt.isBlank()) mainVm.showToast("No text recognized on page ${pageIdx + 1}.")
+                                }.onFailure {
+                                    mainVm.showToast(it.message ?: "OCR failed")
+                                }
+                                ocrBusy = false
+                            }
+                        }
+                    ) {
+                        Text("Run OCR")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !ocrBusy,
+                    onClick = { selectTextPageIdx = null }
+                ) {
+                    Text("Close")
+                }
+            }
+        )
+    }
 
     if (showJumpDialog) {
         AlertDialog(
@@ -451,6 +547,12 @@ private fun PdfViewTab(
                                 onClick = { showSearch = !showSearch },
                                 label = { Text("Find") },
                                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                            FilterChip(
+                                selected = selectTextPageIdx != null,
+                                onClick = { selectTextPageIdx = state.currentPage },
+                                label = { Text("Select Text") },
+                                leadingIcon = { Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
                             TextButton(onClick = {
                                 val next = (state.zoomScale - 0.25f)
@@ -578,7 +680,8 @@ private fun PdfViewTab(
                                 pdfVm = pdfVm,
                                 darkReadingMode = state.darkReadingMode,
                                 zoomScale = state.zoomScale,
-                                annotations = state.annotations.filter { it.pageIndex == pageIdx }
+                                annotations = state.annotations.filter { it.pageIndex == pageIdx },
+                                onLongPress = { selectTextPageIdx = pageIdx }
                             )
                         }
                     }
@@ -602,7 +705,8 @@ private fun PdfViewTab(
                                 pdfVm = pdfVm,
                                 darkReadingMode = state.darkReadingMode,
                                 zoomScale = state.zoomScale,
-                                annotations = state.annotations.filter { it.pageIndex == state.currentPage }
+                                annotations = state.annotations.filter { it.pageIndex == state.currentPage },
+                                onLongPress = { selectTextPageIdx = state.currentPage }
                             )
                         }
                     }
@@ -704,7 +808,8 @@ fun PdfRenderedPageCard(
     pdfVm: PdfWorkspaceViewModel,
     darkReadingMode: Boolean,
     zoomScale: Float,
-    annotations: List<PdfAnnotation> = emptyList()
+    annotations: List<PdfAnnotation> = emptyList(),
+    onLongPress: (() -> Unit)? = null
 ) {
     val targetWidth = if (zoomScale > 1.4f) 1600 else 1080
     val bmp by produceState<Bitmap?>(initialValue = null, pageIndex, darkReadingMode, targetWidth) {
@@ -714,7 +819,15 @@ fun PdfRenderedPageCard(
     Card(
         shape = RoundedCornerShape(8.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onLongPress != null) {
+                    Modifier.pointerInput(pageIndex) {
+                        detectTapGestures(onLongPress = { onLongPress() })
+                    }
+                } else Modifier
+            )
     ) {
         if (bmp != null && !bmp!!.isRecycled) {
             val ratio = bmp!!.width.toFloat() / bmp!!.height.toFloat().coerceAtLeast(1f)

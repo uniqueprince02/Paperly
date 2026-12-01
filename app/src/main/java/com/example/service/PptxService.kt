@@ -24,6 +24,22 @@ import java.util.zip.ZipOutputStream
 class PptxService {
 
     suspend fun readPptx(file: File): List<PptxSlide> = withContext(Dispatchers.IO) {
+        val header = ByteArray(8)
+        val headerLen = FileInputStream(file).use { it.read(header) }
+        val isZip = headerLen >= 4 &&
+            header[0] == 0x50.toByte() &&
+            header[1] == 0x4B.toByte() &&
+            header[2] == 0x03.toByte() &&
+            header[3] == 0x04.toByte()
+
+        if (!isZip) {
+            val allBytes = file.readBytes()
+            if (LegacyPptParser.isOle2File(allBytes)) {
+                return@withContext LegacyPptParser.parse(allBytes)
+            }
+            throw IllegalStateException("Invalid PowerPoint file: unrecognized .ppt/.pptx container.")
+        }
+
         val entries = mutableMapOf<String, ByteArray>()
         ZipInputStream(FileInputStream(file)).use { zis ->
             var entry = zis.nextEntry

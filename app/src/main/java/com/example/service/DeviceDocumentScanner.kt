@@ -120,7 +120,7 @@ class DeviceDocumentScanner(private val context: Context) {
             "docx" -> DocType.DOCX
             "xlsx" -> DocType.XLSX
             "csv" -> DocType.CSV
-            "pptx" -> DocType.PPTX
+            "pptx", "ppt" -> DocType.PPTX
             "txt", "log" -> DocType.TXT
             "md", "markdown" -> DocType.MD
             "json" -> DocType.JSON

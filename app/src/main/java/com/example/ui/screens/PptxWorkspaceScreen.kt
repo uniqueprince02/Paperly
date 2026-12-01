@@ -37,6 +37,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -154,7 +155,7 @@ fun PptxWorkspaceScreen(
             slides = it
             isLoading = false
         }.onFailure {
-            loadError = it.message ?: "Unable to read PPTX presentation."
+            loadError = it.message ?: "Unable to read PPT/PPTX presentation."
             isLoading = false
         }
     }
@@ -452,33 +453,35 @@ fun PptxWorkspaceScreen(
                                                 )
                                                 .padding(16.dp)
                                         ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(
-                                                    "Slide ${slide.index} • Content & Speaker Notes",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(slide.title, style = MaterialTheme.typography.titleMedium)
-                                                if (slide.bodyLines.isEmpty()) {
+                                            SelectionContainer {
+                                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     Text(
-                                                        "Visual slide (no additional body paragraphs).",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                } else {
-                                                    slide.bodyLines.forEach { line ->
-                                                        Text("• $line", style = MaterialTheme.typography.bodyMedium)
-                                                    }
-                                                }
-                                                if (slide.notes.isNotBlank()) {
-                                                    Spacer(Modifier.height(6.dp))
-                                                    Text(
-                                                        "Speaker Notes:",
+                                                        "Slide ${slide.index} • Content & Speaker Notes (Hold to select)",
                                                         style = MaterialTheme.typography.labelLarge,
-                                                        color = MaterialTheme.colorScheme.primary
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.Bold
                                                     )
-                                                    Text(slide.notes, style = MaterialTheme.typography.bodySmall)
+                                                    Text(slide.title, style = MaterialTheme.typography.titleMedium)
+                                                    if (slide.bodyLines.isEmpty()) {
+                                                        Text(
+                                                            "Visual slide (no additional body paragraphs).",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    } else {
+                                                        slide.bodyLines.forEach { line ->
+                                                            Text("• $line", style = MaterialTheme.typography.bodyMedium)
+                                                        }
+                                                    }
+                                                    if (slide.notes.isNotBlank()) {
+                                                        Spacer(Modifier.height(6.dp))
+                                                        Text(
+                                                            "Speaker Notes:",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        Text(slide.notes, style = MaterialTheme.typography.bodySmall)
+                                                    }
                                                 }
                                             }
                                         }
@@ -796,26 +799,28 @@ private fun FullscreenPresentationDialog(
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .padding(16.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Speaker Notes",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val notesText = curSlide?.notes?.takeIf { it.isNotBlank() }
-                            ?: curSlide?.bodyLines?.joinToString("\n• ", prefix = "• ")?.takeIf { it.length > 2 }
-                            ?: "No speaker notes for this slide."
-                        Text(
-                            text = notesText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.9f)
-                        )
+                    SelectionContainer {
+                        Column(
+                            modifier = Modifier
+                                .padding(16.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Speaker Notes",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val notesText = curSlide?.notes?.takeIf { it.isNotBlank() }
+                                ?: curSlide?.bodyLines?.joinToString("\n• ", prefix = "• ")?.takeIf { it.length > 2 }
+                                ?: "No speaker notes for this slide."
+                            Text(
+                                text = notesText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.9f)
+                            )
+                        }
                     }
                 }
             }

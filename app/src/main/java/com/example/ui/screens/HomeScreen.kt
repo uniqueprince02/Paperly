@@ -470,7 +470,7 @@ fun HomeScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    "Grant storage permission so Paperly can find and list all PDF, DOCX, XLSX, CSV, PPTX, TXT, MD, JSON, and HTML documents on your phone.",
+                                    "Grant storage permission so Paperly can find and list all PDF, DOCX, XLSX, CSV, PPT, PPTX, TXT, MD, JSON, and HTML documents on your phone.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1058,7 +1058,7 @@ private fun OpenFilesHeroCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                "PDF, DOCX, XLSX, CSV, PPTX, TXT, MD, JSON, HTML & Images",
+                "PDF, DOCX, XLSX, CSV, PPT, PPTX, TXT, MD, JSON, HTML & Images",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1171,7 +1171,8 @@ private fun RecentFileCard(
             DocumentTypeIcon(
                 docType = item.docType,
                 isDark = isDark,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(44.dp),
+                fileName = item.name
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1244,7 +1245,8 @@ private fun DeviceDocumentCard(
             DocumentTypeIcon(
                 docType = doc.docType,
                 isDark = isDark,
-                modifier = Modifier.size(46.dp)
+                modifier = Modifier.size(46.dp),
+                fileName = doc.name
             )
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -1368,7 +1370,8 @@ private fun DeviceDocumentGridCard(
                 DocumentTypeIcon(
                     docType = doc.docType,
                     isDark = isDark,
-                    modifier = Modifier.size(54.dp)
+                    modifier = Modifier.size(54.dp),
+                    fileName = doc.name
                 )
             }
 

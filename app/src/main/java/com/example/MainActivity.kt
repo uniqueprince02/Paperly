@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -306,7 +307,8 @@ fun PaperlyRootApp(
         val isDark = isPaperlyDarkTheme(settings.themeMode)
         val a11y = rememberGlassAccessibilityPrefs()
 
-        if (!showSplashOverlay && !launchedFromExternalIntent && hasSeenTour == false) {
+        val showTourModal = !showSplashOverlay && !launchedFromExternalIntent && hasSeenTour == false
+        if (showTourModal) {
             OnboardingTourDialog(
                 isDark = isDark,
                 reduceTransparency = a11y.reduceTransparency,
@@ -338,7 +340,11 @@ fun PaperlyRootApp(
             )
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (showTourModal) Modifier.blur(24.dp) else Modifier)
+        ) {
             if (mountAppUi) {
                 NavHost(
                     navController = navController,
