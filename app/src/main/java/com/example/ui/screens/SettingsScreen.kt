@@ -782,6 +782,37 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.testTag("settings_check_updates_row")
                     )
+
+                    GlassRow(
+                        title = "App Welcome Tour",
+                        subtitle = "Replay the 4-step Paperly quick guide",
+                        accessibilityLabel = "Replay the 4-step Paperly welcome tour",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onClick = {
+                            mainVm.reopenOnboardingTour()
+                            onNavigateBack()
+                        },
+                        leadingContent = {
+                            GlassIconBadge(isDark = isDark, tint = accent) {
+                                Icon(
+                                    Icons.Outlined.HelpOutline,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        },
+                        trailingChevron = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_replay_tour_row")
+                    )
                 }
 
                 Spacer(Modifier.height(8.dp))

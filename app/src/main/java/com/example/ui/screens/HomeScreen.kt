@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -25,11 +30,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
@@ -38,10 +47,12 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -73,9 +84,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +110,7 @@ import com.example.model.AppSettings
 import com.example.model.DeviceDocumentItem
 import com.example.model.DocType
 import com.example.model.DocumentFilterCategory
+import com.example.model.HomeDocViewMode
 import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
 import com.example.service.FileHelperService
@@ -105,11 +119,14 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.PaperlyLogo
 import com.example.ui.components.PaperlyWordmark
+import com.example.ui.components.QuickToolItem
+import com.example.ui.components.QuickToolsCatalog
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
 import com.example.ui.components.rememberGlassAccessibilityPrefs
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -139,10 +156,16 @@ fun HomeScreen(
     onOpenScanner: () -> Unit,
     onOpenToolsHub: () -> Unit,
     onCycleTheme: () -> Unit,
+    pinnedQuickToolIds: List<String> = emptyList(),
+    onOpenPinnedTool: (String) -> Unit = {},
+    onTogglePinTool: (String, String) -> Unit = { _, _ -> },
+    onToggleDocViewMode: () -> Unit = {},
     showSettingsUpdateDot: Boolean = false,
     onOpenSettings: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showPermanentDeleteDialog by remember { mutableStateOf(false) }
 
@@ -224,8 +247,29 @@ fun HomeScreen(
                 .statusBarsPadding()
         ) {
             val isWide = maxWidth >= 720.dp
+            val gridCols = if (isWide) 3 else 2
+            val pinnedTools = remember(pinnedQuickToolIds) {
+                pinnedQuickToolIds.mapNotNull { QuickToolsCatalog.findById(it) }
+            }
+            val docItemsStartIndex = if (pinnedTools.isNotEmpty()) 5 else 4
+            val docsPerItem = if (settings.homeDocViewMode == HomeDocViewMode.GRID) gridCols else 1
+            val showScrollToTop by remember(filteredDocs.size, docItemsStartIndex, docsPerItem) {
+                derivedStateOf {
+                    if (filteredDocs.size < 5) {
+                        false
+                    } else {
+                        val docsScrolledPast = (listState.firstVisibleItemIndex - docItemsStartIndex)
+                            .coerceAtLeast(0) * docsPerItem
+                        val reachedBottomWithDocs = !listState.canScrollForward &&
+                            listState.firstVisibleItemIndex > 0 &&
+                            filteredDocs.size in 5..10
+                        docsScrolledPast >= 5 || reachedBottomWithDocs
+                    }
+                }
+            }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
@@ -323,6 +367,22 @@ fun HomeScreen(
                     }
                 }
 
+                // Pinned Quick Tools (visible when user holds to pin any tool in Tools tab)
+                if (pinnedTools.isNotEmpty()) {
+                    item {
+                        PinnedQuickToolsStrip(
+                            tools = pinnedTools,
+                            isDark = isDark,
+                            reduceTransparency = a11y.reduceTransparency,
+                            onOpenTool = onOpenPinnedTool,
+                            onUnpinTool = { tool ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onTogglePinTool(tool.id, tool.title)
+                            }
+                        )
+                    }
+                }
+
                 // All Device Documents Section (Quick Tools moved to Tools page)
                 item {
                     Row(
@@ -344,12 +404,33 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.headlineSmall
                             )
                         }
-                        if (storagePermissionGranted) {
-                            IconButton(
-                                onClick = onRefreshDocuments,
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Rescan device documents")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (storagePermissionGranted) {
+                                IconButton(
+                                    onClick = onToggleDocViewMode,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_doc_view_mode_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (settings.homeDocViewMode == HomeDocViewMode.GRID) {
+                                            Icons.AutoMirrored.Filled.ViewList
+                                        } else {
+                                            Icons.Default.GridView
+                                        },
+                                        contentDescription = if (settings.homeDocViewMode == HomeDocViewMode.GRID) {
+                                            "Switch to list view"
+                                        } else {
+                                            "Switch to grid view"
+                                        }
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onRefreshDocuments,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Rescan device documents")
+                                }
                             }
                         }
                     }
@@ -459,6 +540,54 @@ fun HomeScreen(
                                         "Try another filter or open any document directly using Open File above."
                                     }
                                 )
+                            }
+                        }
+                    } else if (settings.homeDocViewMode == HomeDocViewMode.GRID) {
+                        val gridRows = filteredDocs.chunked(gridCols)
+                        itemsIndexed(
+                            items = gridRows,
+                            key = { _, rowDocs -> "grid_${rowDocs.joinToString("_") { it.id }}" }
+                        ) { _, rowDocs ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                rowDocs.forEach { doc ->
+                                    val isSelected = doc.id in activeSelectedIds
+                                    val isFavorite = doc.id in favoriteDocIds
+                                    DeviceDocumentGridCard(
+                                        doc = doc,
+                                        isFavorite = isFavorite,
+                                        isSelected = isSelected,
+                                        isSelectionMode = isSelectionMode,
+                                        isDark = isDark,
+                                        reduceTransparency = a11y.reduceTransparency,
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedDocIds = if (isSelected) {
+                                                    selectedDocIds - doc.id
+                                                } else {
+                                                    selectedDocIds + doc.id
+                                                }
+                                            } else {
+                                                onOpenDeviceDocument(doc)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedDocIds = if (isSelected) {
+                                                selectedDocIds - doc.id
+                                            } else {
+                                                selectedDocIds + doc.id
+                                            }
+                                        },
+                                        onToggleFavorite = { onToggleFavoriteDocument(doc) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(gridCols - rowDocs.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     } else {
@@ -571,6 +700,43 @@ fun HomeScreen(
                             modifier = Modifier.padding(14.dp)
                         )
                     }
+                }
+            }
+
+            // Circle Liquid Glass Scroll-to-Top Floating Up Arrow Button (visible once 5+ docs scrolled)
+            AnimatedVisibility(
+                visible = showScrollToTop,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = 18.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(54.dp)
+                        .liquidGlassSurface(
+                            isDark = isDark,
+                            reduceTransparency = a11y.reduceTransparency,
+                            cornerRadius = 99.dp,
+                            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.24f else 0.16f),
+                            elevation = 10.dp
+                        )
+                        .clickable {
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(0)
+                            }
+                        }
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_scroll_to_top_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowUpward,
+                        contentDescription = "Scroll back to top",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
         }
@@ -1099,6 +1265,207 @@ private fun DeviceDocumentCard(
                     contentDescription = if (isFavorite) "Remove ${doc.name} from favourites" else "Add ${doc.name} to favourites",
                     tint = if (isFavorite) Color(0xFFE09112) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DeviceDocumentGridCard(
+    doc: DeviceDocumentItem,
+    isFavorite: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val selectedTint = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else null
+
+    Box(
+        modifier = modifier
+            .liquidGlassSurface(
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                cornerRadius = 18.dp,
+                tintColor = selectedTint,
+                elevation = if (isSelected) 8.dp else 4.dp
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .minimumInteractiveComponentSize()
+            .testTag("doc_grid_card_${doc.name}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isSelectionMode) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = if (isSelected) "Selected" else "Not selected",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    ) {
+                        Text(
+                            text = doc.docType.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Filled.Star else Icons.Default.StarBorder,
+                        contentDescription = if (isFavorite) "Remove from favourites" else "Add to favourites",
+                        tint = if (isFavorite) Color(0xFFE09112) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                DocumentTypeIcon(
+                    docType = doc.docType,
+                    isDark = isDark,
+                    modifier = Modifier.size(54.dp)
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = doc.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    minLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${doc.folderName} • ${FileHelperService.formatBytes(doc.sizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PinnedQuickToolsStrip(
+    tools: List<QuickToolItem>,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    onOpenTool: (String) -> Unit,
+    onUnpinTool: (QuickToolItem) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    Icons.Default.PushPin,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Pinned Tools",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = "Hold to unpin",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            tools.forEach { tool ->
+                Box(
+                    modifier = Modifier
+                        .liquidGlassSurface(
+                            isDark = isDark,
+                            reduceTransparency = reduceTransparency,
+                            cornerRadius = 16.dp,
+                            tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                            elevation = 4.dp
+                        )
+                        .combinedClickable(
+                            onClick = { onOpenTool(tool.id) },
+                            onLongClick = { onUnpinTool(tool) }
+                        )
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_pinned_tool_${tool.id.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    tool.icon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = tool.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

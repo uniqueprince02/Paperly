@@ -18,6 +18,7 @@ import com.example.model.DeviceDocumentItem
 import com.example.model.DiffLine
 import com.example.model.DocType
 import com.example.model.DocumentFilterCategory
+import com.example.model.HomeDocViewMode
 import com.example.model.ImageEditConfig
 import com.example.model.OcrLanguage
 import com.example.model.OperationProgress
@@ -98,6 +99,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val lastSeenUpdateVersion: StateFlow<String> = prefsRepo.lastSeenUpdateVersionFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    val pinnedQuickToolIds: StateFlow<List<String>> = prefsRepo.pinnedQuickToolIdsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val hasSeenOnboardingTour: StateFlow<Boolean?> = prefsRepo.hasSeenOnboardingTourFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
@@ -918,6 +925,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDefaultPageSize(size: PdfPageSize) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(defaultPageSize = size) }
         showToast("Default page size set to ${size.label}")
+    }
+
+    fun toggleHomeDocViewMode() = viewModelScope.launch {
+        val next = if (settings.value.homeDocViewMode == HomeDocViewMode.LIST) {
+            HomeDocViewMode.GRID
+        } else {
+            HomeDocViewMode.LIST
+        }
+        prefsRepo.updateSettings { it.copy(homeDocViewMode = next) }
+    }
+
+    fun togglePinnedQuickTool(toolId: String, label: String) = viewModelScope.launch {
+        val pinnedNow = prefsRepo.togglePinnedQuickTool(toolId)
+        showToast(if (pinnedNow) "Pinned $label to Home" else "Unpinned $label")
+    }
+
+    fun completeOnboardingTour() = viewModelScope.launch {
+        prefsRepo.setHasSeenOnboardingTour(true)
+    }
+
+    fun reopenOnboardingTour() = viewModelScope.launch {
+        prefsRepo.setHasSeenOnboardingTour(false)
     }
 
     fun clearRecentFiles() = viewModelScope.launch {

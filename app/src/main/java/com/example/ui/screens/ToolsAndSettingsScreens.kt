@@ -6,8 +6,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -82,6 +85,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +99,8 @@ import com.example.model.PdfPageSize
 import com.example.service.FileHelperService
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
+import com.example.ui.components.QuickToolItem
+import com.example.ui.components.QuickToolsCatalog
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
@@ -102,13 +109,6 @@ import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.MainViewModel
 import java.io.File
-
-private data class QuickToolWidget(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector
-)
 
 private data class ConvertedArtifact(
     val file: File,
@@ -229,10 +229,14 @@ fun ToolsHubScreen(
                     }
                 }
 
+                val pinnedToolIds by mainVm.pinnedQuickToolIds.collectAsStateWithLifecycle()
+
                 when (selectedTab) {
                     0 -> QuickToolsPane(
                         isDark = isDark,
                         reduceTransparency = a11y.reduceTransparency,
+                        pinnedToolIds = pinnedToolIds,
+                        onTogglePinTool = { id, title -> mainVm.togglePinnedQuickTool(id, title) },
                         onSelectTool = { toolId ->
                             when (toolId) {
                                 "MERGE" -> selectedTab = 1
@@ -282,32 +286,14 @@ fun ToolsHubScreen(
 private fun QuickToolsPane(
     isDark: Boolean,
     reduceTransparency: Boolean,
+    pinnedToolIds: List<String>,
+    onTogglePinTool: (String, String) -> Unit,
     onSelectTool: (String) -> Unit
 ) {
-    val viewerTools = listOf(
-        QuickToolWidget("OPEN_WORD", "Word Viewer", "Read & edit DOCX", Icons.Default.Description),
-        QuickToolWidget("OPEN_EXCEL", "Excel Editor", "View & edit XLSX/CSV", Icons.Default.TableChart),
-        QuickToolWidget("NEW_SHEET", "New Sheet", "Blank XLSX workbook", Icons.Default.AddCircleOutline),
-        QuickToolWidget("OPEN_PPT", "PPT Viewer", "Slides & presentation", Icons.Default.Slideshow)
-    )
-    val converterTools = listOf(
-        QuickToolWidget("CONVERT_PDF_XLSX", "PDF to Excel", "Extract tables (.xlsx)", Icons.Default.TableChart),
-        QuickToolWidget("CONVERT_XLSX_PDF", "Excel to PDF", "Sheets to PDF", Icons.Default.PictureAsPdf),
-        QuickToolWidget("CONVERT_PDF_DOCX", "PDF to Word", "PDF to editable DOCX", Icons.Default.Description),
-        QuickToolWidget("CONVERT_DOCX_PDF", "Word to PDF", "DOCX to clean PDF", Icons.Default.PictureAsPdf),
-        QuickToolWidget("IMAGES_TO_PDF", "Images to PDF", "Photos & scans", Icons.Default.Image),
-        QuickToolWidget("PAGE_COMPOSER", "Page Composer", "Collage & layout to A4", Icons.Default.GridView),
-        QuickToolWidget("CONVERT", "All Converters", "More formats", Icons.Default.SwapHoriz)
-    )
-    val pdfTools = listOf(
-        QuickToolWidget("MERGE", "Merge", "Combine PDFs", Icons.Default.CallMerge),
-        QuickToolWidget("SPLIT", "Split", "Extract or divide", Icons.Default.CallSplit),
-        QuickToolWidget("COMPRESS", "Compress", "Shrink PDF/Image", Icons.Default.Compress),
-        QuickToolWidget("OCR", "OCR", "Scan text", Icons.Default.DocumentScanner),
-        QuickToolWidget("SIGN", "Sign", "Draw or stamp", Icons.Default.Draw),
-        QuickToolWidget("BATCH", "Batch", "Multi-file queue", Icons.Default.PlaylistPlay),
-        QuickToolWidget("DIFF", "Compare", "Diff two texts", Icons.AutoMirrored.Filled.CompareArrows)
-    )
+    val pinnedTools = remember(pinnedToolIds) {
+        pinnedToolIds.mapNotNull { QuickToolsCatalog.findById(it) }
+    }
+    val pinnedSet = remember(pinnedToolIds) { pinnedToolIds.toSet() }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -318,29 +304,74 @@ private fun QuickToolsPane(
         val cols = if (maxWidth >= 720.dp) 4 else 2
 
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        isDark = isDark,
+                        reduceTransparency = reduceTransparency,
+                        cornerRadius = 14.dp,
+                        elevation = 2.dp
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Default.PushPin,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Hold any tool card to pin or unpin it on Home for fast access.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (pinnedTools.isNotEmpty()) {
+                QuickToolsSection(
+                    title = "Pinned to Home",
+                    tools = pinnedTools,
+                    cols = cols,
+                    pinnedSet = pinnedSet,
+                    isDark = isDark,
+                    reduceTransparency = reduceTransparency,
+                    onSelectTool = onSelectTool,
+                    onTogglePinTool = onTogglePinTool
+                )
+            }
+
             QuickToolsSection(
                 title = "Viewers & Editors",
-                tools = viewerTools,
+                tools = QuickToolsCatalog.viewerTools,
                 cols = cols,
+                pinnedSet = pinnedSet,
                 isDark = isDark,
                 reduceTransparency = reduceTransparency,
-                onSelectTool = onSelectTool
+                onSelectTool = onSelectTool,
+                onTogglePinTool = onTogglePinTool
             )
             QuickToolsSection(
                 title = "Quick Converters",
-                tools = converterTools,
+                tools = QuickToolsCatalog.converterTools,
                 cols = cols,
+                pinnedSet = pinnedSet,
                 isDark = isDark,
                 reduceTransparency = reduceTransparency,
-                onSelectTool = onSelectTool
+                onSelectTool = onSelectTool,
+                onTogglePinTool = onTogglePinTool
             )
             QuickToolsSection(
                 title = "PDF & Document Tools",
-                tools = pdfTools,
+                tools = QuickToolsCatalog.pdfTools,
                 cols = cols,
+                pinnedSet = pinnedSet,
                 isDark = isDark,
                 reduceTransparency = reduceTransparency,
-                onSelectTool = onSelectTool
+                onSelectTool = onSelectTool,
+                onTogglePinTool = onTogglePinTool
             )
         }
     }
@@ -349,11 +380,13 @@ private fun QuickToolsPane(
 @Composable
 private fun QuickToolsSection(
     title: String,
-    tools: List<QuickToolWidget>,
+    tools: List<QuickToolItem>,
     cols: Int,
+    pinnedSet: Set<String>,
     isDark: Boolean,
     reduceTransparency: Boolean,
-    onSelectTool: (String) -> Unit
+    onSelectTool: (String) -> Unit,
+    onTogglePinTool: (String, String) -> Unit
 ) {
     val chunked = tools.chunked(cols)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -371,9 +404,11 @@ private fun QuickToolsSection(
                     rowItems.forEach { tool ->
                         QuickToolWidgetCard(
                             tool = tool,
+                            isPinned = tool.id in pinnedSet,
                             isDark = isDark,
                             reduceTransparency = reduceTransparency,
                             onClick = { onSelectTool(tool.id) },
+                            onLongClick = { onTogglePinTool(tool.id, tool.title) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -386,26 +421,48 @@ private fun QuickToolsSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickToolWidgetCard(
-    tool: QuickToolWidget,
+    tool: QuickToolItem,
+    isPinned: Boolean,
     isDark: Boolean,
     reduceTransparency: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
             .liquidGlassSurface(
                 isDark = isDark,
                 reduceTransparency = reduceTransparency,
                 cornerRadius = 18.dp,
+                tintColor = if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else null,
                 elevation = 5.dp
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            )
             .minimumInteractiveComponentSize()
             .testTag("tool_shortcut_${tool.id.lowercase()}")
     ) {
+        if (isPinned) {
+            Icon(
+                imageVector = Icons.Default.PushPin,
+                contentDescription = "Pinned",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(14.dp)
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

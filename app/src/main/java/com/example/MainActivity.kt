@@ -48,7 +48,10 @@ import androidx.navigation.toRoute
 import com.example.model.DocType
 import com.example.composer.ui.PageComposerScreen
 import com.example.scanner.ui.DocumentScannerScreen
+import com.example.ui.components.OnboardingTourDialog
 import com.example.ui.components.ProgressOverlayDialog
+import com.example.ui.components.isPaperlyDarkTheme
+import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.ui.navigation.DocxWorkspaceRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.ImageWorkspaceRoute
@@ -122,6 +125,8 @@ fun PaperlyRootApp(
     val docSearchQuery by mainVm.docSearchQuery.collectAsStateWithLifecycle()
     val favoriteDocIds by mainVm.favoriteDocIds.collectAsStateWithLifecycle()
     val showSettingsUpdateDot by mainVm.showSettingsUpdateDot.collectAsStateWithLifecycle()
+    val pinnedQuickToolIds by mainVm.pinnedQuickToolIds.collectAsStateWithLifecycle()
+    val hasSeenTour by mainVm.hasSeenOnboardingTour.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -161,8 +166,8 @@ fun PaperlyRootApp(
     var askedInitialPermission by rememberSaveable { mutableStateOf(false) }
     var showStoragePromptDialog by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(storageGranted, launchedFromExternalIntent) {
-        if (!launchedFromExternalIntent && !storageGranted && !askedInitialPermission) {
+    LaunchedEffect(storageGranted, launchedFromExternalIntent, hasSeenTour) {
+        if (!launchedFromExternalIntent && hasSeenTour == true && !storageGranted && !askedInitialPermission) {
             askedInitialPermission = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 showStoragePromptDialog = true
@@ -213,6 +218,50 @@ fun PaperlyRootApp(
         mainVm.completeSaveAs(uri)
     }
 
+    val pinnedPdfToExcelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            mainVm.convertPdfToExcel(uri) { file, name, _, type ->
+                mainVm.showToast("Converted to $name")
+                if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
+            }
+        }
+    }
+
+    val pinnedExcelToPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            mainVm.convertExcelToPdf(uri) { file, name, _, type ->
+                mainVm.showToast("Converted to $name")
+                if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
+            }
+        }
+    }
+
+    val pinnedPdfToWordLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            mainVm.convertPdfToWord(uri) { file, name, _, type ->
+                mainVm.showToast("Converted to $name")
+                if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
+            }
+        }
+    }
+
+    val pinnedWordToPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            mainVm.convertWordToPdf(uri) { file, name, _, type ->
+                mainVm.showToast("Converted to $name")
+                if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
+            }
+        }
+    }
+
     LaunchedEffect(pendingExport) {
         val pending = pendingExport ?: return@LaunchedEffect
         saveDocumentLauncher.launch(pending.suggestedName)
@@ -250,7 +299,19 @@ fun PaperlyRootApp(
         themeMode = settings.themeMode,
         dynamicColor = settings.useDynamicColor
     ) {
-        if (showStoragePromptDialog && !storageGranted) {
+        val isDark = isPaperlyDarkTheme(settings.themeMode)
+        val a11y = rememberGlassAccessibilityPrefs()
+
+        if (!launchedFromExternalIntent && hasSeenTour == false) {
+            OnboardingTourDialog(
+                isDark = isDark,
+                reduceTransparency = a11y.reduceTransparency,
+                onSkip = { mainVm.completeOnboardingTour() },
+                onFinish = { mainVm.completeOnboardingTour() }
+            )
+        }
+
+        if (showStoragePromptDialog && !storageGranted && hasSeenTour == true) {
             AlertDialog(
                 onDismissRequest = { showStoragePromptDialog = false },
                 title = { Text("Allow Device Storage Access") },
@@ -320,6 +381,30 @@ fun PaperlyRootApp(
                         onOpenScanner = { navController.navigate(ScannerRoute()) },
                         onOpenToolsHub = { navController.navigate(ToolsHubRoute("QUICK_TOOLS")) },
                         onCycleTheme = { mainVm.cycleThemeMode() },
+                        pinnedQuickToolIds = pinnedQuickToolIds,
+                        onOpenPinnedTool = { toolId ->
+                            when (toolId) {
+                                "NEW_SHEET" -> mainVm.createNewSpreadsheet()
+                                "PAGE_COMPOSER" -> navController.navigate(PageComposerRoute)
+                                "MERGE", "IMAGES_TO_PDF", "BATCH", "DIFF", "CONVERT" -> {
+                                    navController.navigate(ToolsHubRoute(toolId))
+                                }
+                                "OPEN_WORD", "OPEN_EXCEL", "OPEN_PPT" -> {
+                                    openSinglePicker.launch(arrayOf("*/*"))
+                                }
+                                "CONVERT_PDF_XLSX" -> pinnedPdfToExcelLauncher.launch(arrayOf("application/pdf"))
+                                "CONVERT_XLSX_PDF" -> pinnedExcelToPdfLauncher.launch(arrayOf("*/*"))
+                                "CONVERT_PDF_DOCX" -> pinnedPdfToWordLauncher.launch(arrayOf("application/pdf"))
+                                "CONVERT_DOCX_PDF" -> pinnedWordToPdfLauncher.launch(arrayOf("*/*"))
+                                "SPLIT", "COMPRESS", "OCR", "SIGN" -> {
+                                    mainVm.showToast("Pick a PDF or Image to use $toolId")
+                                    openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
+                                }
+                                else -> navController.navigate(ToolsHubRoute("QUICK_TOOLS"))
+                            }
+                        },
+                        onTogglePinTool = { id, title -> mainVm.togglePinnedQuickTool(id, title) },
+                        onToggleDocViewMode = { mainVm.toggleHomeDocViewMode() },
                         showSettingsUpdateDot = showSettingsUpdateDot,
                         onOpenSettings = { navController.navigate(SettingsRoute) }
                     )

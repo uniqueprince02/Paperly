@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -28,6 +29,8 @@ class PreferencesRepository(private val context: Context) {
         val FAVORITE_DOC_IDS = stringPreferencesKey("favorite_doc_ids")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
         val LAST_SEEN_UPDATE_VERSION = stringPreferencesKey("last_seen_update_version")
+        val PINNED_QUICK_TOOLS = stringPreferencesKey("pinned_quick_tools")
+        val HAS_SEEN_ONBOARDING_TOUR = booleanPreferencesKey("has_seen_onboarding_tour")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -65,6 +68,19 @@ class PreferencesRepository(private val context: Context) {
         prefs[Keys.LAST_SEEN_UPDATE_VERSION].orEmpty()
     }
 
+    val pinnedQuickToolIdsFlow: Flow<List<String>> = context.paperlyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.PINNED_QUICK_TOOLS]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }
+    }
+
+    val hasSeenOnboardingTourFlow: Flow<Boolean> = context.paperlyDataStore.data.map { prefs ->
+        prefs[Keys.HAS_SEEN_ONBOARDING_TOUR] ?: false
+    }
+
     suspend fun setGithubRepo(repo: String) {
         context.paperlyDataStore.edit { prefs ->
             prefs[Keys.GITHUB_REPO] = repo.trim()
@@ -74,6 +90,30 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setLastSeenUpdateVersion(version: String) {
         context.paperlyDataStore.edit { prefs ->
             prefs[Keys.LAST_SEEN_UPDATE_VERSION] = version.trim()
+        }
+    }
+
+    suspend fun togglePinnedQuickTool(toolId: String): Boolean {
+        var nowPinned = false
+        context.paperlyDataStore.edit { prefs ->
+            val current = prefs[Keys.PINNED_QUICK_TOOLS]?.let {
+                runCatching { json.decodeFromString<List<String>>(it) }.getOrNull()
+            } ?: emptyList()
+            val updated = if (toolId in current) {
+                nowPinned = false
+                current.filterNot { it == toolId }
+            } else {
+                nowPinned = true
+                (current + toolId).distinct()
+            }
+            prefs[Keys.PINNED_QUICK_TOOLS] = json.encodeToString(updated)
+        }
+        return nowPinned
+    }
+
+    suspend fun setHasSeenOnboardingTour(seen: Boolean) {
+        context.paperlyDataStore.edit { prefs ->
+            prefs[Keys.HAS_SEEN_ONBOARDING_TOUR] = seen
         }
     }
 
