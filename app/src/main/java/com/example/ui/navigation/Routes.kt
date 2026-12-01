@@ -31,3 +31,6 @@ data object SettingsRoute
 
 @Serializable
 data class ScannerRoute(val returnToImagesToPdf: Boolean = false)
+
+@Serializable
+data object PageComposerRoute

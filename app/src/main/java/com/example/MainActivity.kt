@@ -46,11 +46,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.model.DocType
+import com.example.composer.ui.PageComposerScreen
 import com.example.scanner.ui.DocumentScannerScreen
 import com.example.ui.components.ProgressOverlayDialog
 import com.example.ui.navigation.DocxWorkspaceRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.ImageWorkspaceRoute
+import com.example.ui.navigation.PageComposerRoute
 import com.example.ui.navigation.PdfWorkspaceRoute
 import com.example.ui.navigation.PptxWorkspaceRoute
 import com.example.ui.navigation.ScannerRoute
@@ -119,6 +121,7 @@ fun PaperlyRootApp(
     val docFilterCategory by mainVm.docFilterCategory.collectAsStateWithLifecycle()
     val docSearchQuery by mainVm.docSearchQuery.collectAsStateWithLifecycle()
     val favoriteDocIds by mainVm.favoriteDocIds.collectAsStateWithLifecycle()
+    val showSettingsUpdateDot by mainVm.showSettingsUpdateDot.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -317,6 +320,7 @@ fun PaperlyRootApp(
                         onOpenScanner = { navController.navigate(ScannerRoute()) },
                         onOpenToolsHub = { navController.navigate(ToolsHubRoute("QUICK_TOOLS")) },
                         onCycleTheme = { mainVm.cycleThemeMode() },
+                        showSettingsUpdateDot = showSettingsUpdateDot,
                         onOpenSettings = { navController.navigate(SettingsRoute) }
                     )
                 }
@@ -374,6 +378,14 @@ fun PaperlyRootApp(
                             openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
                         },
                         onOpenScannerFromImages = { navController.navigate(ScannerRoute(returnToImagesToPdf = true)) },
+                        onOpenPageComposer = { navController.navigate(PageComposerRoute) },
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<PageComposerRoute> {
+                    PageComposerScreen(
+                        mainVm = mainVm,
                         onNavigateBack = { navController.popBackStack() }
                     )
                 }

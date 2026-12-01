@@ -20,6 +20,14 @@ class UpdateCheckerServiceTest {
             "the-prathap" to "Paperly",
             UpdateCheckerService.parseGithubOwnerRepo("https://github.com/the-prathap/Paperly.git")
         )
+        assertEquals(
+            "uniqueprince02" to "Paperly",
+            UpdateCheckerService.parseGithubOwnerRepo("https://github.com/uniqueprince02/Paperly")
+        )
+        assertEquals(
+            "uniqueprince02/Paperly",
+            UpdateCheckerService.normalizeGithubRepoInput("https://github.com/uniqueprince02/Paperly")
+        )
         assertNull(UpdateCheckerService.parseGithubOwnerRepo("invalid"))
     }
 

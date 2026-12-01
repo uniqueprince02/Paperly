@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -124,6 +125,7 @@ fun ToolsHubScreen(
     onOpenSinglePicker: () -> Unit,
     onOpenPdfToolPicker: (String) -> Unit,
     onOpenScannerFromImages: () -> Unit,
+    onOpenPageComposer: () -> Unit,
     onNavigateBack: () -> Unit
 ) {
     val tabs = listOf("Quick Tools", "Merge PDF", "Images to PDF", "Batch Queue", "Compare Text", "Convert")
@@ -246,12 +248,19 @@ fun ToolsHubScreen(
                                 "CONVERT_XLSX_PDF" -> excelToPdfLauncher.launch(arrayOf("*/*"))
                                 "CONVERT_PDF_DOCX" -> pdfToWordLauncher.launch(arrayOf("application/pdf"))
                                 "CONVERT_DOCX_PDF" -> wordToPdfLauncher.launch(arrayOf("*/*"))
+                                "PAGE_COMPOSER" -> onOpenPageComposer()
                                 else -> onOpenPdfToolPicker(toolId)
                             }
                         }
                     )
                     1 -> MergePdfToolPane(mainVm, isDark, a11y.reduceTransparency)
-                    2 -> ImagesToPdfToolPane(mainVm, isDark, a11y.reduceTransparency, onOpenScanner = onOpenScannerFromImages)
+                    2 -> ImagesToPdfToolPane(
+                        mainVm = mainVm,
+                        isDark = isDark,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onOpenScanner = onOpenScannerFromImages,
+                        onOpenPageComposer = onOpenPageComposer
+                    )
                     3 -> BatchQueueToolPane(mainVm, isDark, a11y.reduceTransparency)
                     4 -> TextDiffToolPane(mainVm)
                     5 -> UniversalConvertPane(
@@ -287,6 +296,7 @@ private fun QuickToolsPane(
         QuickToolWidget("CONVERT_PDF_DOCX", "PDF to Word", "PDF to editable DOCX", Icons.Default.Description),
         QuickToolWidget("CONVERT_DOCX_PDF", "Word to PDF", "DOCX to clean PDF", Icons.Default.PictureAsPdf),
         QuickToolWidget("IMAGES_TO_PDF", "Images to PDF", "Photos & scans", Icons.Default.Image),
+        QuickToolWidget("PAGE_COMPOSER", "Page Composer", "Collage & layout to A4", Icons.Default.GridView),
         QuickToolWidget("CONVERT", "All Converters", "More formats", Icons.Default.SwapHoriz)
     )
     val pdfTools = listOf(
@@ -544,7 +554,8 @@ private fun ImagesToPdfToolPane(
     mainVm: MainViewModel,
     isDark: Boolean,
     reduceTransparency: Boolean,
-    onOpenScanner: () -> Unit
+    onOpenScanner: () -> Unit,
+    onOpenPageComposer: () -> Unit
 ) {
     val images by mainVm.imagesForPdf.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
@@ -595,6 +606,16 @@ private fun ImagesToPdfToolPane(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Create PDF (${images.size})")
+        }
+        OutlinedButton(
+            onClick = onOpenPageComposer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("open_page_composer_button")
+        ) {
+            Icon(Icons.Default.GridView, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Page Composer (Collage to A4)")
         }
 
         resultPdf?.let { (file, name) ->

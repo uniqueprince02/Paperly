@@ -64,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,6 +121,15 @@ fun SettingsScreen(
     var showResetSettingsConfirm by remember { mutableStateOf(false) }
     var showGithubRepoDialog by remember { mutableStateOf(false) }
     val effectiveGithubRepo = savedGithubRepo.ifBlank { SupportConstants.GITHUB_REPO }
+
+    LaunchedEffect(Unit) {
+        mainVm.markSettingsUpdateDotSeen()
+    }
+    LaunchedEffect(updateState) {
+        if (updateState is AppUpdateUiState.Available) {
+            mainVm.markSettingsUpdateDotSeen()
+        }
+    }
 
     BackHandler(onBack = onNavigateBack)
 
@@ -846,7 +856,7 @@ fun SettingsScreen(
                         value = repoDraft,
                         onValueChange = { repoDraft = it },
                         label = { Text("GitHub repo or URL") },
-                        placeholder = { Text("username/Paperly") },
+                        placeholder = { Text("uniqueprince02/Paperly") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

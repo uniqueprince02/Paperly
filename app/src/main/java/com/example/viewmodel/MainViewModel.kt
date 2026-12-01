@@ -45,6 +45,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -94,8 +96,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val githubRepo: StateFlow<String> = prefsRepo.githubRepoFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
+    val lastSeenUpdateVersion: StateFlow<String> = prefsRepo.lastSeenUpdateVersionFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
     private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+    val showSettingsUpdateDot: StateFlow<Boolean> = combine(
+        _appUpdateState,
+        lastSeenUpdateVersion
+    ) { state, seenVersion ->
+        state is AppUpdateUiState.Available &&
+            state.latestVersion.isNotBlank() &&
+            state.latestVersion != seenVersion
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _activeSession = MutableStateFlow<ActiveDocumentSession?>(null)
     val activeSession: StateFlow<ActiveDocumentSession?> = _activeSession.asStateFlow()
@@ -155,6 +169,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_storagePermissionGranted.value) {
             refreshStorageAndScan()
         }
+        checkForAppUpdatesSilently()
     }
 
     fun refreshStorageAndScan() {
@@ -933,6 +948,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun checkForAppUpdatesSilently() {
+        viewModelScope.launch {
+            val savedRepo = runCatching { prefsRepo.githubRepoFlow.first() }.getOrDefault("")
+            val targetRepo = savedRepo.ifBlank { SupportConstants.GITHUB_REPO }
+            if (targetRepo.isBlank()) return@launch
+            runCatching {
+                UpdateCheckerService.checkForUpdate(
+                    repoInput = targetRepo,
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    currentVersionCode = BuildConfig.VERSION_CODE
+                )
+            }.onSuccess { result ->
+                when (result) {
+                    is UpdateCheckResult.Available -> {
+                        _appUpdateState.value = AppUpdateUiState.Available(result.latestVersion, result.releaseUrl)
+                    }
+                    is UpdateCheckResult.NotAvailable -> {
+                        _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
+                    }
+                    is UpdateCheckResult.Error -> Unit
+                }
+            }
+        }
+    }
+
+    fun markSettingsUpdateDotSeen() {
+        val state = _appUpdateState.value
+        if (state is AppUpdateUiState.Available && state.latestVersion.isNotBlank()) {
+            viewModelScope.launch {
+                prefsRepo.setLastSeenUpdateVersion(state.latestVersion)
+            }
+        }
+    }
+
     fun checkForAppUpdates(
         repoOverride: String? = null,
         onUpdateAvailable: (String) -> Unit
@@ -955,6 +1004,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when (result) {
                     is UpdateCheckResult.Available -> {
                         _appUpdateState.value = AppUpdateUiState.Available(result.latestVersion, result.releaseUrl)
+                        prefsRepo.setLastSeenUpdateVersion(result.latestVersion)
                         showToast("Update ${result.latestVersion} available! Opening GitHub release...")
                         onUpdateAvailable(result.releaseUrl)
                     }

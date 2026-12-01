@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -99,6 +100,7 @@ import com.example.model.DocumentFilterCategory
 import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
 import com.example.service.FileHelperService
+import com.example.ui.components.DocumentTypeIcon
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.PaperlyLogo
@@ -137,6 +139,7 @@ fun HomeScreen(
     onOpenScanner: () -> Unit,
     onOpenToolsHub: () -> Unit,
     onCycleTheme: () -> Unit,
+    showSettingsUpdateDot: Boolean = false,
     onOpenSettings: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -267,7 +270,20 @@ fun HomeScreen(
                                     .minimumInteractiveComponentSize()
                                     .testTag("home_settings_button")
                             ) {
-                                Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                    if (showSettingsUpdateDot) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.error)
+                                                .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                                .testTag("settings_update_notification_dot")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -973,20 +989,11 @@ private fun RecentFileCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(42.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        item.docType.badge,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
+            DocumentTypeIcon(
+                docType = item.docType,
+                isDark = isDark,
+                modifier = Modifier.size(44.dp)
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     item.name,
@@ -1055,20 +1062,11 @@ private fun DeviceDocumentCard(
                     modifier = Modifier.size(24.dp)
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        doc.docType.badge,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
+            DocumentTypeIcon(
+                docType = doc.docType,
+                isDark = isDark,
+                modifier = Modifier.size(46.dp)
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

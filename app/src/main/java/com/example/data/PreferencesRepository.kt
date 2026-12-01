@@ -27,6 +27,7 @@ class PreferencesRepository(private val context: Context) {
         val RECENT_FILES = stringPreferencesKey("recent_files")
         val FAVORITE_DOC_IDS = stringPreferencesKey("favorite_doc_ids")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
+        val LAST_SEEN_UPDATE_VERSION = stringPreferencesKey("last_seen_update_version")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -60,9 +61,19 @@ class PreferencesRepository(private val context: Context) {
         prefs[Keys.GITHUB_REPO].orEmpty()
     }
 
+    val lastSeenUpdateVersionFlow: Flow<String> = context.paperlyDataStore.data.map { prefs ->
+        prefs[Keys.LAST_SEEN_UPDATE_VERSION].orEmpty()
+    }
+
     suspend fun setGithubRepo(repo: String) {
         context.paperlyDataStore.edit { prefs ->
             prefs[Keys.GITHUB_REPO] = repo.trim()
+        }
+    }
+
+    suspend fun setLastSeenUpdateVersion(version: String) {
+        context.paperlyDataStore.edit { prefs ->
+            prefs[Keys.LAST_SEEN_UPDATE_VERSION] = version.trim()
         }
     }
 
