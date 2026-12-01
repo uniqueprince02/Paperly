@@ -55,6 +55,7 @@ enum class PdfPageSize(val label: String, val widthPt: Float, val heightPt: Floa
 @Serializable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val useDynamicColor: Boolean = true,
     val defaultCompression: CompressionMode = CompressionMode.BALANCED,
     val defaultOcrLanguage: OcrLanguage = OcrLanguage.ENGLISH,
     val defaultPageSize: PdfPageSize = PdfPageSize.A4

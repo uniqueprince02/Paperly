@@ -428,6 +428,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun createNewSpreadsheet() {
+        viewModelScope.launch {
+            val file = fileHelper.createTempFile("New_Sheet", "xlsx")
+            val initialSheet = com.example.model.SpreadsheetSheet(
+                name = "Sheet1",
+                rows = listOf(
+                    listOf("Item", "Category", "Qty", "Amount"),
+                    listOf("", "", "", ""),
+                    listOf("", "", "", ""),
+                    listOf("Total", "", "", "=SUM(D2:D3)")
+                )
+            )
+            spreadsheetService.writeXlsx(
+                com.example.model.SpreadsheetWorkbook(sheets = listOf(initialSheet)),
+                file
+            )
+            _activeSession.value = ActiveDocumentSession(
+                fileName = "New_Sheet.xlsx",
+                workingFile = file,
+                docType = DocType.XLSX,
+                sizeBytes = file.length(),
+                isDirty = true
+            )
+            _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.XLSX))
+        }
+    }
+
+    fun openGeneratedFileInWorkspace(file: File, name: String, docType: DocType) {
+        viewModelScope.launch {
+            val workingCopy = fileHelper.copyLocalFileToTempFile(file, name)
+            _activeSession.value = ActiveDocumentSession(
+                fileName = name,
+                workingFile = workingCopy,
+                docType = docType,
+                sizeBytes = workingCopy.length(),
+                sourceUri = Uri.fromFile(workingCopy),
+                isDirty = false
+            )
+            _navEvents.trySend(MainNavEvent.OpenWorkspace(docType))
+        }
+    }
+
     fun updateActiveSessionFile(newFile: File, newName: String? = null, markDirty: Boolean = true) {
         val current = _activeSession.value ?: return
         _activeSession.value = current.copy(
@@ -699,10 +741,144 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Format Conversions ---
+    fun convertPdfToExcel(
+        uri: Uri,
+        onReady: (outputFile: File, outputName: String, mimeType: String, targetDocType: DocType?) -> Unit
+    ) {
+        runTask("PDF to Excel", "Inspecting PDF tables...") { update ->
+            val info = fileHelper.inspectUri(uri)
+            if (info.docType != DocType.PDF) {
+                throw IllegalArgumentException("Please select a valid PDF file.")
+            }
+            val src = fileHelper.copyUriToTempFile(uri, info.name)
+            val workbook = pdfService.extractPdfToWorkbook(src) { page, total ->
+                update("Extracting page $page/$total...", (page.toFloat() / total.coerceAtLeast(1)) * 0.85f)
+            }
+            update("Writing Excel workbook...", 0.92f)
+            val out = fileHelper.createTempFile("pdf_table", "xlsx")
+            spreadsheetService.writeXlsx(workbook, out)
+            val outName = FileHelperService.suggestOutputName(info.name, "converted", "xlsx")
+            onReady(out, outName, FileHelperService.mimeForExtension("xlsx"), DocType.XLSX)
+        }
+    }
+
+    fun convertExcelToPdf(
+        uri: Uri,
+        onReady: (outputFile: File, outputName: String, mimeType: String, targetDocType: DocType?) -> Unit
+    ) {
+        runTask("Excel to PDF", "Reading spreadsheet...") { update ->
+            val info = fileHelper.inspectUri(uri)
+            if (info.docType != DocType.XLSX && info.docType != DocType.CSV) {
+                throw IllegalArgumentException("Please select an Excel (.xlsx) or CSV (.csv) file.")
+            }
+            val src = fileHelper.copyUriToTempFile(uri, info.name)
+            update("Parsing sheets...", 0.35f)
+            val workbook = if (info.docType == DocType.CSV) {
+                spreadsheetService.readCsv(src)
+            } else {
+                spreadsheetService.readXlsx(src)
+            }
+            update("Rendering PDF pages...", 0.7f)
+            val out = fileHelper.createTempFile("sheet_pdf", "pdf")
+            spreadsheetService.exportToPdf(workbook, out)
+            val outName = FileHelperService.suggestOutputName(info.name, "pdf", "pdf")
+            onReady(out, outName, "application/pdf", DocType.PDF)
+        }
+    }
+
+    fun convertPdfToWord(
+        uri: Uri,
+        onReady: (outputFile: File, outputName: String, mimeType: String, targetDocType: DocType?) -> Unit
+    ) {
+        runTask("PDF to Word", "Extracting structured text...") { update ->
+            val info = fileHelper.inspectUri(uri)
+            if (info.docType != DocType.PDF) {
+                throw IllegalArgumentException("Please select a valid PDF file.")
+            }
+            val src = fileHelper.copyUriToTempFile(uri, info.name)
+            val blocks = pdfService.extractPdfToRichBlocks(src) { page, total ->
+                update("Extracting page $page/$total...", (page.toFloat() / total.coerceAtLeast(1)) * 0.85f)
+            }
+            update("Generating Word (.docx)...", 0.92f)
+            val out = fileHelper.createTempFile("pdf_word", "docx")
+            docxService.writeDocx(blocks, out)
+            val outName = FileHelperService.suggestOutputName(info.name, "converted", "docx")
+            onReady(out, outName, FileHelperService.mimeForExtension("docx"), DocType.DOCX)
+        }
+    }
+
+    fun convertWordToPdf(
+        uri: Uri,
+        onReady: (outputFile: File, outputName: String, mimeType: String, targetDocType: DocType?) -> Unit
+    ) {
+        runTask("Word to PDF", "Reading Word document...") { update ->
+            val info = fileHelper.inspectUri(uri)
+            if (info.docType != DocType.DOCX) {
+                throw IllegalArgumentException("Please select a valid Word (.docx) file.")
+            }
+            val src = fileHelper.copyUriToTempFile(uri, info.name)
+            update("Formatting paragraphs & tables...", 0.45f)
+            val blocks = docxService.readDocx(src)
+            update("Rendering PDF...", 0.8f)
+            val out = fileHelper.createTempFile("word_pdf", "pdf")
+            docxService.exportToPdf(blocks, out)
+            val outName = FileHelperService.suggestOutputName(info.name, "pdf", "pdf")
+            onReady(out, outName, "application/pdf", DocType.PDF)
+        }
+    }
+
+    fun convertPptxToPdf(
+        uri: Uri,
+        onReady: (outputFile: File, outputName: String, mimeType: String, targetDocType: DocType?) -> Unit
+    ) {
+        runTask("PowerPoint to PDF", "Reading slides...") { update ->
+            val info = fileHelper.inspectUri(uri)
+            if (info.docType != DocType.PPTX) {
+                throw IllegalArgumentException("Please select a valid PowerPoint (.pptx) file.")
+            }
+            val src = fileHelper.copyUriToTempFile(uri, info.name)
+            update("Parsing slides...", 0.35f)
+            val slides = pptxService.readPptx(src)
+            update("Rendering ${slides.size} slide(s) to PDF...", 0.75f)
+            val out = fileHelper.createTempFile("slides_pdf", "pdf")
+            pptxService.exportToPdf(slides, out)
+            val outName = FileHelperService.suggestOutputName(info.name, "slides", "pdf")
+            onReady(out, outName, "application/pdf", DocType.PDF)
+        }
+    }
+
+    fun convertPptxToImagesZip(
+        uri: Uri,
+        onReady: (outputFile: File, outputName: String, mimeType: String, targetDocType: DocType?) -> Unit
+    ) {
+        runTask("PowerPoint to Images", "Reading slides...") { update ->
+            val info = fileHelper.inspectUri(uri)
+            if (info.docType != DocType.PPTX) {
+                throw IllegalArgumentException("Please select a valid PowerPoint (.pptx) file.")
+            }
+            val src = fileHelper.copyUriToTempFile(uri, info.name)
+            val slides = pptxService.readPptx(src)
+            update("Rendering ${slides.size} PNG slides...", 0.65f)
+            val out = fileHelper.createTempFile("slides_png", "zip")
+            pptxService.exportSlidesAsZip(slides, out)
+            val outName = FileHelperService.suggestOutputName(info.name, "slides", "zip")
+            onReady(out, outName, "application/zip", null)
+        }
+    }
+
     // --- Settings ---
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(themeMode = mode) }
         showToast("Theme set to ${mode.label}")
+    }
+
+    fun setUseDynamicColor(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(useDynamicColor = enabled) }
+        showToast(
+            if (enabled) "Device wallpaper colors enabled"
+            else "Using default Paperly colors"
+        )
     }
 
     fun cycleThemeMode() {

@@ -79,7 +79,9 @@
                 <data android:pathPattern=".*\\.xlsx" />
                 <data android:pathPattern=".*\\.XLSX" />
                 <data android:pathPattern=".*\\.csv" />
+                <data android:pathPattern=".*\\.CSV" />
                 <data android:pathPattern=".*\\.pptx" />
+                <data android:pathPattern=".*\\.PPTX" />
                 <data android:pathPattern=".*\\.txt" />
                 <data android:pathPattern=".*\\.md" />
                 <data android:pathPattern=".*\\.json" />

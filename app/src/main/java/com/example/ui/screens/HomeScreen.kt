@@ -100,8 +100,14 @@ import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
 import com.example.service.FileHelperService
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.PaperlyLogo
 import com.example.ui.components.PaperlyWordmark
+import com.example.ui.components.glassBarContainerColor
+import com.example.ui.components.glassBarHairlineColor
+import com.example.ui.components.isPaperlyDarkTheme
+import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.rememberGlassAccessibilityPrefs
 
 @Composable
 fun HomeScreen(
@@ -162,17 +168,27 @@ fun HomeScreen(
         }
     }
 
+    val isDark = isPaperlyDarkTheme(settings.themeMode)
+    val a11y = rememberGlassAccessibilityPrefs()
+
     BackHandler(enabled = isSelectionMode) {
         selectedDocIds = emptySet()
     }
 
+    LiquidGlassBackground(
+        isDark = isDark,
+        reduceMotion = a11y.reduceMotion,
+        subtle = true
+    ) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         bottomBar = {
             if (isSelectionMode) {
                 SelectionActionBottomBar(
                     selectedCount = selectedDocs.size,
                     allFilteredSelected = filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds },
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency,
                     onToggleSelectAll = {
                         selectedDocIds = if (filteredDocs.all { it.id in activeSelectedIds }) {
                             emptySet()
@@ -189,6 +205,8 @@ fun HomeScreen(
                 )
             } else {
                 HomeBottomScanBar(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency,
                     onOpenFiles = onOpenSingleFile,
                     onOpenScanner = onOpenScanner,
                     onOpenTools = onOpenToolsHub
@@ -264,7 +282,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.Top
                         ) {
                             Box(modifier = Modifier.weight(1.25f)) {
-                                OpenFilesHeroCard(onOpenSingleFile, onOpenMultipleFiles)
+                                OpenFilesHeroCard(isDark, a11y.reduceTransparency, onOpenSingleFile, onOpenMultipleFiles)
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -279,7 +297,7 @@ fun HomeScreen(
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            OpenFilesHeroCard(onOpenSingleFile, onOpenMultipleFiles)
+                            OpenFilesHeroCard(isDark, a11y.reduceTransparency, onOpenSingleFile, onOpenMultipleFiles)
                             QuickStartButtons(
                                 onNewDocument = onNewDocument,
                                 onNewTextFile = onNewTextFile,
@@ -323,11 +341,15 @@ fun HomeScreen(
 
                 if (!storagePermissionGranted) {
                     item {
-                        Card(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlassSurface(
+                                    isDark = isDark,
+                                    reduceTransparency = a11y.reduceTransparency,
+                                    cornerRadius = 22.dp,
+                                    tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                )
                         ) {
                             Column(
                                 modifier = Modifier.padding(18.dp),
@@ -399,10 +421,14 @@ fun HomeScreen(
                         }
                     } else if (filteredDocs.isEmpty()) {
                         item {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                shape = MaterialTheme.shapes.large,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .liquidGlassSurface(
+                                        isDark = isDark,
+                                        reduceTransparency = a11y.reduceTransparency,
+                                        cornerRadius = 20.dp
+                                    )
                             ) {
                                 EmptyStateView(
                                     icon = Icons.Default.FolderOpen,
@@ -428,6 +454,8 @@ fun HomeScreen(
                                 isFavorite = isFavorite,
                                 isSelected = isSelected,
                                 isSelectionMode = isSelectionMode,
+                                isDark = isDark,
+                                reduceTransparency = a11y.reduceTransparency,
                                 onClick = {
                                     if (isSelectionMode) {
                                         selectedDocIds = if (isSelected) {
@@ -481,10 +509,14 @@ fun HomeScreen(
 
                 if (recentFiles.isEmpty()) {
                     item {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            shape = MaterialTheme.shapes.large,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlassSurface(
+                                    isDark = isDark,
+                                    reduceTransparency = a11y.reduceTransparency,
+                                    cornerRadius = 20.dp
+                                )
                         ) {
                             EmptyStateView(
                                 icon = Icons.Default.FolderOpen,
@@ -495,16 +527,26 @@ fun HomeScreen(
                     }
                 } else {
                     items(recentFiles, key = { it.id }) { item ->
-                        RecentFileCard(item = item, onClick = { onOpenRecent(item) })
+                        RecentFileCard(
+                            item = item,
+                            isDark = isDark,
+                            reduceTransparency = a11y.reduceTransparency,
+                            onClick = { onOpenRecent(item) }
+                        )
                     }
                 }
 
                 // Privacy footer badge
                 item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                isDark = isDark,
+                                reduceTransparency = a11y.reduceTransparency,
+                                cornerRadius = 16.dp,
+                                elevation = 2.dp
+                            )
                     ) {
                         Text(
                             text = "100% on-device processing • Zero cloud uploads • Hold any document to multi-select, share, or delete",
@@ -516,6 +558,7 @@ fun HomeScreen(
                 }
             }
         }
+    }
     }
 
     if (showPermanentDeleteDialog && selectedDocs.isNotEmpty()) {
@@ -567,19 +610,20 @@ fun HomeScreen(
 private fun SelectionActionBottomBar(
     selectedCount: Int,
     allFilteredSelected: Boolean,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onShareSelected: () -> Unit,
     onDeleteSelected: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp,
+        color = glassBarContainerColor(isDark, reduceTransparency),
         shadowElevation = 10.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = glassBarHairlineColor(isDark))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -650,18 +694,19 @@ private fun SelectionActionBottomBar(
 
 @Composable
 private fun HomeBottomScanBar(
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onOpenFiles: () -> Unit,
     onOpenScanner: () -> Unit,
     onOpenTools: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
+        color = glassBarContainerColor(isDark, reduceTransparency),
         shadowElevation = 8.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = glassBarHairlineColor(isDark))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -761,19 +806,24 @@ private fun HomeBottomScanBar(
 
 @Composable
 private fun OpenFilesHeroCard(
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onOpenSingle: () -> Unit,
     onOpenMultiple: () -> Unit
 ) {
     val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-    val gradStart = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    val gradEnd = MaterialTheme.colorScheme.surface
+    val gradStart = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    val gradEnd = Color.Transparent
 
-    Card(
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .liquidGlassSurface(
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                cornerRadius = 28.dp,
+                elevation = 8.dp
+            )
             .drawBehind {
                 drawRoundRect(
                     color = borderColor,
@@ -900,15 +950,19 @@ private fun QuickStartButtons(
 @Composable
 private fun RecentFileCard(
     item: RecentFileItem,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onClick: () -> Unit
 ) {
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
+            .liquidGlassSurface(
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                cornerRadius = 18.dp,
+                elevation = 4.dp
+            )
             .clickable(onClick = onClick)
             .minimumInteractiveComponentSize()
     ) {
@@ -962,28 +1016,24 @@ private fun DeviceDocumentCard(
     isFavorite: Boolean,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
-    val containerColor = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    val borderStroke = if (isSelected) {
-        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    }
+    val selectedTint = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else null
 
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = borderStroke,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
+            .liquidGlassSurface(
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                cornerRadius = 18.dp,
+                tintColor = selectedTint,
+                elevation = if (isSelected) 8.dp else 4.dp
+            )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick

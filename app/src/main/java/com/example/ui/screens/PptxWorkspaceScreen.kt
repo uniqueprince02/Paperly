@@ -1,12 +1,20 @@
 package com.example.ui.screens
 
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,46 +27,86 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.PptxSlide
 import com.example.service.FileHelperService
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.ExportBottomSheet
+import com.example.ui.components.GlassFloatingPill
+import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.WorkspaceTopBar
+import com.example.ui.components.glassBarContainerColor
+import com.example.ui.components.glassBarHairlineColor
+import com.example.ui.components.isPaperlyDarkTheme
+import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.viewmodel.MainViewModel
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun PptxWorkspaceScreen(
@@ -66,18 +114,40 @@ fun PptxWorkspaceScreen(
     onNavigateBack: () -> Unit
 ) {
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
+    val settings by mainVm.settings.collectAsStateWithLifecycle()
+    val isDark = isPaperlyDarkTheme(settings.themeMode)
+    val a11y = rememberGlassAccessibilityPrefs()
+    val scope = rememberCoroutineScope()
+
     var slides by remember { mutableStateOf<List<PptxSlide>>(emptyList()) }
     var currentIdx by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var isPresentationMode by remember { mutableStateOf(false) }
 
-    BackHandler(onBack = onNavigateBack)
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    val isZoomed = zoomScale > 1.05f
+    val currentZoom by rememberUpdatedState(zoomScale)
+
+    BackHandler(enabled = !isPresentationMode) {
+        if (isZoomed) {
+            zoomScale = 1f
+            panOffset = Offset.Zero
+        } else {
+            onNavigateBack()
+        }
+    }
 
     LaunchedEffect(session?.id) {
         val file = session?.workingFile ?: return@LaunchedEffect
         isLoading = true
         loadError = null
+        currentIdx = 0
+        zoomScale = 1f
+        panOffset = Offset.Zero
+        isPresentationMode = false
         runCatching {
             mainVm.pptxService.readPptx(file)
         }.onSuccess {
@@ -95,140 +165,718 @@ fun PptxWorkspaceScreen(
             fileName = baseName,
             onDismiss = { showExportSheet = false },
             onSaveCopyAs = {
-                val txt = mainVm.fileHelper.createTempFile("slides_text", "txt")
-                txt.writeText(mainVm.pptxService.exportText(slides, asMarkdown = false))
-                mainVm.requestSaveAs(txt, FileHelperService.suggestOutputName(baseName, "notes", "txt"), "text/plain")
+                mainVm.runTask("Exporting PDF", "Rendering ${slides.size} slide(s)...") {
+                    val pdf = mainVm.fileHelper.createTempFile("slides_pdf", "pdf")
+                    mainVm.pptxService.exportToPdf(slides, pdf)
+                    mainVm.requestSaveAs(
+                        pdf,
+                        FileHelperService.suggestOutputName(baseName, "slides", "pdf"),
+                        "application/pdf"
+                    )
+                }
             },
             onShare = {
-                val md = mainVm.fileHelper.createTempFile("slides_text", "md")
-                md.writeText(mainVm.pptxService.exportText(slides, asMarkdown = true))
-                mainVm.shareFile(md, "md")
+                mainVm.runTask("Preparing Share", "Rendering slides PDF...") {
+                    val pdf = mainVm.fileHelper.createTempFile("slides_share", "pdf")
+                    mainVm.pptxService.exportToPdf(slides, pdf)
+                    mainVm.shareFile(pdf, "pdf")
+                }
             },
             extraActions = listOf(
-                "Export Text as Markdown (.md)" to {
-                    val md = mainVm.fileHelper.createTempFile("slides_text", "md")
-                    md.writeText(mainVm.pptxService.exportText(slides, asMarkdown = true))
-                    mainVm.requestSaveAs(md, FileHelperService.suggestOutputName(baseName, "slides", "md"), "text/markdown")
-                },
                 "Export Slide Images (.zip)" to {
                     mainVm.runTask("Rendering Slides", "Exporting PNG slides to ZIP...") {
                         val zip = mainVm.fileHelper.createTempFile("slides_png", "zip")
                         mainVm.pptxService.exportSlidesAsZip(slides, zip)
                         mainVm.requestSaveAs(zip, FileHelperService.suggestOutputName(baseName, "slides", "zip"), "application/zip")
                     }
+                },
+                "Export Text as Markdown (.md)" to {
+                    val md = mainVm.fileHelper.createTempFile("slides_text", "md")
+                    md.writeText(mainVm.pptxService.exportText(slides, asMarkdown = true))
+                    mainVm.requestSaveAs(md, FileHelperService.suggestOutputName(baseName, "slides", "md"), "text/markdown")
+                },
+                "Export Notes as Plain Text (.txt)" to {
+                    val txt = mainVm.fileHelper.createTempFile("slides_text", "txt")
+                    txt.writeText(mainVm.pptxService.exportText(slides, asMarkdown = false))
+                    mainVm.requestSaveAs(txt, FileHelperService.suggestOutputName(baseName, "notes", "txt"), "text/plain")
                 }
             )
         )
     }
 
-    Scaffold(
-        topBar = {
-            WorkspaceTopBar(
-                fileName = session?.fileName ?: "Presentation.pptx",
-                sizeBytes = session?.sizeBytes ?: 0L,
-                isDirty = false,
-                onBack = onNavigateBack,
-                onExportClick = { showExportSheet = true }
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding()
-        ) {
-            when {
-                isLoading -> LoadingStateView("Reading presentation slides...")
-                loadError != null -> ErrorStateView(loadError!!, onBack = onNavigateBack)
-                slides.isEmpty() -> EmptyStateView(Icons.Default.Slideshow, "No slides found", "This presentation has no readable slides.")
-                else -> {
-                    val activeSlide = slides[currentIdx.coerceIn(slides.indices)]
-                    val slideBmp = remember(activeSlide) {
-                        mainVm.pptxService.renderSlideToBitmap(activeSlide)
-                    }
+    if (isPresentationMode && slides.isNotEmpty()) {
+        FullscreenPresentationDialog(
+            slides = slides,
+            initialIndex = currentIdx.coerceIn(slides.indices),
+            renderBitmap = { slide -> mainVm.pptxService.renderSlideToBitmap(slide) },
+            onClose = { endedIndex ->
+                currentIdx = endedIndex.coerceIn(slides.indices)
+                isPresentationMode = false
+            }
+        )
+    }
 
-                    // Thumbnail strip
-                    LazyRow(
-                        contentPadding = PaddingValues(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer)
-                    ) {
-                        itemsIndexed(slides) { idx, s ->
-                            Surface(
-                                shape = MaterialTheme.shapes.small,
-                                color = if (idx == currentIdx) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    width = if (idx == currentIdx) 2.dp else 1.dp,
-                                    color = if (idx == currentIdx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .width(110.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .clickable { currentIdx = idx }
+    LiquidGlassBackground(
+        isDark = isDark,
+        reduceMotion = a11y.reduceMotion,
+        subtle = true
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                AnimatedVisibility(
+                    visible = !isZoomed,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    WorkspaceTopBar(
+                        fileName = session?.fileName ?: "Presentation.pptx",
+                        sizeBytes = session?.sizeBytes ?: 0L,
+                        isDirty = false,
+                        onBack = onNavigateBack,
+                        onExportClick = { showExportSheet = true }
+                    )
+                }
+            },
+            bottomBar = {
+                AnimatedVisibility(
+                    visible = !isZoomed && !isLoading && loadError == null && slides.isNotEmpty(),
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    PptxBottomPresentationBar(
+                        currentIndex = currentIdx,
+                        totalSlides = slides.size,
+                        isDark = isDark,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onPrev = {
+                            if (currentIdx > 0) currentIdx--
+                        },
+                        onNext = {
+                            if (currentIdx < slides.lastIndex) currentIdx++
+                        },
+                        onStartPresentation = {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                            isPresentationMode = true
+                        }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when {
+                    isLoading -> LoadingStateView("Reading presentation slides...")
+                    loadError != null -> ErrorStateView(loadError!!, onBack = onNavigateBack)
+                    slides.isEmpty() -> EmptyStateView(
+                        Icons.Default.Slideshow,
+                        "No slides found",
+                        "This presentation has no readable slides."
+                    )
+                    else -> {
+                        val pagerState = rememberPagerState(
+                            initialPage = currentIdx.coerceIn(slides.indices),
+                            pageCount = { slides.size }
+                        )
+                        val thumbListState = rememberLazyListState()
+
+                        LaunchedEffect(pagerState.currentPage) {
+                            if (currentIdx != pagerState.currentPage) {
+                                currentIdx = pagerState.currentPage
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            }
+                            thumbListState.animateScrollToItem(pagerState.currentPage)
+                        }
+
+                        LaunchedEffect(currentIdx) {
+                            if (pagerState.currentPage != currentIdx && currentIdx in slides.indices) {
+                                pagerState.animateScrollToPage(currentIdx)
+                            }
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // Thumbnail strip — hides when zoomed
+                            AnimatedVisibility(
+                                visible = !isZoomed,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
                             ) {
-                                Column(modifier = Modifier.padding(8.dp)) {
-                                    Text("Slide ${s.index}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    Text(s.title, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                Column {
+                                    LazyRow(
+                                        state = thumbListState,
+                                        contentPadding = PaddingValues(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.background(glassBarContainerColor(isDark, a11y.reduceTransparency))
+                                    ) {
+                                        itemsIndexed(slides) { idx, s ->
+                                            Surface(
+                                                shape = MaterialTheme.shapes.small,
+                                                color = if (idx == currentIdx) {
+                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                                },
+                                                border = BorderStroke(
+                                                    width = if (idx == currentIdx) 2.dp else 1.dp,
+                                                    color = if (idx == currentIdx) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                                modifier = Modifier
+                                                    .width(116.dp)
+                                                    .clip(MaterialTheme.shapes.small)
+                                                    .clickable {
+                                                        scope.launch { pagerState.animateScrollToPage(idx) }
+                                                    }
+                                            ) {
+                                                Column(modifier = Modifier.padding(8.dp)) {
+                                                    Text(
+                                                        "Slide ${s.index}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        s.title,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = glassBarHairlineColor(isDark))
+                                }
+                            }
+
+                            // Page-by-page HorizontalPager
+                            HorizontalPager(
+                                state = pagerState,
+                                userScrollEnabled = !isZoomed,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) { page ->
+                                val slide = slides[page]
+                                val slideBmp = remember(slide) {
+                                    mainVm.pptxService.renderSlideToBitmap(slide)
+                                }
+                                var boxW by remember { mutableFloatStateOf(1f) }
+                                var boxH by remember { mutableFloatStateOf(1f) }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Card(
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                                        shape = MaterialTheme.shapes.medium,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 9f)
+                                            .onSizeChanged {
+                                                boxW = it.width.toFloat().coerceAtLeast(1f)
+                                                boxH = it.height.toFloat().coerceAtLeast(1f)
+                                            }
+                                            .pointerInput(page) {
+                                                detectTapGestures(
+                                                    onDoubleTap = {
+                                                        if (currentZoom > 1.05f) {
+                                                            zoomScale = 1f
+                                                            panOffset = Offset.Zero
+                                                        } else {
+                                                            zoomScale = 2.2f
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .pointerInput(page) {
+                                                awaitEachGesture {
+                                                    awaitFirstDown(requireUnconsumed = false)
+                                                    do {
+                                                        val event = awaitPointerEvent()
+                                                        val pressed = event.changes.count { it.pressed }
+                                                        val z = event.calculateZoom()
+                                                        val pan = event.calculatePan()
+                                                        if (pressed >= 2 || currentZoom > 1.05f) {
+                                                            val next = (currentZoom * z).coerceIn(1f, 4f)
+                                                            zoomScale = if (next < 1.03f) 1f else next
+                                                            if (zoomScale <= 1.05f) {
+                                                                panOffset = Offset.Zero
+                                                            } else {
+                                                                val maxX = boxW * (zoomScale - 1f) / 2f
+                                                                val maxY = boxH * (zoomScale - 1f) / 2f
+                                                                panOffset = Offset(
+                                                                    (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                                                    (panOffset.y + pan.y).coerceIn(-maxY, maxY)
+                                                                )
+                                                            }
+                                                            event.changes.forEach { it.consume() }
+                                                        }
+                                                    } while (event.changes.any { it.pressed })
+                                                }
+                                            }
+                                    ) {
+                                        Image(
+                                            bitmap = slideBmp.asImageBitmap(),
+                                            contentDescription = "Slide ${slide.index}",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    if (page == pagerState.currentPage) {
+                                                        scaleX = zoomScale
+                                                        scaleY = zoomScale
+                                                        translationX = panOffset.x
+                                                        translationY = panOffset.y
+                                                    }
+                                                }
+                                        )
+                                    }
+
+                                    AnimatedVisibility(visible = !isZoomed) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .liquidGlassSurface(
+                                                    isDark = isDark,
+                                                    reduceTransparency = a11y.reduceTransparency,
+                                                    cornerRadius = 20.dp
+                                                )
+                                                .padding(16.dp)
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    "Slide ${slide.index} • Content & Speaker Notes",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(slide.title, style = MaterialTheme.typography.titleMedium)
+                                                if (slide.bodyLines.isEmpty()) {
+                                                    Text(
+                                                        "Visual slide (no additional body paragraphs).",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                } else {
+                                                    slide.bodyLines.forEach { line ->
+                                                        Text("• $line", style = MaterialTheme.typography.bodyMedium)
+                                                    }
+                                                }
+                                                if (slide.notes.isNotBlank()) {
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Text(
+                                                        "Speaker Notes:",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(slide.notes, style = MaterialTheme.typography.bodySmall)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                }
 
-                    // Active Slide + Speaker Notes
-                    Column(
+                if (isZoomed) {
+                    GlassFloatingPill(
+                        text = "${(zoomScale * 100).roundToInt()}% • Reset",
+                        isDark = isDark,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onClick = {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                        },
                         modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PptxBottomPresentationBar(
+    currentIndex: Int,
+    totalSlides: Int,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onStartPresentation: () -> Unit
+) {
+    val bg = glassBarContainerColor(isDark = isDark, reduceTransparency = reduceTransparency)
+    val hairline = glassBarHairlineColor(isDark = isDark)
+    Surface(
+        color = bg,
+        tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            HorizontalDivider(color = hairline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = onPrev,
+                    enabled = currentIndex > 0,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous slide")
+                }
+
+                Text(
+                    text = "${currentIndex + 1} / $totalSlides",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                IconButton(
+                    onClick = onNext,
+                    enabled = currentIndex < totalSlides - 1,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next slide")
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                Button(
+                    onClick = onStartPresentation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("pptx_start_presentation_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Start Presentation", maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenPresentationDialog(
+    slides: List<PptxSlide>,
+    initialIndex: Int,
+    renderBitmap: (PptxSlide) -> android.graphics.Bitmap,
+    onClose: (endedIndex: Int) -> Unit
+) {
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex.coerceIn(slides.indices),
+        pageCount = { slides.size }
+    )
+    val scope = rememberCoroutineScope()
+    var showHud by remember { mutableStateOf(true) }
+    var showNotesOverlay by remember { mutableStateOf(false) }
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    val currentZoom by rememberUpdatedState(zoomScale)
+    val isZoomed = zoomScale > 1.05f
+
+    LaunchedEffect(pagerState.currentPage) {
+        zoomScale = 1f
+        panOffset = Offset.Zero
+    }
+
+    Dialog(
+        onDismissRequest = { onClose(pagerState.currentPage) },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            if (window != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                val controller = WindowInsetsControllerCompat(window, view)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            onDispose {
+                val win = (view.parent as? DialogWindowProvider)?.window
+                if (win != null) {
+                    WindowInsetsControllerCompat(win, view)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+
+        BackHandler {
+            if (showNotesOverlay) {
+                showNotesOverlay = false
+            } else {
+                onClose(pagerState.currentPage)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0B0A09))
+                .testTag("pptx_fullscreen_stage")
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !isZoomed,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val slide = slides[page]
+                val bmp = remember(slide) { renderBitmap(slide) }
+                var boxW by remember { mutableFloatStateOf(1f) }
+                var boxH by remember { mutableFloatStateOf(1f) }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onSizeChanged {
+                            boxW = it.width.toFloat().coerceAtLeast(1f)
+                            boxH = it.height.toFloat().coerceAtLeast(1f)
+                        }
+                        .pointerInput(page) {
+                            detectTapGestures(
+                                onTap = { showHud = !showHud },
+                                onDoubleTap = {
+                                    if (currentZoom > 1.05f) {
+                                        zoomScale = 1f
+                                        panOffset = Offset.Zero
+                                    } else {
+                                        zoomScale = 2.2f
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(page) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.count { it.pressed }
+                                    val z = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    if (pressed >= 2 || currentZoom > 1.05f) {
+                                        val next = (currentZoom * z).coerceIn(1f, 4f)
+                                        zoomScale = if (next < 1.03f) 1f else next
+                                        if (zoomScale <= 1.05f) {
+                                            panOffset = Offset.Zero
+                                        } else {
+                                            val maxX = boxW * (zoomScale - 1f) / 2f
+                                            val maxY = boxH * (zoomScale - 1f) / 2f
+                                            panOffset = Offset(
+                                                (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                                (panOffset.y + pan.y).coerceIn(-maxY, maxY)
+                                            )
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Fullscreen Slide ${slide.index}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (page == pagerState.currentPage) {
+                                    scaleX = zoomScale
+                                    scaleY = zoomScale
+                                    translationX = panOffset.x
+                                    translationY = panOffset.y
+                                }
+                            }
+                    )
+                }
+            }
+
+            // Top HUD
+            AnimatedVisibility(
+                visible = showHud,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    contentColor = Color.White,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Card(
-                            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-                            shape = MaterialTheme.shapes.medium,
+                        IconButton(
+                            onClick = { onClose(pagerState.currentPage) },
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("pptx_exit_fullscreen_button")
                         ) {
-                            Image(
-                                bitmap = slideBmp.asImageBitmap(),
-                                contentDescription = "Slide ${activeSlide.index}",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
+                            Icon(Icons.Default.Close, contentDescription = "Exit presentation", tint = Color.White)
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Slide ${pagerState.currentPage + 1} of ${slides.size}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = slides.getOrNull(pagerState.currentPage)?.title.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        IconButton(
+                            onClick = { showNotesOverlay = !showNotesOverlay },
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            OutlinedButton(onClick = { if (currentIdx > 0) currentIdx-- }, enabled = currentIdx > 0) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous slide")
-                            }
-                            Text("Slide ${currentIdx + 1} of ${slides.size}", style = MaterialTheme.typography.titleSmall)
-                            OutlinedButton(onClick = { if (currentIdx < slides.lastIndex) currentIdx++ }, enabled = currentIdx < slides.lastIndex) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next slide")
-                            }
+                            Icon(
+                                Icons.AutoMirrored.Filled.Notes,
+                                contentDescription = "Speaker notes",
+                                tint = if (showNotesOverlay) MaterialTheme.colorScheme.primary else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Speaker Notes Overlay Card in Fullscreen
+            AnimatedVisibility(
+                visible = showNotesOverlay,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 88.dp)
+            ) {
+                val curSlide = slides.getOrNull(pagerState.currentPage)
+                Surface(
+                    color = Color(0xFF1A1816).copy(alpha = 0.92f),
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Speaker Notes",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val notesText = curSlide?.notes?.takeIf { it.isNotBlank() }
+                            ?: curSlide?.bodyLines?.joinToString("\n• ", prefix = "• ")?.takeIf { it.length > 2 }
+                            ?: "No speaker notes for this slide."
+                        Text(
+                            text = notesText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.9f)
+                        )
+                    }
+                }
+            }
+
+            // Bottom HUD
+            AnimatedVisibility(
+                visible = showHud,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    contentColor = Color.White,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (pagerState.currentPage > 0) {
+                                    scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                }
+                            },
+                            enabled = pagerState.currentPage > 0,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Previous slide",
+                                tint = if (pagerState.currentPage > 0) Color.White else Color.White.copy(alpha = 0.35f)
+                            )
                         }
 
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
+                        LinearProgressIndicator(
+                            progress = { (pagerState.currentPage + 1).toFloat() / slides.size.coerceAtLeast(1) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+
+                        IconButton(
+                            onClick = {
+                                if (pagerState.currentPage < slides.lastIndex) {
+                                    scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                }
+                            },
+                            enabled = pagerState.currentPage < slides.lastIndex,
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Extracted Text & Speaker Notes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text(activeSlide.title, style = MaterialTheme.typography.titleMedium)
-                                activeSlide.bodyLines.forEach { line ->
-                                    Text("• $line", style = MaterialTheme.typography.bodyMedium)
-                                }
-                                if (activeSlide.notes.isNotBlank()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text("Speaker Notes:", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                    Text(activeSlide.notes, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Next slide",
+                                tint = if (pagerState.currentPage < slides.lastIndex) Color.White else Color.White.copy(alpha = 0.35f)
+                            )
                         }
                     }
                 }

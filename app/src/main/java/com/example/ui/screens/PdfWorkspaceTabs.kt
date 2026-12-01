@@ -38,11 +38,14 @@ import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -768,6 +771,7 @@ fun PdfConvertTab(
 ) {
     var asPng by remember { mutableStateOf(true) }
     var pageRange by remember { mutableStateOf("") }
+    var convertedOffice by remember { mutableStateOf<Pair<java.io.File, Triple<String, String, com.example.model.DocType>>?>(null) }
 
     Column(
         modifier = Modifier
@@ -776,6 +780,105 @@ fun PdfConvertTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        convertedOffice?.let { (outFile, meta) ->
+            val (outName, mimeType, targetDocType) = meta
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(outName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(FileHelperService.formatBytes(outFile.length()), style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { mainVm.openGeneratedFileInWorkspace(outFile, outName, targetDocType) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Open")
+                        }
+                        OutlinedButton(
+                            onClick = { mainVm.requestSaveAs(outFile, outName, mimeType) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save As")
+                        }
+                        IconButton(onClick = { mainVm.shareFile(outFile, outName.substringAfterLast('.')) }) {
+                            Icon(Icons.Default.Share, contentDescription = "Share converted file")
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("PDF to Office Documents", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Extract structured tables into Excel (.xlsx) or formatted text into Word (.docx) on-device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val src = state.currentFile ?: return@Button
+                            mainVm.runTask("PDF to Excel", "Extracting tables...") { update ->
+                                val wb = mainVm.pdfService.extractPdfToWorkbook(src) { page, total ->
+                                    update("Extracting page $page/$total...", (page.toFloat() / total.coerceAtLeast(1)) * 0.85f)
+                                }
+                                update("Writing XLSX workbook...", 0.92f)
+                                val out = mainVm.fileHelper.createTempFile("pdf_excel", "xlsx")
+                                mainVm.spreadsheetService.writeXlsx(wb, out)
+                                val outName = FileHelperService.suggestOutputName(state.fileName, "tables", "xlsx")
+                                convertedOffice = out to Triple(
+                                    outName,
+                                    FileHelperService.mimeForExtension("xlsx"),
+                                    com.example.model.DocType.XLSX
+                                )
+                                mainVm.showToast("Converted to $outName")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("To Excel")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val src = state.currentFile ?: return@OutlinedButton
+                            mainVm.runTask("PDF to Word", "Extracting paragraphs...") { update ->
+                                val blocks = mainVm.pdfService.extractPdfToRichBlocks(src) { page, total ->
+                                    update("Extracting page $page/$total...", (page.toFloat() / total.coerceAtLeast(1)) * 0.85f)
+                                }
+                                update("Writing DOCX document...", 0.92f)
+                                val out = mainVm.fileHelper.createTempFile("pdf_word", "docx")
+                                mainVm.docxService.writeDocx(blocks, out)
+                                val outName = FileHelperService.suggestOutputName(state.fileName, "document", "docx")
+                                convertedOffice = out to Triple(
+                                    outName,
+                                    FileHelperService.mimeForExtension("docx"),
+                                    com.example.model.DocType.DOCX
+                                )
+                                mainVm.showToast("Converted to $outName")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("To Word")
+                    }
+                }
+            }
+        }
+
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)

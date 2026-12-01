@@ -67,8 +67,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.model.ThemeMode
-import com.example.ui.theme.BurntOrange
-import com.example.ui.theme.BurntOrangeLight
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -127,6 +125,7 @@ fun LiquidGlassBackground(
     isDark: Boolean,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
+    subtle: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val phase = if (reduceMotion) {
@@ -145,10 +144,11 @@ fun LiquidGlassBackground(
         animated
     }
 
-    val baseColor = if (isDark) Color(0xFF13100E) else Color(0xFFFAF7F2)
-    val blob1Color = if (isDark) Color(0xFF9E3B10).copy(alpha = 0.28f) else BurntOrange.copy(alpha = 0.22f)
-    val blob2Color = if (isDark) Color(0xFF53284A).copy(alpha = 0.32f) else Color(0xFFF6C2A3).copy(alpha = 0.45f)
-    val blob3Color = if (isDark) Color(0xFF7A3818).copy(alpha = 0.20f) else Color(0xFFFFECD9).copy(alpha = 0.72f)
+    val intensity = if (subtle) 0.55f else 1f
+    val baseColor = MaterialTheme.colorScheme.background
+    val blob1Color = MaterialTheme.colorScheme.primary.copy(alpha = (if (isDark) 0.28f else 0.20f) * intensity)
+    val blob2Color = MaterialTheme.colorScheme.tertiary.copy(alpha = (if (isDark) 0.26f else 0.22f) * intensity)
+    val blob3Color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = (if (isDark) 0.26f else 0.62f) * intensity)
 
     Box(
         modifier = modifier
@@ -221,8 +221,8 @@ fun GlassCard(
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val baseFill = when {
-        reduceTransparency && isDark -> Color(0xFF211C19).copy(alpha = 0.94f)
-        reduceTransparency && !isDark -> Color(0xFFFFFFFF).copy(alpha = 0.94f)
+        reduceTransparency && isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+        reduceTransparency && !isDark -> MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
         isDark -> Color.White.copy(alpha = 0.08f)
         else -> Color.White.copy(alpha = 0.52f)
     }
@@ -236,7 +236,7 @@ fun GlassCard(
         )
     }
     val topGloss = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.78f)
-    val shadowColor = if (isDark) Color.Black.copy(alpha = 0.40f) else BurntOrange.copy(alpha = 0.10f)
+    val shadowColor = if (isDark) Color.Black.copy(alpha = 0.40f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
 
     Box(
         modifier = modifier
@@ -270,6 +270,92 @@ fun GlassCard(
 }
 
 @Composable
+fun Modifier.liquidGlassSurface(
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    cornerRadius: Dp = 20.dp,
+    tintColor: Color? = null,
+    elevation: Dp = 6.dp
+): Modifier {
+    val shape = RoundedCornerShape(cornerRadius)
+    val baseFill = when {
+        reduceTransparency && isDark -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f)
+        reduceTransparency && !isDark -> MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+        isDark -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
+        else -> Color.White.copy(alpha = 0.62f)
+    }
+    val borderBrush = if (isDark) {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.05f))
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.88f), Color.White.copy(alpha = 0.28f))
+        )
+    }
+    val shadowColor = if (isDark) Color.Black.copy(alpha = 0.34f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+    return this
+        .shadow(
+            elevation = elevation,
+            shape = shape,
+            ambientColor = shadowColor,
+            spotColor = shadowColor
+        )
+        .clip(shape)
+        .background(baseFill)
+        .then(if (tintColor != null) Modifier.background(tintColor) else Modifier)
+        .border(width = 1.dp, brush = borderBrush, shape = shape)
+}
+
+@Composable
+fun glassBarContainerColor(isDark: Boolean, reduceTransparency: Boolean): Color {
+    return when {
+        reduceTransparency -> MaterialTheme.colorScheme.surfaceContainer
+        isDark -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.86f)
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
+    }
+}
+
+@Composable
+fun glassBarHairlineColor(isDark: Boolean): Color {
+    return if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.82f)
+}
+
+@Composable
+fun GlassFloatingPill(
+    text: String,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pillShape = RoundedCornerShape(99.dp)
+    val bg = when {
+        reduceTransparency -> MaterialTheme.colorScheme.surfaceContainerHigh
+        isDark -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f)
+        else -> Color.White.copy(alpha = 0.84f)
+    }
+    val border = if (isDark) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    Surface(
+        color = bg,
+        shape = pillShape,
+        border = BorderStroke(1.dp, border),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .clip(pillShape)
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
 fun GlassChip(
     label: String,
     selected: Boolean,
@@ -287,11 +373,11 @@ fun GlassChip(
         animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
         label = "chipScale"
     )
-    val accent = if (isDark) BurntOrangeLight else BurntOrange
+    val accent = MaterialTheme.colorScheme.primary
     val targetBg = when {
-        selected && reduceTransparency -> accent.copy(alpha = if (isDark) 0.34f else 0.20f)
+        selected && reduceTransparency -> MaterialTheme.colorScheme.primaryContainer
         selected -> accent.copy(alpha = if (isDark) 0.26f else 0.16f)
-        reduceTransparency -> if (isDark) Color(0xFF2B2420) else Color(0xFFF6EFE8)
+        reduceTransparency -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.42f)
     }
     val bgColor by animateColorAsState(
@@ -309,7 +395,7 @@ fun GlassChip(
         label = "chipBorder"
     )
     val textColor = when {
-        selected -> if (isDark) Color(0xFFFFD8C6) else Color(0xFF8C3108)
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
         else -> MaterialTheme.colorScheme.onSurface
     }
 

@@ -4,6 +4,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.Xml
 import com.example.model.CsvDelimiter
@@ -21,6 +23,8 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class SpreadsheetService {
 
@@ -233,20 +237,55 @@ class SpreadsheetService {
         val raw = sheet.rows.getOrNull(row)?.getOrNull(col) ?: return ""
         if (!raw.startsWith("=")) return raw
         if ((row to col) in visited) return "#CYCLE!"
+        val nextVisited = visited + (row to col)
         val expr = raw.drop(1).trim().uppercase(Locale.US)
-        val match = Regex("^(SUM|AVERAGE|COUNT|MIN|MAX)\\(([^)]+)\\)$").matchEntire(expr) ?: return raw
-        val fn = match.groupValues[1]
-        val arg = match.groupValues[2].trim()
-        val numbers = extractRangeNumbers(sheet, arg, visited + (row to col))
-        val value = when (fn) {
-            "SUM" -> numbers.sum()
-            "AVERAGE" -> if (numbers.isEmpty()) 0.0 else numbers.average()
-            "COUNT" -> numbers.size.toDouble()
-            "MIN" -> numbers.minOrNull() ?: 0.0
-            "MAX" -> numbers.maxOrNull() ?: 0.0
-            else -> return raw
+        val fnMatch = Regex("^(SUM|AVERAGE|COUNT|MIN|MAX)\\(([^)]+)\\)$").matchEntire(expr)
+        if (fnMatch != null) {
+            val fn = fnMatch.groupValues[1]
+            val arg = fnMatch.groupValues[2].trim()
+            val numbers = extractRangeNumbers(sheet, arg, nextVisited)
+            val value = when (fn) {
+                "SUM" -> numbers.sum()
+                "AVERAGE" -> if (numbers.isEmpty()) 0.0 else numbers.average()
+                "COUNT" -> numbers.size.toDouble()
+                "MIN" -> numbers.minOrNull() ?: 0.0
+                "MAX" -> numbers.maxOrNull() ?: 0.0
+                else -> return raw
+            }
+            return formatEvaluatedNumber(value)
         }
-        return if (value % 1.0 == 0.0) value.toLong().toString() else String.format(Locale.US, "%.2f", value)
+        val binMatch = Regex("^([A-Z]+\\d+|\\d+(?:\\.\\d+)?)\\s*([+\\-*/])\\s*([A-Z]+\\d+|\\d+(?:\\.\\d+)?)$").matchEntire(expr)
+        if (binMatch != null) {
+            val lhs = resolveOperand(sheet, binMatch.groupValues[1], nextVisited) ?: return raw
+            val op = binMatch.groupValues[2]
+            val rhs = resolveOperand(sheet, binMatch.groupValues[3], nextVisited) ?: return raw
+            val result = when (op) {
+                "+" -> lhs + rhs
+                "-" -> lhs - rhs
+                "*" -> lhs * rhs
+                "/" -> if (abs(rhs) < 1e-12) return "#DIV/0!" else lhs / rhs
+                else -> return raw
+            }
+            return formatEvaluatedNumber(result)
+        }
+        return raw
+    }
+
+    private fun resolveOperand(sheet: SpreadsheetSheet, token: String, visited: Set<Pair<Int, Int>>): Double? {
+        val ref = parseCellRef(token)
+        return if (ref != null) {
+            evaluateCellDisplay(sheet, ref.first, ref.second, visited).toDoubleOrNull()
+        } else {
+            token.toDoubleOrNull()
+        }
+    }
+
+    private fun formatEvaluatedNumber(value: Double): String {
+        return if (abs(value - value.roundToInt().toDouble()) < 1e-9 && abs(value) < Long.MAX_VALUE / 2) {
+            value.roundToInt().toString()
+        } else {
+            String.format(Locale.US, "%.2f", value)
+        }
     }
 
     private fun extractRangeNumbers(
@@ -403,40 +442,108 @@ $rowsXml
         return arr.toString(2)
     }
 
-    suspend fun exportToPdf(sheet: SpreadsheetSheet, outputFile: File): File = withContext(Dispatchers.IO) {
+    suspend fun exportToPdf(sheet: SpreadsheetSheet, outputFile: File): File =
+        exportToPdf(SpreadsheetWorkbook(sheets = listOf(sheet)), outputFile)
+
+    suspend fun exportToPdf(workbook: SpreadsheetWorkbook, outputFile: File): File = withContext(Dispatchers.IO) {
         val pdf = PdfDocument()
         val pageWidth = 842
         val pageHeight = 595
         val margin = 32f
-        val rowHeight = 22f
-        val cols = (sheet.rows.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
-        val colWidth = ((pageWidth - margin * 2) / cols).coerceAtLeast(60f)
+        val usableWidth = pageWidth - margin * 2
 
+        val sheetTitlePaint = TextPaint().apply {
+            color = Color.parseColor("#9E3C0E")
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            isAntiAlias = true
+        }
         val headerBg = Paint().apply { color = Color.parseColor("#FCE6DB") }
-        val borderPaint = Paint().apply { color = Color.parseColor("#D9CEC2"); style = Paint.Style.STROKE; strokeWidth = 1f }
-        val headerText = TextPaint().apply { color = Color.parseColor("#1F1A17"); textSize = 10f; typeface = Typeface.DEFAULT_BOLD; isAntiAlias = true }
-        val cellText = TextPaint().apply { color = Color.parseColor("#1F1A17"); textSize = 10f; isAntiAlias = true }
+        val zebraBg = Paint().apply { color = Color.parseColor("#FAF7F2") }
+        val borderPaint = Paint().apply {
+            color = Color.parseColor("#D9CEC2")
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+        }
+        val headerText = TextPaint().apply {
+            color = Color.parseColor("#1F1A17")
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            isAntiAlias = true
+        }
+        val cellText = TextPaint().apply {
+            color = Color.parseColor("#1F1A17")
+            textSize = 9.5f
+            isAntiAlias = true
+        }
 
         var pageNum = 1
         var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
         var y = margin
 
-        sheet.rows.forEachIndexed { rIdx, row ->
-            if (y + rowHeight > pageHeight - margin) {
-                pdf.finishPage(page)
-                pageNum++
-                page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
-                y = margin
+        fun newPage() {
+            pdf.finishPage(page)
+            pageNum++
+            page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+            y = margin
+        }
+
+        workbook.sheets.forEachIndexed { sheetIdx, sheet ->
+            if (sheetIdx > 0) {
+                newPage()
             }
-            for (cIdx in 0 until cols) {
-                val x = margin + cIdx * colWidth
-                if (x + colWidth > pageWidth - margin + 1f) break
-                if (rIdx == 0) page.canvas.drawRect(x, y, x + colWidth, y + rowHeight, headerBg)
-                page.canvas.drawRect(x, y, x + colWidth, y + rowHeight, borderPaint)
-                val display = evaluateCellDisplay(sheet, rIdx, cIdx)
-                page.canvas.drawText(display.take(18), x + 5f, y + 15f, if (rIdx == 0) headerText else cellText)
+            if (workbook.sheets.size > 1 || sheet.name.isNotBlank()) {
+                page.canvas.drawText(sheet.name.ifBlank { "Sheet ${sheetIdx + 1}" }, margin, y + 12f, sheetTitlePaint)
+                y += 22f
             }
-            y += rowHeight
+
+            val cols = (sheet.rows.maxOfOrNull { it.size } ?: 1).coerceIn(1, 14)
+            // Compute proportional column widths from sampled row lengths
+            val weights = FloatArray(cols) { cIdx ->
+                val maxLen = sheet.rows.take(40).maxOfOrNull { row ->
+                    evaluateCellDisplay(sheet, sheet.rows.indexOf(row), cIdx).length
+                } ?: 4
+                maxLen.coerceIn(4, 28).toFloat()
+            }
+            val weightSum = weights.sum().coerceAtLeast(1f)
+            val colWidths = FloatArray(cols) { cIdx ->
+                ((weights[cIdx] / weightSum) * usableWidth).coerceAtLeast(46f)
+            }
+            val totalColW = colWidths.sum()
+            val scaleDown = if (totalColW > usableWidth) usableWidth / totalColW else 1f
+            for (c in 0 until cols) colWidths[c] *= scaleDown
+
+            sheet.rows.forEachIndexed { rIdx, _ ->
+                val layouts = (0 until cols).map { cIdx ->
+                    val display = evaluateCellDisplay(sheet, rIdx, cIdx)
+                    val tp = if (rIdx == 0) headerText else cellText
+                    val textW = (colWidths[cIdx] - 8f).toInt().coerceAtLeast(20)
+                    StaticLayout.Builder.obtain(display, 0, display.length, tp, textW)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setLineSpacing(2f, 1.05f)
+                        .build()
+                }
+                val rowHeight = (layouts.maxOfOrNull { it.height } ?: 14).toFloat().plus(10f).coerceAtLeast(22f)
+                if (y + rowHeight > pageHeight - margin) {
+                    newPage()
+                }
+
+                var x = margin
+                for (cIdx in 0 until cols) {
+                    val w = colWidths[cIdx]
+                    when {
+                        rIdx == 0 -> page.canvas.drawRect(x, y, x + w, y + rowHeight, headerBg)
+                        rIdx % 2 == 1 -> page.canvas.drawRect(x, y, x + w, y + rowHeight, zebraBg)
+                    }
+                    page.canvas.drawRect(x, y, x + w, y + rowHeight, borderPaint)
+                    page.canvas.save()
+                    page.canvas.translate(x + 4f, y + 5f)
+                    layouts[cIdx].draw(page.canvas)
+                    page.canvas.restore()
+                    x += w
+                }
+                y += rowHeight
+            }
         }
         pdf.finishPage(page)
         FileOutputStream(outputFile).use { pdf.writeTo(it) }

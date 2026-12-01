@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -58,6 +59,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -96,8 +98,6 @@ import com.example.ui.components.SupportInstagramIcon
 import com.example.ui.components.SupportMailIcon
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.rememberGlassAccessibilityPrefs
-import com.example.ui.theme.BurntOrange
-import com.example.ui.theme.BurntOrangeLight
 import com.example.util.SupportConstants
 import com.example.viewmodel.AppUpdateUiState
 
@@ -123,17 +123,16 @@ fun SettingsScreen(
 
     BackHandler(onBack = onNavigateBack)
 
-    val accent = if (isDark) BurntOrangeLight else BurntOrange
+    val accent = MaterialTheme.colorScheme.primary
     val versionName = BuildConfig.VERSION_NAME.ifBlank { "1.0" }
 
     val headerBg by animateColorAsState(
         targetValue = when {
-            a11y.reduceTransparency && isDark -> Color(0xFF1A1513)
-            a11y.reduceTransparency && !isDark -> Color(0xFFFAF7F2)
-            isScrolled && isDark -> Color(0xFF1A1513).copy(alpha = 0.86f)
-            isScrolled && !isDark -> Color(0xFFFAF7F2).copy(alpha = 0.86f)
-            isDark -> Color(0xFF14110F).copy(alpha = 0.42f)
-            else -> Color(0xFFFAF7F2).copy(alpha = 0.48f)
+            a11y.reduceTransparency -> MaterialTheme.colorScheme.surfaceContainer
+            isScrolled && isDark -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f)
+            isScrolled && !isDark -> MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+            isDark -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.44f)
+            else -> MaterialTheme.colorScheme.background.copy(alpha = 0.48f)
         },
         animationSpec = if (a11y.reduceMotion) tween(0) else tween(220),
         label = "stickyHeaderBg"
@@ -180,7 +179,7 @@ fun SettingsScreen(
                 }
                 if (isScrolled) {
                     HorizontalDivider(
-                        color = if (isDark) Color.White.copy(alpha = 0.12f) else BurntOrange.copy(alpha = 0.14f)
+                        color = if (isDark) Color.White.copy(alpha = 0.12f) else accent.copy(alpha = 0.14f)
                     )
                 }
             }
@@ -218,6 +217,49 @@ fun SettingsScreen(
                                 onClick = { mainVm.setThemeMode(mode) }
                             )
                         }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = dynamicSupported) {
+                                mainVm.setUseDynamicColor(!settings.useDynamicColor)
+                            }
+                            .padding(vertical = 4.dp)
+                            .testTag("settings_dynamic_color_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Device Wallpaper Colors",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (dynamicSupported) {
+                                    "Match Material You colors from your device theme"
+                                } else {
+                                    "Requires Android 12+; using Paperly Warm palette"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = dynamicSupported && settings.useDynamicColor,
+                            onCheckedChange = { if (dynamicSupported) mainVm.setUseDynamicColor(it) },
+                            enabled = dynamicSupported,
+                            modifier = Modifier.testTag("settings_dynamic_color_switch")
+                        )
                     }
                 }
 
@@ -740,7 +782,7 @@ fun SettingsScreen(
     if (showClearRecentsConfirm) {
         AlertDialog(
             onDismissRequest = { showClearRecentsConfirm = false },
-            containerColor = if (isDark) Color(0xFF241E1A) else Color(0xFFFFFAF5),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Clear recent files?") },
             text = { Text("This removes your recent files list from Paperly. Your documents on device storage will not be deleted.") },
             confirmButton = {
@@ -765,7 +807,7 @@ fun SettingsScreen(
     if (showResetSettingsConfirm) {
         AlertDialog(
             onDismissRequest = { showResetSettingsConfirm = false },
-            containerColor = if (isDark) Color(0xFF241E1A) else Color(0xFFFFFAF5),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Reset all settings?") },
             text = { Text("Restore Theme, PDF Compression, OCR Language, and Page Size back to their defaults?") },
             confirmButton = {
@@ -791,7 +833,7 @@ fun SettingsScreen(
         var repoDraft by remember(effectiveGithubRepo) { mutableStateOf(effectiveGithubRepo) }
         AlertDialog(
             onDismissRequest = { showGithubRepoDialog = false },
-            containerColor = if (isDark) Color(0xFF241E1A) else Color(0xFFFFFAF5),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("GitHub Release Link") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

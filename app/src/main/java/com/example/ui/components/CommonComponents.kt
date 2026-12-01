@@ -94,6 +94,9 @@ import com.example.model.OperationProgress
 import com.example.service.FileHelperService
 import com.example.service.ImageService
 
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.luminance
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkspaceTopBar(
@@ -107,82 +110,90 @@ fun WorkspaceTopBar(
     onRedo: (() -> Unit)? = null,
     onExportClick: () -> Unit
 ) {
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface
-        ),
-        navigationIcon = {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("workspace_back_button")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Home")
-            }
-        },
-        title = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = fileName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isDirty) {
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val a11y = rememberGlassAccessibilityPrefs()
+    val glassBg = glassBarContainerColor(isDark = isDark, reduceTransparency = a11y.reduceTransparency)
+    val hairline = glassBarHairlineColor(isDark = isDark)
+
+    Column(modifier = Modifier.fillMaxWidth().background(glassBg)) {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = Color.Transparent,
+                titleContentColor = MaterialTheme.colorScheme.onSurface
+            ),
+            navigationIcon = {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("workspace_back_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Home")
+                }
+            },
+            title = {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = fileName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (isDirty) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                    }
+                    Text(
+                        text = FileHelperService.formatBytes(sizeBytes) + if (isDirty) " • Unsaved changes" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            actions = {
+                if (onUndo != null) {
+                    IconButton(
+                        onClick = onUndo,
+                        enabled = canUndo,
+                        modifier = Modifier.testTag("workspace_undo_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
                     }
                 }
-                Text(
-                    text = FileHelperService.formatBytes(sizeBytes) + if (isDirty) " • Unsaved changes" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        actions = {
-            if (onUndo != null) {
-                IconButton(
-                    onClick = onUndo,
-                    enabled = canUndo,
-                    modifier = Modifier.testTag("workspace_undo_button")
+                if (onRedo != null) {
+                    IconButton(
+                        onClick = onRedo,
+                        enabled = canRedo,
+                        modifier = Modifier.testTag("workspace_redo_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onExportClick,
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("workspace_export_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Export")
                 }
             }
-            if (onRedo != null) {
-                IconButton(
-                    onClick = onRedo,
-                    enabled = canRedo,
-                    modifier = Modifier.testTag("workspace_redo_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
-                }
-            }
-            FilledTonalButton(
-                onClick = onExportClick,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .minimumInteractiveComponentSize()
-                    .testTag("workspace_export_button")
-            ) {
-                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Export")
-            }
-        }
-    )
+        )
+        HorizontalDivider(color = hairline)
+    }
 }
 
 @Composable
@@ -345,11 +356,19 @@ fun ExportBottomSheet(
     onShare: () -> Unit,
     extraActions: List<Pair<String, () -> Unit>> = emptyList()
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val a11y = rememberGlassAccessibilityPrefs()
+    val sheetContainer = glassBarContainerColor(isDark = isDark, reduceTransparency = a11y.reduceTransparency)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetContainer
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Save or Export", style = MaterialTheme.typography.headlineSmall)
             Text(
@@ -357,33 +376,33 @@ fun ExportBottomSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(4.dp))
             ListItem(
                 headlineContent = { Text("Save As...") },
                 supportingContent = { Text("Save to Downloads, Drive, or device folder") },
-                leadingContent = { Icon(Icons.Default.Download, contentDescription = null) },
+                leadingContent = { Icon(Icons.Default.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                 modifier = Modifier
-                    .clip(MaterialTheme.shapes.medium)
+                    .liquidGlassSurface(isDark = isDark, reduceTransparency = a11y.reduceTransparency, cornerRadius = 16.dp, elevation = 2.dp)
                     .clickable { onDismiss(); onSaveCopyAs() }
             )
             ListItem(
                 headlineContent = { Text("Share") },
                 supportingContent = { Text("Send via Android Share Sheet") },
-                leadingContent = { Icon(Icons.Default.Share, contentDescription = null) },
+                leadingContent = { Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                 modifier = Modifier
-                    .clip(MaterialTheme.shapes.medium)
+                    .liquidGlassSurface(isDark = isDark, reduceTransparency = a11y.reduceTransparency, cornerRadius = 16.dp, elevation = 2.dp)
                     .clickable { onDismiss(); onShare() }
             )
             extraActions.forEach { (label, action) ->
                 ListItem(
                     headlineContent = { Text(label) },
-                    leadingContent = { Icon(Icons.Default.Save, contentDescription = null) },
+                    leadingContent = { Icon(Icons.Default.Save, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     modifier = Modifier
-                        .clip(MaterialTheme.shapes.medium)
+                        .liquidGlassSurface(isDark = isDark, reduceTransparency = a11y.reduceTransparency, cornerRadius = 16.dp, elevation = 2.dp)
                         .clickable { onDismiss(); action() }
                 )
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

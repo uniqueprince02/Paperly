@@ -19,7 +19,11 @@ import com.example.model.PdfCompressionReport
 import com.example.model.PdfMetadataInfo
 import com.example.model.PdfPageSize
 import com.example.model.PdfSearchMatch
+import com.example.model.RichBlock
+import com.example.model.RichBlockType
 import com.example.model.ShapeKind
+import com.example.model.SpreadsheetSheet
+import com.example.model.SpreadsheetWorkbook
 import com.example.model.WatermarkConfig
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.multipdf.Splitter
@@ -38,6 +42,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import com.tom_roush.pdfbox.util.Matrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -826,6 +831,184 @@ class PdfService(private val ocrService: OcrService) {
             doc.save(outputFile)
         }
         outputFile to extractedPages
+    }
+
+    private data class PdfTextChunk(
+        val xStart: Float,
+        val xEnd: Float,
+        val y: Float,
+        val text: String
+    )
+
+    suspend fun extractPdfToWorkbook(
+        pdfFile: File,
+        onProgress: (page: Int, total: Int) -> Unit = { _, _ -> }
+    ): SpreadsheetWorkbook = withContext(Dispatchers.IO) {
+        PDDocument.load(pdfFile).use { doc ->
+            val total = doc.numberOfPages.coerceAtLeast(1)
+            val sheets = mutableListOf<SpreadsheetSheet>()
+            for (pageNum in 1..doc.numberOfPages) {
+                coroutineContext.ensureActive()
+                onProgress(pageNum, total)
+                val chunks = mutableListOf<PdfTextChunk>()
+                val stripper = object : PDFTextStripper() {
+                    override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
+                        if (text.isNullOrBlank() || textPositions.isNullOrEmpty()) return
+                        // Split runs when horizontal gap between adjacent glyphs suggests separate table cells
+                        val segBuilder = StringBuilder()
+                        var segStartX = textPositions.first().xDirAdj
+                        var prevEndX = segStartX
+                        var segY = textPositions.first().yDirAdj
+
+                        for (tp in textPositions) {
+                            val ch = tp.unicode.orEmpty()
+                            val gap = tp.xDirAdj - prevEndX
+                            val splitGap = maxOf(tp.widthOfSpace * 1.85f, 10f)
+                            if (segBuilder.isNotEmpty() && gap > splitGap) {
+                                val flushed = segBuilder.toString().trim()
+                                if (flushed.isNotEmpty()) {
+                                    chunks.add(PdfTextChunk(segStartX, prevEndX, segY, flushed))
+                                }
+                                segBuilder.clear()
+                                segStartX = tp.xDirAdj
+                                segY = tp.yDirAdj
+                            }
+                            if (segBuilder.isEmpty() && ch.isBlank()) {
+                                prevEndX = tp.xDirAdj + tp.widthDirAdj
+                                segStartX = prevEndX
+                                continue
+                            }
+                            segBuilder.append(ch)
+                            prevEndX = tp.xDirAdj + tp.widthDirAdj
+                        }
+                        val tail = segBuilder.toString().trim()
+                        if (tail.isNotEmpty()) {
+                            chunks.add(PdfTextChunk(segStartX, prevEndX, segY, tail))
+                        }
+                    }
+                }.apply {
+                    sortByPosition = true
+                    startPage = pageNum
+                    endPage = pageNum
+                }
+                val plainFallback = stripper.getText(doc)
+
+                val rows = if (chunks.isNotEmpty()) {
+                    // Group chunks by baseline Y proximity into rows
+                    val sortedByY = chunks.sortedWith(compareBy<PdfTextChunk> { it.y }.thenBy { it.xStart })
+                    val rowBuckets = mutableListOf<MutableList<PdfTextChunk>>()
+                    for (chunk in sortedByY) {
+                        val lastRow = rowBuckets.lastOrNull()
+                        if (lastRow != null && kotlin.math.abs(lastRow.first().y - chunk.y) <= 6f) {
+                            lastRow.add(chunk)
+                        } else {
+                            rowBuckets.add(mutableListOf(chunk))
+                        }
+                    }
+
+                    // Cluster xStart positions into aligned columns when table-like structure exists
+                    val allX = chunks.map { it.xStart }.sorted()
+                    val colAnchors = mutableListOf<Float>()
+                    for (x in allX) {
+                        val existingIdx = colAnchors.indexOfFirst { kotlin.math.abs(it - x) <= 22f }
+                        if (existingIdx < 0) {
+                            colAnchors.add(x)
+                        }
+                    }
+                    colAnchors.sort()
+
+                    val useAlignedCols = colAnchors.size in 2..14
+                    val gridRows = rowBuckets.map { bucket ->
+                        val ordered = bucket.sortedBy { it.xStart }
+                        if (useAlignedCols) {
+                            val cells = MutableList(colAnchors.size) { "" }
+                            for (c in ordered) {
+                                val bestCol = colAnchors.indices.minByOrNull { kotlin.math.abs(colAnchors[it] - c.xStart) } ?: 0
+                                cells[bestCol] = if (cells[bestCol].isBlank()) c.text else "${cells[bestCol]} ${c.text}"
+                            }
+                            cells
+                        } else {
+                            ordered.map { it.text }
+                        }
+                    }.filter { row -> row.any { it.isNotBlank() } }
+
+                    val maxCols = (gridRows.maxOfOrNull { it.size } ?: 3).coerceAtLeast(3)
+                    gridRows.map { r -> if (r.size >= maxCols) r else r + List(maxCols - r.size) { "" } }
+                } else {
+                    plainFallback.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .map { line ->
+                            val parts = line.split(Regex("\\s{2,}|\\t"))
+                            if (parts.size >= 3) parts else parts + List(3 - parts.size) { "" }
+                        }
+                }
+
+                val safeRows = rows.ifEmpty { listOf(listOf("(No extractable text on Page $pageNum)", "", "")) }
+                sheets.add(SpreadsheetSheet(name = "Page $pageNum", rows = safeRows))
+            }
+
+            if (sheets.isEmpty()) {
+                sheets.add(SpreadsheetSheet(name = "Sheet1", rows = listOf(listOf("(Empty PDF)", "", ""))))
+            }
+            SpreadsheetWorkbook(sheets = sheets, activeSheetIndex = 0)
+        }
+    }
+
+    suspend fun extractPdfToRichBlocks(
+        pdfFile: File,
+        onProgress: (page: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<RichBlock> = withContext(Dispatchers.IO) {
+        val pages = extractTextPerPage(pdfFile, onProgress)
+        val blocks = mutableListOf<RichBlock>()
+        pages.forEachIndexed { pageIdx, rawText ->
+            if (pageIdx > 0) {
+                blocks.add(RichBlock(type = RichBlockType.HORIZONTAL_RULE))
+            }
+            if (pages.size > 1) {
+                blocks.add(
+                    RichBlock(
+                        type = RichBlockType.HEADING_2,
+                        text = "Page ${pageIdx + 1}",
+                        isBold = true,
+                        fontSizeSp = 20
+                    )
+                )
+            }
+            val lines = rawText.lines()
+            val paraBuf = StringBuilder()
+            fun flushPara() {
+                val p = paraBuf.toString().trim()
+                if (p.isNotEmpty()) {
+                    val isBullet = p.startsWith("•") || p.startsWith("- ") || p.startsWith("* ")
+                    if (isBullet) {
+                        blocks.add(
+                            RichBlock(
+                                type = RichBlockType.BULLET_ITEM,
+                                text = p.removePrefix("•").removePrefix("- ").removePrefix("* ").trim()
+                            )
+                        )
+                    } else {
+                        blocks.add(RichBlock(type = RichBlockType.PARAGRAPH, text = p))
+                    }
+                }
+                paraBuf.clear()
+            }
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) {
+                    flushPara()
+                } else {
+                    if (paraBuf.isNotEmpty()) paraBuf.append(" ")
+                    paraBuf.append(trimmed)
+                }
+            }
+            flushPara()
+        }
+        if (blocks.isEmpty()) {
+            blocks.add(RichBlock(text = "(No extractable text found in PDF)"))
+        }
+        blocks
     }
 
     private fun sanitizePdfText(text: String): String {

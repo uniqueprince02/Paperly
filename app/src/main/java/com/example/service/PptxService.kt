@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -63,19 +64,49 @@ class PptxService {
             setInput(xmlBytes.inputStream(), "UTF-8")
         }
         var inParagraph = false
+        var inTableRow = false
+        var inTableCell = false
         val pText = StringBuilder()
+        val cellText = StringBuilder()
+        val rowCells = mutableListOf<String>()
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> when (parser.name) {
+                    "a:tr" -> { inTableRow = true; rowCells.clear() }
+                    "a:tc" -> if (inTableRow) { inTableCell = true; cellText.clear() }
                     "a:p" -> { inParagraph = true; pText.clear() }
-                    "a:t" -> if (inParagraph) pText.append(parser.nextText())
-                    "a:br" -> if (inParagraph) pText.append("\n")
+                    "a:t" -> if (inParagraph) {
+                        val t = parser.nextText()
+                        if (inTableCell) cellText.append(t) else pText.append(t)
+                    }
+                    "a:br" -> if (inParagraph) {
+                        if (inTableCell) cellText.append(" ") else pText.append("\n")
+                    }
                 }
-                XmlPullParser.END_TAG -> if (parser.name == "a:p") {
-                    val str = pText.toString().trim()
-                    if (str.isNotEmpty()) paragraphs.add(str)
-                    inParagraph = false
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "a:p" -> {
+                        if (inTableCell) {
+                            if (cellText.isNotEmpty()) cellText.append(" ")
+                        } else {
+                            val str = pText.toString().trim()
+                            if (str.isNotEmpty()) paragraphs.add(str)
+                        }
+                        inParagraph = false
+                    }
+                    "a:tc" -> {
+                        if (inTableCell) {
+                            rowCells.add(cellText.toString().trim())
+                            inTableCell = false
+                        }
+                    }
+                    "a:tr" -> {
+                        if (inTableRow) {
+                            val rowLine = rowCells.filter { it.isNotBlank() }.joinToString("  |  ")
+                            if (rowLine.isNotBlank()) paragraphs.add(rowLine)
+                            inTableRow = false
+                        }
+                    }
                 }
             }
             event = parser.next()
@@ -152,6 +183,25 @@ class PptxService {
             }
         }
         outputZip
+    }
+
+    suspend fun exportToPdf(slides: List<PptxSlide>, outputFile: File): File = withContext(Dispatchers.IO) {
+        val pdf = PdfDocument()
+        val pageWidth = 960
+        val pageHeight = 540
+        slides.forEachIndexed { idx, slide ->
+            val bmp = renderSlideToBitmap(slide, width = pageWidth, height = pageHeight)
+            try {
+                val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create())
+                page.canvas.drawBitmap(bmp, 0f, 0f, null)
+                pdf.finishPage(page)
+            } finally {
+                bmp.recycle()
+            }
+        }
+        FileOutputStream(outputFile).use { pdf.writeTo(it) }
+        pdf.close()
+        outputFile
     }
 
     fun exportText(slides: List<PptxSlide>, asMarkdown: Boolean): String = buildString {

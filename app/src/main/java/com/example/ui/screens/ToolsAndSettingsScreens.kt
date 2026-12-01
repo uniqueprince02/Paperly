@@ -32,25 +32,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -80,9 +88,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.BatchOperationType
 import com.example.model.DiffKind
+import com.example.model.DocType
 import com.example.model.PdfPageSize
 import com.example.service.FileHelperService
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.LiquidGlassBackground
+import com.example.ui.components.glassBarContainerColor
+import com.example.ui.components.glassBarHairlineColor
+import com.example.ui.components.isPaperlyDarkTheme
+import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.viewmodel.MainViewModel
 import java.io.File
@@ -92,6 +107,13 @@ private data class QuickToolWidget(
     val title: String,
     val subtitle: String,
     val icon: ImageVector
+)
+
+private data class ConvertedArtifact(
+    val file: File,
+    val name: String,
+    val mimeType: String,
+    val targetDocType: DocType?
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,50 +140,130 @@ fun ToolsHubScreen(
         )
     }
 
+    val settings by mainVm.settings.collectAsStateWithLifecycle()
+    val isDark = isPaperlyDarkTheme(settings.themeMode)
+    val a11y = rememberGlassAccessibilityPrefs()
+
     BackHandler(onBack = onNavigateBack)
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Paperly Tools") },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding()
-        ) {
-            ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 8.dp) {
-                tabs.forEachIndexed { idx, title ->
-                    Tab(selected = selectedTab == idx, onClick = { selectedTab = idx }, text = { Text(title) })
-                }
-            }
-
-            when (selectedTab) {
-                0 -> QuickToolsPane(
-                    onSelectTool = { toolId ->
-                        when (toolId) {
-                            "MERGE" -> selectedTab = 1
-                            "IMAGES_TO_PDF" -> selectedTab = 2
-                            "BATCH" -> selectedTab = 3
-                            "DIFF" -> selectedTab = 4
-                            "CONVERT" -> selectedTab = 5
-                            else -> onOpenPdfToolPicker(toolId)
+    LiquidGlassBackground(
+        isDark = isDark,
+        reduceMotion = a11y.reduceMotion,
+        subtle = true
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Paperly Tools") },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = glassBarContainerColor(isDark, a11y.reduceTransparency)
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }
                 )
-                1 -> MergePdfToolPane(mainVm)
-                2 -> ImagesToPdfToolPane(mainVm, onOpenScanner = onOpenScannerFromImages)
-                3 -> BatchQueueToolPane(mainVm)
-                4 -> TextDiffToolPane(mainVm)
-                5 -> UniversalConvertPane(onOpenSinglePicker)
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+            ) {
+                ScrollableTabRow(
+                    selectedTabIndex = selectedTab,
+                    edgePadding = 8.dp,
+                    containerColor = glassBarContainerColor(isDark, a11y.reduceTransparency)
+                ) {
+                    tabs.forEachIndexed { idx, title ->
+                        Tab(selected = selectedTab == idx, onClick = { selectedTab = idx }, text = { Text(title) })
+                    }
+                }
+                HorizontalDivider(color = glassBarHairlineColor(isDark))
+
+                var lastConverted by remember { mutableStateOf<ConvertedArtifact?>(null) }
+
+                val openOfficeViewerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) mainVm.openSingleUri(uri)
+                }
+
+                val pdfToExcelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        mainVm.convertPdfToExcel(uri) { file, name, mime, type ->
+                            lastConverted = ConvertedArtifact(file, name, mime, type)
+                            selectedTab = 5
+                            mainVm.showToast("Converted to $name")
+                        }
+                    }
+                }
+                val excelToPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        mainVm.convertExcelToPdf(uri) { file, name, mime, type ->
+                            lastConverted = ConvertedArtifact(file, name, mime, type)
+                            selectedTab = 5
+                            mainVm.showToast("Converted to $name")
+                        }
+                    }
+                }
+                val pdfToWordLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        mainVm.convertPdfToWord(uri) { file, name, mime, type ->
+                            lastConverted = ConvertedArtifact(file, name, mime, type)
+                            selectedTab = 5
+                            mainVm.showToast("Converted to $name")
+                        }
+                    }
+                }
+                val wordToPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        mainVm.convertWordToPdf(uri) { file, name, mime, type ->
+                            lastConverted = ConvertedArtifact(file, name, mime, type)
+                            selectedTab = 5
+                            mainVm.showToast("Converted to $name")
+                        }
+                    }
+                }
+
+                when (selectedTab) {
+                    0 -> QuickToolsPane(
+                        isDark = isDark,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onSelectTool = { toolId ->
+                            when (toolId) {
+                                "MERGE" -> selectedTab = 1
+                                "IMAGES_TO_PDF" -> selectedTab = 2
+                                "BATCH" -> selectedTab = 3
+                                "DIFF" -> selectedTab = 4
+                                "CONVERT" -> selectedTab = 5
+                                "NEW_SHEET" -> mainVm.createNewSpreadsheet()
+                                "OPEN_WORD" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
+                                "OPEN_EXCEL" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
+                                "OPEN_PPT" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
+                                "CONVERT_PDF_XLSX" -> pdfToExcelLauncher.launch(arrayOf("application/pdf"))
+                                "CONVERT_XLSX_PDF" -> excelToPdfLauncher.launch(arrayOf("*/*"))
+                                "CONVERT_PDF_DOCX" -> pdfToWordLauncher.launch(arrayOf("application/pdf"))
+                                "CONVERT_DOCX_PDF" -> wordToPdfLauncher.launch(arrayOf("*/*"))
+                                else -> onOpenPdfToolPicker(toolId)
+                            }
+                        }
+                    )
+                    1 -> MergePdfToolPane(mainVm, isDark, a11y.reduceTransparency)
+                    2 -> ImagesToPdfToolPane(mainVm, isDark, a11y.reduceTransparency, onOpenScanner = onOpenScannerFromImages)
+                    3 -> BatchQueueToolPane(mainVm, isDark, a11y.reduceTransparency)
+                    4 -> TextDiffToolPane(mainVm)
+                    5 -> UniversalConvertPane(
+                        mainVm = mainVm,
+                        isDark = isDark,
+                        reduceTransparency = a11y.reduceTransparency,
+                        lastConverted = lastConverted,
+                        onUpdateConverted = { lastConverted = it },
+                        onOpenImagesToPdf = { selectedTab = 2 },
+                        onOpenFile = onOpenSinglePicker
+                    )
+                }
             }
         }
     }
@@ -169,13 +271,28 @@ fun ToolsHubScreen(
 
 @Composable
 private fun QuickToolsPane(
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onSelectTool: (String) -> Unit
 ) {
-    val shortcuts = listOf(
+    val viewerTools = listOf(
+        QuickToolWidget("OPEN_WORD", "Word Viewer", "Read & edit DOCX", Icons.Default.Description),
+        QuickToolWidget("OPEN_EXCEL", "Excel Editor", "View & edit XLSX/CSV", Icons.Default.TableChart),
+        QuickToolWidget("NEW_SHEET", "New Sheet", "Blank XLSX workbook", Icons.Default.AddCircleOutline),
+        QuickToolWidget("OPEN_PPT", "PPT Viewer", "Slides & presentation", Icons.Default.Slideshow)
+    )
+    val converterTools = listOf(
+        QuickToolWidget("CONVERT_PDF_XLSX", "PDF to Excel", "Extract tables (.xlsx)", Icons.Default.TableChart),
+        QuickToolWidget("CONVERT_XLSX_PDF", "Excel to PDF", "Sheets to PDF", Icons.Default.PictureAsPdf),
+        QuickToolWidget("CONVERT_PDF_DOCX", "PDF to Word", "PDF to editable DOCX", Icons.Default.Description),
+        QuickToolWidget("CONVERT_DOCX_PDF", "Word to PDF", "DOCX to clean PDF", Icons.Default.PictureAsPdf),
+        QuickToolWidget("IMAGES_TO_PDF", "Images to PDF", "Photos & scans", Icons.Default.Image),
+        QuickToolWidget("CONVERT", "All Converters", "More formats", Icons.Default.SwapHoriz)
+    )
+    val pdfTools = listOf(
         QuickToolWidget("MERGE", "Merge", "Combine PDFs", Icons.Default.CallMerge),
         QuickToolWidget("SPLIT", "Split", "Extract or divide", Icons.Default.CallSplit),
         QuickToolWidget("COMPRESS", "Compress", "Shrink PDF/Image", Icons.Default.Compress),
-        QuickToolWidget("CONVERT", "Convert", "Switch formats", Icons.Default.SwapHoriz),
         QuickToolWidget("OCR", "OCR", "Scan text", Icons.Default.DocumentScanner),
         QuickToolWidget("SIGN", "Sign", "Draw or stamp", Icons.Default.Draw),
         QuickToolWidget("BATCH", "Batch", "Multi-file queue", Icons.Default.PlaylistPlay),
@@ -189,29 +306,69 @@ private fun QuickToolsPane(
             .padding(16.dp)
     ) {
         val cols = if (maxWidth >= 720.dp) 4 else 2
-        val chunked = shortcuts.chunked(cols)
 
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = "Quick Tools",
-                style = MaterialTheme.typography.headlineSmall
+        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            QuickToolsSection(
+                title = "Viewers & Editors",
+                tools = viewerTools,
+                cols = cols,
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                onSelectTool = onSelectTool
             )
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                chunked.forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowItems.forEach { tool ->
-                            QuickToolWidgetCard(
-                                tool = tool,
-                                onClick = { onSelectTool(tool.id) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        repeat(cols - rowItems.size) {
-                            Spacer(Modifier.weight(1f))
-                        }
+            QuickToolsSection(
+                title = "Quick Converters",
+                tools = converterTools,
+                cols = cols,
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                onSelectTool = onSelectTool
+            )
+            QuickToolsSection(
+                title = "PDF & Document Tools",
+                tools = pdfTools,
+                cols = cols,
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                onSelectTool = onSelectTool
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickToolsSection(
+    title: String,
+    tools: List<QuickToolWidget>,
+    cols: Int,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    onSelectTool: (String) -> Unit
+) {
+    val chunked = tools.chunked(cols)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            chunked.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { tool ->
+                        QuickToolWidgetCard(
+                            tool = tool,
+                            isDark = isDark,
+                            reduceTransparency = reduceTransparency,
+                            onClick = { onSelectTool(tool.id) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(cols - rowItems.size) {
+                        Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -222,15 +379,19 @@ private fun QuickToolsPane(
 @Composable
 private fun QuickToolWidgetCard(
     tool: QuickToolWidget,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    Box(
         modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
+            .liquidGlassSurface(
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
+                cornerRadius = 18.dp,
+                elevation = 5.dp
+            )
             .clickable(onClick = onClick)
             .minimumInteractiveComponentSize()
             .testTag("tool_shortcut_${tool.id.lowercase()}")
@@ -277,7 +438,7 @@ private fun QuickToolWidgetCard(
 }
 
 @Composable
-private fun MergePdfToolPane(mainVm: MainViewModel) {
+private fun MergePdfToolPane(mainVm: MainViewModel, isDark: Boolean, reduceTransparency: Boolean) {
     val mergeList by mainVm.mergeList.collectAsStateWithLifecycle()
     var lastMerged by remember { mutableStateOf<Pair<File, String>?>(null) }
 
@@ -343,9 +504,14 @@ private fun MergePdfToolPane(mainVm: MainViewModel) {
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 itemsIndexed(mergeList) { idx, (name, file) ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                isDark = isDark,
+                                reduceTransparency = reduceTransparency,
+                                cornerRadius = 16.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -376,6 +542,8 @@ private fun MergePdfToolPane(mainVm: MainViewModel) {
 @Composable
 private fun ImagesToPdfToolPane(
     mainVm: MainViewModel,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
     onOpenScanner: () -> Unit
 ) {
     val images by mainVm.imagesForPdf.collectAsStateWithLifecycle()
@@ -458,9 +626,14 @@ private fun ImagesToPdfToolPane(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 itemsIndexed(images) { idx, (name, file) ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                isDark = isDark,
+                                reduceTransparency = reduceTransparency,
+                                cornerRadius = 16.dp
+                            )
                     ) {
                         Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("${idx + 1}. ", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
@@ -486,7 +659,7 @@ private fun ImagesToPdfToolPane(
 }
 
 @Composable
-private fun BatchQueueToolPane(mainVm: MainViewModel) {
+private fun BatchQueueToolPane(mainVm: MainViewModel, isDark: Boolean, reduceTransparency: Boolean) {
     val items by mainVm.batchItems.collectAsStateWithLifecycle()
     var selectedOp by remember { mutableStateOf(BatchOperationType.COMPRESS_IMAGES) }
     var batchResult by remember { mutableStateOf<Triple<File, String, String>?>(null) }
@@ -557,9 +730,14 @@ private fun BatchQueueToolPane(mainVm: MainViewModel) {
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 itemsIndexed(items) { _, item ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlassSurface(
+                                isDark = isDark,
+                                reduceTransparency = reduceTransparency,
+                                cornerRadius = 16.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -664,7 +842,88 @@ private fun TextDiffToolPane(mainVm: MainViewModel) {
 }
 
 @Composable
-private fun UniversalConvertPane(onOpenFile: () -> Unit) {
+private fun UniversalConvertPane(
+    mainVm: MainViewModel,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    lastConverted: ConvertedArtifact?,
+    onUpdateConverted: (ConvertedArtifact) -> Unit,
+    onOpenImagesToPdf: () -> Unit,
+    onOpenFile: () -> Unit
+) {
+    val pdfToExcelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            mainVm.convertPdfToExcel(uri) { f, name, mime, type ->
+                onUpdateConverted(ConvertedArtifact(f, name, mime, type))
+                mainVm.showToast("Converted to $name")
+            }
+        }
+    }
+    val excelToPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            mainVm.convertExcelToPdf(uri) { f, name, mime, type ->
+                onUpdateConverted(ConvertedArtifact(f, name, mime, type))
+                mainVm.showToast("Converted to $name")
+            }
+        }
+    }
+    val pdfToWordLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            mainVm.convertPdfToWord(uri) { f, name, mime, type ->
+                onUpdateConverted(ConvertedArtifact(f, name, mime, type))
+                mainVm.showToast("Converted to $name")
+            }
+        }
+    }
+    val wordToPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            mainVm.convertWordToPdf(uri) { f, name, mime, type ->
+                onUpdateConverted(ConvertedArtifact(f, name, mime, type))
+                mainVm.showToast("Converted to $name")
+            }
+        }
+    }
+    val pptxToPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            mainVm.convertPptxToPdf(uri) { f, name, mime, type ->
+                onUpdateConverted(ConvertedArtifact(f, name, mime, type))
+                mainVm.showToast("Converted to $name")
+            }
+        }
+    }
+    val pptxToImagesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            mainVm.convertPptxToImagesZip(uri) { f, name, mime, type ->
+                onUpdateConverted(ConvertedArtifact(f, name, mime, type))
+                mainVm.showToast("Exported $name")
+            }
+        }
+    }
+
+    val converters = listOf(
+        Triple("PDF  →  Excel (.xlsx)", "Extract tables & structured rows into XLSX", Icons.Default.TableChart) to {
+            pdfToExcelLauncher.launch(arrayOf("application/pdf"))
+        },
+        Triple("Excel / CSV  →  PDF (.pdf)", "Render all workbook sheets as a crisp PDF", Icons.Default.PictureAsPdf) to {
+            excelToPdfLauncher.launch(arrayOf("*/*"))
+        },
+        Triple("PDF  →  Word (.docx)", "Convert PDF headings & paragraphs to editable DOCX", Icons.Default.Description) to {
+            pdfToWordLauncher.launch(arrayOf("application/pdf"))
+        },
+        Triple("Word (.docx)  →  PDF (.pdf)", "Render Word document to shareable PDF", Icons.Default.PictureAsPdf) to {
+            wordToPdfLauncher.launch(arrayOf("*/*"))
+        },
+        Triple("PowerPoint (.pptx)  →  PDF (.pdf)", "Export all presentation slides as PDF pages", Icons.Default.Slideshow) to {
+            pptxToPdfLauncher.launch(arrayOf("*/*"))
+        },
+        Triple("PowerPoint (.pptx)  →  Images (.zip)", "Save every slide as a high-res PNG bundle", Icons.Default.Image) to {
+            pptxToImagesLauncher.launch(arrayOf("*/*"))
+        },
+        Triple("Images  →  PDF (.pdf)", "Combine photos or scans into A4/Letter PDF", Icons.Default.Image) to {
+            onOpenImagesToPdf()
+        }
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -672,38 +931,136 @@ private fun UniversalConvertPane(onOpenFile: () -> Unit) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Universal Document Converter", style = MaterialTheme.typography.headlineSmall)
+        Text("Document Converter", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Open any file in Paperly and use its Workspace Export button to convert cleanly on-device:",
+            "Tap any converter below to pick a file and convert 100% on-device.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        listOf(
-            "DOCX  →  PDF, HTML, Markdown (.md), Plain Text (.txt)",
-            "PDF  →  PNG / JPG Images (ZIP), Extracted Text (.txt / .md), Searchable OCR PDF",
-            "Images (JPG/PNG/WebP)  →  PDF, JPG, WebP, PNG, or OCR Text",
-            "XLSX / CSV  →  XLSX, CSV (custom delimiter), JSON, PDF",
-            "PPTX  →  Slide PNGs (ZIP), Speaker Notes & Text (.txt / .md)",
-            "TXT / MD  →  PDF or DOCX"
-        ).forEach { mapping ->
+
+        lastConverted?.let { item ->
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Converted Ready",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = item.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = FileHelperService.formatBytes(item.file.length()),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (item.targetDocType != null) {
+                            Button(
+                                onClick = {
+                                    mainVm.openGeneratedFileInWorkspace(item.file, item.name, item.targetDocType)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Open")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { mainVm.requestSaveAs(item.file, item.name, item.mimeType) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save As")
+                        }
+                        IconButton(
+                            onClick = { mainVm.shareFile(item.file, item.name.substringAfterLast('.')) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "Share converted file")
+                        }
+                    }
+                }
+            }
+        }
+
+        converters.forEach { (info, action) ->
+            val (title, subtitle, icon) = info
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        isDark = isDark,
+                        reduceTransparency = reduceTransparency,
+                        cornerRadius = 18.dp
+                    )
+                    .clickable(onClick = action)
+                    .minimumInteractiveComponentSize()
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text(mapping, style = MaterialTheme.typography.bodyMedium)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        Icons.Default.SwapHoriz,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
-        Button(onClick = onOpenFile, modifier = Modifier.fillMaxWidth()) {
-            Text("Open a File to Convert")
+
+        OutlinedButton(onClick = onOpenFile, modifier = Modifier.fillMaxWidth()) {
+            Text("Or Open Any File in Workspace")
         }
     }
 }
+
 
 

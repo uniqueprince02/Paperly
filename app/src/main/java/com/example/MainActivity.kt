@@ -243,7 +243,10 @@ fun PaperlyRootApp(
         }
     }
 
-    PaperlyTheme(themeMode = settings.themeMode) {
+    PaperlyTheme(
+        themeMode = settings.themeMode,
+        dynamicColor = settings.useDynamicColor
+    ) {
         if (showStoragePromptDialog && !storageGranted) {
             AlertDialog(
                 onDismissRequest = { showStoragePromptDialog = false },
