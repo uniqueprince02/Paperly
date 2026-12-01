@@ -58,7 +58,7 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Create temporary debug keystore
+      - name: Restore consistent debug keystore
         run: |
           set -euo pipefail
           KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
@@ -67,7 +67,10 @@ jobs:
             exit 1
           fi
           if [ -f "./debug.keystore" ]; then
-            echo "Existing ./debug.keystore found; skipping generation."
+            echo "Existing ./debug.keystore found; keeping it."
+          elif [ -f "./debug.keystore.base64" ]; then
+            echo "Decoding ./debug.keystore from ./debug.keystore.base64 so APK upgrades preserve app data and signature..."
+            base64 --decode ./debug.keystore.base64 > ./debug.keystore
           else
             echo "Generating temporary ./debug.keystore..."
             "$KEYTOOL_BIN" -genkeypair \
@@ -82,11 +85,11 @@ jobs:
               -validity 10000 \
               >/dev/null
           fi
-          if [ ! -f "./debug.keystore" ]; then
-            echo "::error::Temporary ./debug.keystore could not be created."
+          if [ ! -s "./debug.keystore" ]; then
+            echo "::error::./debug.keystore is missing or empty."
             exit 1
           fi
-          echo "Temporary debug keystore is ready."
+          echo "Debug keystore is ready."
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon

@@ -122,9 +122,13 @@ fun ScannerEnhanceStepScreen(
         topBar = {
             TopAppBar(
                 title = {
+                    val typeSuffix = activePage?.detectedObjectType
+                        ?.takeIf { it != com.example.scanner.model.ScanObjectType.UNKNOWN }
+                        ?.let { " • ${it.label}" }
+                        .orEmpty()
                     Text(
                         text = if (uiState.pages.isEmpty()) "Enhance"
-                        else "Page ${uiState.selectedPageIndex + 1} of ${uiState.pages.size}"
+                        else "Page ${uiState.selectedPageIndex + 1} of ${uiState.pages.size}$typeSuffix"
                     )
                 },
                 navigationIcon = {

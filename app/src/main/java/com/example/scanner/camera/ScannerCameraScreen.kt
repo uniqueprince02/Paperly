@@ -55,12 +55,22 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AutoMode
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContactPage
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOff
@@ -77,11 +87,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -100,6 +114,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -116,6 +131,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.scanner.model.CameraAccessState
+import com.example.scanner.model.CameraGuidance
+import com.example.scanner.model.ScanCategoryMode
+import com.example.scanner.model.ScanObjectType
 import com.example.scanner.model.ScanQuad
 import com.example.scanner.model.ScannerStep
 import com.example.scanner.viewmodel.ScannerUiState
@@ -483,7 +501,8 @@ private fun LiveCameraCaptureView(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            // FIT_CENTER ensures the entire sensor frame matches the normalized 0..1 overlay quad 1:1
+            scaleType = PreviewView.ScaleType.FIT_CENTER
             implementationMode = PreviewView.ImplementationMode.PERFORMANCE
         }
     }
@@ -493,6 +512,7 @@ private fun LiveCameraCaptureView(
     var focusRingPos by remember { mutableStateOf<Offset?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
     var isPreviewStreaming by remember { mutableStateOf(false) }
+    var showModePanel by remember { mutableStateOf(false) }
 
     DisposableEffect(previewView, lifecycleOwner) {
         val streamObserver = Observer<PreviewView.StreamState> { st ->
@@ -684,14 +704,16 @@ private fun LiveCameraCaptureView(
             contentAlignment = Alignment.Center
         ) {
             val isPortraitViewport = maxHeight >= maxWidth
+            val targetAspect = uiState.analysisAspectRatio?.takeIf { it in 0.45f..2.2f }
+                ?: if (isPortraitViewport) 3f / 4f else 4f / 3f
             val viewfinderModifier = if (isPortraitViewport) {
                 Modifier
                     .fillMaxWidth()
-                    .aspectRatio(3f / 4f)
+                    .aspectRatio(targetAspect)
             } else {
                 Modifier
                     .fillMaxHeight()
-                    .aspectRatio(4f / 3f)
+                    .aspectRatio(targetAspect)
             }
 
             // Camera Preview + Gestures (Pinch to zoom & Tap to focus)
@@ -757,8 +779,8 @@ private fun LiveCameraCaptureView(
                         drawLine(gridColor, Offset(0f, 2f * h / 3f), Offset(w, 2f * h / 3f), stroke)
                     }
 
-                    // Live detected paper quad
-                    val quad: ScanQuad? = uiState.liveQuad
+                    // Live detected paper / book / ID quad (only when Pro Scan is ON)
+                    val quad: ScanQuad? = if (uiState.smartScanEnabled) uiState.liveQuad else null
                     if (quad != null) {
                         val pts = quad.asList().map { Offset(it.x * w, it.y * h) }
                         val path = Path().apply {
@@ -831,23 +853,66 @@ private fun LiveCameraCaptureView(
                     Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
                 }
 
+                val activeType = uiState.scanCategoryMode.forcedType ?: uiState.detectedObjectType
+                val isDetectedLock = uiState.smartScanEnabled && uiState.liveQuad != null
+                val pillIcon: ImageVector = when {
+                    !uiState.smartScanEnabled -> Icons.Default.CenterFocusStrong
+                    activeType == ScanObjectType.BOOK -> Icons.AutoMirrored.Filled.MenuBook
+                    activeType == ScanObjectType.ID_CARD -> Icons.Default.Badge
+                    activeType == ScanObjectType.RECEIPT -> Icons.AutoMirrored.Filled.ReceiptLong
+                    activeType == ScanObjectType.BUSINESS_CARD -> Icons.Default.ContactPage
+                    isDetectedLock -> Icons.Default.Description
+                    else -> Icons.Default.DocumentScanner
+                }
+                val pillLabel = when {
+                    !uiState.smartScanEnabled -> "Pro Scan Off • Manual"
+                    isDetectedLock && uiState.guidance == CameraGuidance.DOC_DETECTED -> activeType.detectedMessage
+                    uiState.scanCategoryMode != ScanCategoryMode.AUTO && uiState.guidance == CameraGuidance.PLACE_DOC ->
+                        "${uiState.scanCategoryMode.label} mode • Align"
+                    else -> uiState.guidance.message
+                }
+
                 Surface(
-                    color = Color.Black.copy(alpha = 0.65f),
+                    color = if (isDetectedLock) Color(0xCC24150E) else Color.Black.copy(alpha = 0.68f),
                     shape = RoundedCornerShape(99.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                    border = BorderStroke(
+                        width = if (isDetectedLock) 1.5.dp else 1.dp,
+                        color = if (isDetectedLock) BurntOrange else Color.White.copy(alpha = 0.2f)
+                    ),
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .clickable { showModePanel = !showModePanel }
+                        .minimumInteractiveComponentSize()
+                        .testTag("camera_type_mode_pill")
                 ) {
-                    Text(
-                        text = uiState.guidance.message,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = pillIcon,
+                            contentDescription = null,
+                            tint = if (isDetectedLock) BurntOrange else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = pillLabel,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = if (showModePanel) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Pro Scan options",
+                            tint = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
                 if (uiState.hasFrontCamera) {
@@ -861,6 +926,86 @@ private fun LiveCameraCaptureView(
                     }
                 } else {
                     Spacer(Modifier.size(48.dp))
+                }
+            }
+
+            // Expandable Pro Scan On/Off + Auto-Identify Category Selector
+            AnimatedVisibility(
+                visible = showModePanel,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    color = Color(0xE6181310),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Pro Scan (Edge & Object ID)",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (uiState.smartScanEnabled) {
+                                        "Auto-frames & identifies Book, ID Card, Document"
+                                    } else {
+                                        "Off — capture full photo manually without edge lock"
+                                    },
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            Switch(
+                                checked = uiState.smartScanEnabled,
+                                onCheckedChange = { scannerVm.setSmartScanEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = BurntOrange
+                                ),
+                                modifier = Modifier.testTag("camera_smart_scan_switch")
+                            )
+                        }
+
+                        if (uiState.smartScanEnabled) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ScanCategoryMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = uiState.scanCategoryMode == mode,
+                                        onClick = { scannerVm.setScanCategoryMode(mode) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = Color.White.copy(alpha = 0.10f),
+                                            labelColor = Color.White,
+                                            selectedContainerColor = BurntOrange,
+                                            selectedLabelColor = Color.White
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = uiState.scanCategoryMode == mode,
+                                            borderColor = Color.White.copy(alpha = 0.22f)
+                                        ),
+                                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -882,7 +1027,7 @@ private fun LiveCameraCaptureView(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Tip: Place the document on a dark flat surface in good light.",
+                            text = "Tip: Pro Scan detects Documents, Books & ID Cards automatically. Tap Smart to turn Off anytime.",
                             color = Color.White.copy(alpha = 0.92f),
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
@@ -902,20 +1047,31 @@ private fun LiveCameraCaptureView(
                 .fillMaxWidth()
                 .background(Color.Black.copy(alpha = 0.62f))
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Secondary toggles row reachable with one thumb
+            // Secondary toggles row reachable with one thumb (Pro Scan On/Off + Flash + Grid + Auto + Batch)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                CameraToggleChip(
+                    icon = Icons.Default.DocumentScanner,
+                    label = if (uiState.smartScanEnabled) "Pro On" else "Pro Off",
+                    active = uiState.smartScanEnabled,
+                    enabled = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("camera_smart_toggle_chip"),
+                    onClick = { scannerVm.toggleSmartScan() }
+                )
                 CameraToggleChip(
                     icon = if (uiState.flashEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
                     label = if (uiState.flashEnabled) "Flash On" else "Flash",
                     active = uiState.flashEnabled,
                     enabled = uiState.hasFlashUnit,
+                    modifier = Modifier.weight(1f),
                     onClick = { scannerVm.toggleFlash() }
                 )
                 CameraToggleChip(
@@ -923,13 +1079,15 @@ private fun LiveCameraCaptureView(
                     label = "Grid",
                     active = uiState.showGrid,
                     enabled = true,
+                    modifier = Modifier.weight(1f),
                     onClick = { scannerVm.toggleGrid() }
                 )
                 CameraToggleChip(
                     icon = Icons.Default.AutoMode,
-                    label = if (uiState.autoCaptureEnabled) "Auto On" else "Auto",
-                    active = uiState.autoCaptureEnabled,
-                    enabled = true,
+                    label = if (uiState.autoCaptureEnabled && uiState.smartScanEnabled) "Auto On" else "Auto",
+                    active = uiState.autoCaptureEnabled && uiState.smartScanEnabled,
+                    enabled = uiState.smartScanEnabled,
+                    modifier = Modifier.weight(1f),
                     onClick = { scannerVm.toggleAutoCapture() }
                 )
                 CameraToggleChip(
@@ -937,6 +1095,7 @@ private fun LiveCameraCaptureView(
                     label = if (uiState.batchModeEnabled) "Batch On" else "Batch",
                     active = uiState.batchModeEnabled,
                     enabled = true,
+                    modifier = Modifier.weight(1f),
                     onClick = { scannerVm.toggleBatchMode() }
                 )
             }
@@ -1031,10 +1190,11 @@ private fun LiveCameraCaptureView(
 
 @Composable
 private fun CameraToggleChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     active: Boolean,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
@@ -1044,13 +1204,13 @@ private fun CameraToggleChip(
             else -> Color.White.copy(alpha = 0.14f)
         },
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
+        modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -1064,7 +1224,8 @@ private fun CameraToggleChip(
                 text = label,
                 color = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
                 style = MaterialTheme.typography.labelSmall,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

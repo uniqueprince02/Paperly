@@ -36,6 +36,7 @@ import com.example.service.PdfService
 import com.example.service.PptxService
 import com.example.service.SpreadsheetService
 import com.example.service.TextCodeService
+import com.example.service.ApkCompatibilityResult
 import com.example.service.UpdateCheckResult
 import com.example.service.UpdateCheckerService
 import com.example.util.SupportConstants
@@ -67,7 +68,26 @@ data class PendingExport(
 sealed interface AppUpdateUiState {
     data object Idle : AppUpdateUiState
     data object Checking : AppUpdateUiState
-    data class Available(val latestVersion: String, val releaseUrl: String) : AppUpdateUiState
+    data class Available(
+        val latestVersion: String,
+        val releaseUrl: String,
+        val apkDownloadUrl: String? = null,
+        val apkFileName: String? = null,
+        val apkSizeBytes: Long? = null,
+        val releaseNotes: String = ""
+    ) : AppUpdateUiState
+    data class Downloading(
+        val latestVersion: String,
+        val progressFraction: Float?,
+        val downloadedBytes: Long,
+        val totalBytes: Long
+    ) : AppUpdateUiState
+    data class ReadyToInstall(
+        val latestVersion: String,
+        val releaseUrl: String,
+        val apkFile: File,
+        val compatibilityWarning: String? = null
+    ) : AppUpdateUiState
     data class NotAvailable(val message: String) : AppUpdateUiState
     data class Error(val message: String) : AppUpdateUiState
 }
@@ -999,7 +1019,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { result ->
                 when (result) {
                     is UpdateCheckResult.Available -> {
-                        _appUpdateState.value = AppUpdateUiState.Available(result.latestVersion, result.releaseUrl)
+                        _appUpdateState.value = AppUpdateUiState.Available(
+                            latestVersion = result.latestVersion,
+                            releaseUrl = result.releaseUrl,
+                            apkDownloadUrl = result.apkDownloadUrl,
+                            apkFileName = result.apkFileName,
+                            apkSizeBytes = result.apkSizeBytes,
+                            releaseNotes = result.releaseNotes
+                        )
                     }
                     is UpdateCheckResult.NotAvailable -> {
                         _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
@@ -1021,7 +1048,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkForAppUpdates(
         repoOverride: String? = null,
-        onUpdateAvailable: (String) -> Unit
+        onUpdateAvailable: (AppUpdateUiState.Available) -> Unit = {}
     ) {
         val targetRepo = (repoOverride ?: githubRepo.value).ifBlank { SupportConstants.GITHUB_REPO }
         if (targetRepo.isBlank()) {
@@ -1040,10 +1067,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { result ->
                 when (result) {
                     is UpdateCheckResult.Available -> {
-                        _appUpdateState.value = AppUpdateUiState.Available(result.latestVersion, result.releaseUrl)
+                        val available = AppUpdateUiState.Available(
+                            latestVersion = result.latestVersion,
+                            releaseUrl = result.releaseUrl,
+                            apkDownloadUrl = result.apkDownloadUrl,
+                            apkFileName = result.apkFileName,
+                            apkSizeBytes = result.apkSizeBytes,
+                            releaseNotes = result.releaseNotes
+                        )
+                        _appUpdateState.value = available
                         prefsRepo.setLastSeenUpdateVersion(result.latestVersion)
-                        showToast("Update ${result.latestVersion} available! Opening GitHub release...")
-                        onUpdateAvailable(result.releaseUrl)
+                        showToast("Update ${result.latestVersion} available!")
+                        onUpdateAvailable(available)
                     }
                     is UpdateCheckResult.NotAvailable -> {
                         _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
@@ -1054,10 +1089,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         showToast(result.message)
                     }
                 }
-            }.onFailure { err ->
+            }.onFailure {
                 val msg = "Unable to check for updates. Check your internet connection."
                 _appUpdateState.value = AppUpdateUiState.Error(msg)
                 showToast(msg)
+            }
+        }
+    }
+
+    fun downloadAndPrepareAppUpdate(
+        available: AppUpdateUiState.Available,
+        onFallbackOpenReleaseUrl: (String) -> Unit,
+        onReadyToInstall: (apkFile: File, compatibilityWarning: String?) -> Unit
+    ) {
+        val apkUrl = available.apkDownloadUrl
+        if (apkUrl.isNullOrBlank()) {
+            showToast("Opening GitHub Release page to download APK...")
+            onFallbackOpenReleaseUrl(available.releaseUrl)
+            return
+        }
+
+        viewModelScope.launch {
+            val safeName = (available.apkFileName ?: "Paperly-${available.latestVersion}.apk")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+            val destFile = File(getApplication<Application>().cacheDir, "updates/$safeName")
+
+            _appUpdateState.value = AppUpdateUiState.Downloading(
+                latestVersion = available.latestVersion,
+                progressFraction = 0f,
+                downloadedBytes = 0L,
+                totalBytes = available.apkSizeBytes ?: -1L
+            )
+
+            runCatching {
+                UpdateCheckerService.downloadApkToFile(
+                    apkUrl = apkUrl,
+                    destFile = destFile,
+                    expectedSizeBytes = available.apkSizeBytes
+                ) { downloaded, total ->
+                    val fraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    _appUpdateState.value = AppUpdateUiState.Downloading(
+                        latestVersion = available.latestVersion,
+                        progressFraction = fraction,
+                        downloadedBytes = downloaded,
+                        totalBytes = total
+                    )
+                }
+            }.onSuccess { apkFile ->
+                val warning = when (val compat = UpdateCheckerService.inspectApkCompatibility(getApplication(), apkFile)) {
+                    is ApkCompatibilityResult.CompatibleUpgrade -> null
+                    is ApkCompatibilityResult.AlreadyCurrentOrOlder ->
+                        "This release (v${compat.versionName}, build ${compat.versionCode}) is not newer than your installed version."
+                    is ApkCompatibilityResult.SignatureMismatch -> compat.message
+                    is ApkCompatibilityResult.PackageMismatch ->
+                        "Package ID mismatch (${compat.archivePackageName}). Cannot update Paperly in-place."
+                    is ApkCompatibilityResult.InvalidApk -> compat.message
+                }
+                _appUpdateState.value = AppUpdateUiState.ReadyToInstall(
+                    latestVersion = available.latestVersion,
+                    releaseUrl = available.releaseUrl,
+                    apkFile = apkFile,
+                    compatibilityWarning = warning
+                )
+                onReadyToInstall(apkFile, warning)
+            }.onFailure { err ->
+                _appUpdateState.value = available
+                showToast(err.message ?: "Failed to download update APK.")
             }
         }
     }

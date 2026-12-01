@@ -26,15 +26,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.ContactPage
 import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Preview
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -70,6 +75,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.scanner.model.AspectPreset
 import com.example.scanner.model.ScanCorner
+import com.example.scanner.model.ScanObjectType
 import com.example.scanner.viewmodel.ScannerUiState
 import com.example.scanner.viewmodel.ScannerViewModel
 import com.example.ui.theme.BurntOrange
@@ -95,7 +101,42 @@ fun ScannerCropStepScreen(
                     titleContentColor = Color.White,
                     actionIconContentColor = Color.White
                 ),
-                title = { Text("Adjust Crop") },
+                title = {
+                    val typeIcon = when (draft.detectedObjectType) {
+                        ScanObjectType.BOOK -> Icons.AutoMirrored.Filled.MenuBook
+                        ScanObjectType.ID_CARD -> Icons.Default.Badge
+                        ScanObjectType.RECEIPT -> Icons.AutoMirrored.Filled.ReceiptLong
+                        ScanObjectType.BUSINESS_CARD -> Icons.Default.ContactPage
+                        else -> Icons.Default.Description
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Adjust Crop")
+                        if (draft.detectedObjectType != ScanObjectType.UNKNOWN || uiState.smartScanEnabled) {
+                            Surface(
+                                color = BurntOrange.copy(alpha = 0.22f),
+                                shape = RoundedCornerShape(99.dp),
+                                border = BorderStroke(1.dp, BurntOrange.copy(alpha = 0.65f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(typeIcon, contentDescription = null, tint = BurntOrange, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = draft.detectedObjectType.label,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
                 navigationIcon = {
                     TextButton(
                         onClick = { scannerVm.retakeFromCropReview() },
@@ -144,8 +185,43 @@ fun ScannerCropStepScreen(
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Identified Type selector row (Document / Book / ID Card / Receipt / Card)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Type:",
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        listOf(
+                            ScanObjectType.DOCUMENT,
+                            ScanObjectType.BOOK,
+                            ScanObjectType.ID_CARD,
+                            ScanObjectType.RECEIPT,
+                            ScanObjectType.BUSINESS_CARD
+                        ).forEach { objType ->
+                            val isSel = draft.detectedObjectType == objType
+                            FilterChip(
+                                selected = isSel,
+                                onClick = { scannerVm.setCropObjectType(objType) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = Color.White.copy(alpha = 0.08f),
+                                    labelColor = Color.White.copy(alpha = 0.85f),
+                                    selectedContainerColor = BurntOrange,
+                                    selectedLabelColor = Color.White
+                                ),
+                                label = { Text(objType.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+
                     // Aspect Ratio Presets
                     Row(
                         modifier = Modifier

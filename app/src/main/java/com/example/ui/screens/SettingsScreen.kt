@@ -7,7 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -56,6 +59,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -83,8 +87,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import java.io.File
 import com.example.model.CompressionMode
 import com.example.model.OcrLanguage
 import com.example.model.PdfPageSize
@@ -122,7 +128,37 @@ fun SettingsScreen(
     var showClearRecentsConfirm by remember { mutableStateOf(false) }
     var showResetSettingsConfirm by remember { mutableStateOf(false) }
     var showGithubRepoDialog by remember { mutableStateOf(false) }
+    var pendingInstallApk by remember { mutableStateOf<File?>(null) }
+    var showInstallPermissionDialog by remember { mutableStateOf(false) }
+    var compatibilityWarningDialog by remember { mutableStateOf<Pair<File, String>?>(null) }
     val effectiveGithubRepo = savedGithubRepo.ifBlank { SupportConstants.GITHUB_REPO }
+
+    val startInPlaceInstall: (File) -> Unit = { apkFile ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile
+            showInstallPermissionDialog = true
+        } else {
+            launchApkInPlaceInstaller(context, apkFile) { msg ->
+                mainVm.showToast(msg)
+            }
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val queuedFile = pendingInstallApk
+        if (queuedFile != null &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
+        ) {
+            pendingInstallApk = null
+            launchApkInPlaceInstaller(context, queuedFile) { msg ->
+                mainVm.showToast(msg)
+            }
+        } else if (queuedFile != null) {
+            mainVm.showToast("Permission is needed to update Paperly in-place.")
+        }
+    }
 
     LaunchedEffect(Unit) {
         mainVm.markSettingsUpdateDotSeen()
@@ -782,42 +818,79 @@ fun SettingsScreen(
                             }
                         }
                         AppUpdateUiState.Checking -> "Checking GitHub Releases..."
-                        is AppUpdateUiState.Available -> "Update ${st.latestVersion} available — tap to open release"
+                        is AppUpdateUiState.Available -> {
+                            val sizeMb = st.apkSizeBytes?.let { bytes ->
+                                val mb = bytes / (1024f * 1024f)
+                                " (%.1f MB)".format(mb)
+                            }.orEmpty()
+                            if (!st.apkDownloadUrl.isNullOrBlank()) {
+                                "Update ${st.latestVersion}$sizeMb ready — tap to download & upgrade (keeps data)"
+                            } else {
+                                "Update ${st.latestVersion} available — tap to open release"
+                            }
+                        }
+                        is AppUpdateUiState.Downloading -> {
+                            val pct = st.progressFraction?.let { "${(it * 100).toInt()}%" } ?: "..."
+                            "Downloading ${st.latestVersion} ($pct) — updates over current app"
+                        }
+                        is AppUpdateUiState.ReadyToInstall -> {
+                            "Update ${st.latestVersion} downloaded — tap to install without uninstalling"
+                        }
                         is AppUpdateUiState.NotAvailable -> st.message
                         is AppUpdateUiState.Error -> st.message
                     }
 
                     GlassRow(
-                        title = "Check for Updates",
+                        title = when (updateState) {
+                            is AppUpdateUiState.Available -> "Download & Install Update"
+                            is AppUpdateUiState.Downloading -> "Downloading Update..."
+                            is AppUpdateUiState.ReadyToInstall -> "Install Update In-Place"
+                            else -> "Check for Updates"
+                        },
                         subtitle = updateSubtitle,
-                        accessibilityLabel = "Check for app updates on GitHub Releases",
+                        accessibilityLabel = "Check for and install Paperly app updates without uninstalling",
                         isDark = isDark,
                         reduceMotion = a11y.reduceMotion,
                         reduceTransparency = a11y.reduceTransparency,
                         onClick = {
                             when (val st = updateState) {
-                                AppUpdateUiState.Checking -> Unit
+                                AppUpdateUiState.Checking, is AppUpdateUiState.Downloading -> Unit
                                 is AppUpdateUiState.Available -> {
-                                    openExternalUrl(context, st.releaseUrl) {
-                                        mainVm.showToast("Unable to open GitHub release link.")
+                                    mainVm.downloadAndPrepareAppUpdate(
+                                        available = st,
+                                        onFallbackOpenReleaseUrl = { releaseUrl ->
+                                            openExternalUrl(context, releaseUrl) {
+                                                mainVm.showToast("Unable to open GitHub release link.")
+                                            }
+                                        },
+                                        onReadyToInstall = { apkFile, warning ->
+                                            if (warning != null) {
+                                                compatibilityWarningDialog = apkFile to warning
+                                            } else {
+                                                startInPlaceInstall(apkFile)
+                                            }
+                                        }
+                                    )
+                                }
+                                is AppUpdateUiState.ReadyToInstall -> {
+                                    if (st.compatibilityWarning != null) {
+                                        compatibilityWarningDialog = st.apkFile to st.compatibilityWarning
+                                    } else {
+                                        startInPlaceInstall(st.apkFile)
                                     }
                                 }
                                 else -> {
                                     if (effectiveGithubRepo.isBlank()) {
                                         showGithubRepoDialog = true
                                     } else {
-                                        mainVm.checkForAppUpdates { releaseUrl ->
-                                            openExternalUrl(context, releaseUrl) {
-                                                mainVm.showToast("Unable to open GitHub release link.")
-                                            }
-                                        }
+                                        mainVm.checkForAppUpdates()
                                     }
                                 }
                             }
                         },
                         leadingContent = {
                             GlassIconBadge(isDark = isDark, tint = accent) {
-                                if (updateState == AppUpdateUiState.Checking) {
+                                if (updateState == AppUpdateUiState.Checking || updateState is AppUpdateUiState.Downloading) {
                                     CircularProgressIndicator(
                                         color = accent,
                                         strokeWidth = 2.dp,
@@ -834,27 +907,49 @@ fun SettingsScreen(
                             }
                         },
                         trailingAction = {
-                            IconButton(
-                                onClick = { showGithubRepoDialog = true },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("settings_edit_github_repo_button")
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Edit,
-                                    contentDescription = "Configure GitHub release repository",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val releaseBrowserUrl = when (val st = updateState) {
+                                    is AppUpdateUiState.Available -> st.releaseUrl
+                                    is AppUpdateUiState.ReadyToInstall -> st.releaseUrl
+                                    else -> null
+                                }
+                                if (releaseBrowserUrl != null) {
+                                    IconButton(
+                                        onClick = {
+                                            openExternalUrl(context, releaseBrowserUrl) {
+                                                mainVm.showToast("Unable to open GitHub release link.")
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_open_release_browser_button")
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = "Open GitHub release page in browser",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { showGithubRepoDialog = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_edit_github_repo_button")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = "Configure GitHub release repository",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         },
                         trailingChevron = {
                             Icon(
-                                if (updateState is AppUpdateUiState.Available) {
-                                    Icons.AutoMirrored.Filled.OpenInNew
-                                } else {
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight
-                                },
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
@@ -862,6 +957,31 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.testTag("settings_check_updates_row")
                     )
+
+                    val dlState = updateState as? AppUpdateUiState.Downloading
+                    if (dlState != null) {
+                        val frac = dlState.progressFraction
+                        if (frac != null) {
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                color = accent,
+                                trackColor = accent.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = accent,
+                                trackColor = accent.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
 
                     GlassRow(
                         title = "App Welcome Tour",
@@ -979,12 +1099,7 @@ fun SettingsScreen(
                         showGithubRepoDialog = false
                         mainVm.saveGithubRepo(
                             rawInput = repoDraft,
-                            checkAfterSave = true,
-                            onUpdateAvailable = { releaseUrl ->
-                                openExternalUrl(context, releaseUrl) {
-                                    mainVm.showToast("Unable to open GitHub release link.")
-                                }
-                            }
+                            checkAfterSave = true
                         )
                     },
                     enabled = repoDraft.isNotBlank(),
@@ -997,9 +1112,75 @@ fun SettingsScreen(
                 TextButton(onClick = {
                     showGithubRepoDialog = false
                     if (effectiveGithubRepo.isBlank()) {
-                        mainVm.checkForAppUpdates {}
+                        mainVm.checkForAppUpdates()
                     }
                 }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showInstallPermissionDialog && pendingInstallApk != null) {
+        AlertDialog(
+            onDismissRequest = { showInstallPermissionDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Allow In-App Updates") },
+            text = {
+                Text(
+                    "Grant Paperly permission to install app updates so newer versions install directly over your existing app without deleting it or losing your files."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showInstallPermissionDialog = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            runCatching {
+                                unknownSourcesLauncher.launch(intent)
+                            }.onFailure {
+                                mainVm.showToast("Unable to open Install unknown apps settings.")
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                ) {
+                    Text("Allow & Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInstallPermissionDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    val compatPair = compatibilityWarningDialog
+    if (compatPair != null) {
+        val (apkFile, warningText) = compatPair
+        AlertDialog(
+            onDismissRequest = { compatibilityWarningDialog = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Update Compatibility Check") },
+            text = { Text(warningText) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        compatibilityWarningDialog = null
+                        startInPlaceInstall(apkFile)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                ) {
+                    Text("Install Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { compatibilityWarningDialog = null }) {
                     Text("Cancel")
                 }
             }
@@ -1074,6 +1255,28 @@ private fun openSupportEmail(
     } catch (_: Exception) {
         copyTextToClipboard(context, "Support Email", SupportConstants.SUPPORT_EMAIL)
         onFallbackCopied()
+    }
+}
+
+private fun launchApkInPlaceInstaller(
+    context: Context,
+    apkFile: File,
+    onError: (String) -> Unit
+) {
+    try {
+        val contentUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+    } catch (e: Exception) {
+        onError(e.message ?: "Unable to start Android package installer.")
     }
 }
 

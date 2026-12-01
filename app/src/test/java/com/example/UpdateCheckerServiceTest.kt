@@ -41,4 +41,34 @@ class UpdateCheckerServiceTest {
         assertTrue(UpdateCheckerService.isRemoteNewer("debug-apk-build-4-1", "Debug APK Build #4", "1.2", 3))
         assertFalse(UpdateCheckerService.isRemoteNewer("debug-apk-build-3-1", "Debug APK Build #3", "1.2", 3))
     }
+
+    @Test
+    fun extractApkAsset_selectsFirstValidApkAsset() {
+        val json = org.json.JSONObject(
+            """
+            {
+              "tag_name": "v1.14",
+              "assets": [
+                {
+                  "name": "checksums.txt",
+                  "size": 128,
+                  "browser_download_url": "https://github.com/uniqueprince02/Paperly/releases/download/v1.14/checksums.txt"
+                },
+                {
+                  "name": "paperly-debug-build-15.apk",
+                  "size": 24576000,
+                  "browser_download_url": "https://github.com/uniqueprince02/Paperly/releases/download/v1.14/paperly-debug-build-15.apk"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val asset = UpdateCheckerService.extractApkAsset(json)
+        assertEquals("paperly-debug-build-15.apk", asset?.fileName)
+        assertEquals(24576000L, asset?.sizeBytes)
+        assertEquals(
+            "https://github.com/uniqueprince02/Paperly/releases/download/v1.14/paperly-debug-build-15.apk",
+            asset?.downloadUrl
+        )
+    }
 }

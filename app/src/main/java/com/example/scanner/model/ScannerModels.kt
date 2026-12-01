@@ -59,6 +59,7 @@ private fun ScanCorner.coerceUnit(): ScanCorner = ScanCorner(
 enum class AspectPreset(val label: String, val ratioWidthOverHeight: Float?) {
     AUTO("Auto", null),
     A4("A4", 210f / 297f),
+    BOOK("Book", 155f / 235f),
     LETTER("Letter", 8.5f / 11f),
     RECEIPT("Receipt", 1f / 2.5f),
     ID_CARD("ID Card", 85.6f / 53.98f),
@@ -74,6 +75,32 @@ enum class ScanFilterType(val label: String) {
     LIGHTEN("Lighten"),
     SOFT("Soft"),
     PHOTO("Photo")
+}
+
+enum class ScanObjectType(
+    val label: String,
+    val detectedMessage: String,
+    val defaultAspectPreset: AspectPreset,
+    val recommendedFilter: ScanFilterType
+) {
+    DOCUMENT("Document", "Document detected", AspectPreset.A4, ScanFilterType.AUTO_ENHANCE),
+    BOOK("Book", "Book detected", AspectPreset.BOOK, ScanFilterType.AUTO_ENHANCE),
+    ID_CARD("ID Card", "ID Card detected", AspectPreset.ID_CARD, ScanFilterType.MAGIC_COLOR),
+    RECEIPT("Receipt", "Receipt detected", AspectPreset.RECEIPT, ScanFilterType.BW_DOCUMENT),
+    BUSINESS_CARD("Business Card", "Business Card detected", AspectPreset.BUSINESS_CARD, ScanFilterType.MAGIC_COLOR),
+    UNKNOWN("Document", "Document detected", AspectPreset.AUTO, ScanFilterType.AUTO_ENHANCE)
+}
+
+enum class ScanCategoryMode(
+    val label: String,
+    val forcedType: ScanObjectType?
+) {
+    AUTO("Auto ID", null),
+    DOCUMENT("Document", ScanObjectType.DOCUMENT),
+    BOOK("Book", ScanObjectType.BOOK),
+    ID_CARD("ID Card", ScanObjectType.ID_CARD),
+    RECEIPT("Receipt", ScanObjectType.RECEIPT),
+    BUSINESS_CARD("Card", ScanObjectType.BUSINESS_CARD)
 }
 
 data class ScanFilterParams(
@@ -106,7 +133,8 @@ enum class CameraAccessState {
 }
 
 enum class CameraGuidance(val message: String) {
-    PLACE_DOC("Align document inside frame"),
+    PRO_SCAN_OFF("Pro Scan Off • Manual capture"),
+    PLACE_DOC("Align document, book or ID"),
     MOVE_CLOSER("Move closer to fill frame"),
     HOLD_STEADY("Hold steady..."),
     DOC_DETECTED("Document detected"),
@@ -125,6 +153,7 @@ data class ScannedPage(
     val rawFile: File,
     val quad: ScanQuad = ScanQuad.DEFAULT_INSET,
     val aspectPreset: AspectPreset = AspectPreset.AUTO,
+    val detectedObjectType: ScanObjectType = ScanObjectType.UNKNOWN,
     val rotationDegrees: Int = 0,
     val filterParams: ScanFilterParams = ScanFilterParams(),
     val croppedPreviewFile: File? = null,
@@ -161,5 +190,7 @@ data class PreviewCropDraft(
     val quad: ScanQuad,
     val rotationDegrees: Int = 0,
     val aspectPreset: AspectPreset = AspectPreset.AUTO,
+    val detectedObjectType: ScanObjectType = ScanObjectType.UNKNOWN,
+    val objectConfidence: Float = 0f,
     val editingPageId: String? = null
 )
