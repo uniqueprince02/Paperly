@@ -208,6 +208,7 @@ fun HomeScreen(
     ) {
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             if (isSelectionMode) {
                 SelectionActionBottomBar(
@@ -305,7 +306,8 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = if (settings.themeMode == ThemeMode.DARK) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                    contentDescription = "Toggle theme (${settings.themeMode.label})"
+                                    contentDescription = "Toggle theme (${settings.themeMode.label})",
+                                    tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                             IconButton(
@@ -315,7 +317,11 @@ fun HomeScreen(
                                     .testTag("home_settings_button")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Settings, contentDescription = "Settings")
+                                    Icon(
+                                        Icons.Default.Settings,
+                                        contentDescription = "Settings",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
                                     if (showSettingsUpdateDot) {
                                         Box(
                                             modifier = Modifier
@@ -401,7 +407,8 @@ fun HomeScreen(
                             )
                             Text(
                                 text = if (storagePermissionGranted) "All Documents (${deviceDocuments.size})" else "Device Documents",
-                                style = MaterialTheme.typography.headlineSmall
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onBackground
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -422,14 +429,19 @@ fun HomeScreen(
                                             "Switch to list view"
                                         } else {
                                             "Switch to grid view"
-                                        }
+                                        },
+                                        tint = MaterialTheme.colorScheme.onBackground
                                     )
                                 }
                                 IconButton(
                                     onClick = onRefreshDocuments,
                                     modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Rescan device documents")
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = "Rescan device documents",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
                                 }
                             }
                         }
@@ -1042,7 +1054,8 @@ private fun OpenFilesHeroCard(
 
             Text(
                 "Open any document",
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 "PDF, DOCX, XLSX, CSV, PPTX, TXT, MD, JSON, HTML & Images",
@@ -1241,6 +1254,7 @@ private fun DeviceDocumentCard(
                     Text(
                         text = doc.name,
                         style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -1362,6 +1376,7 @@ private fun DeviceDocumentGridCard(
                 Text(
                     text = doc.name,
                     style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     minLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -1406,7 +1421,8 @@ private fun PinnedQuickToolsStrip(
                 Text(
                     text = "Pinned Tools",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
             }
             Text(
@@ -1453,7 +1469,7 @@ private fun PinnedQuickToolsStrip(
                                 Icon(
                                     tool.icon,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -1462,6 +1478,7 @@ private fun PinnedQuickToolsStrip(
                             text = tool.title,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
                     }

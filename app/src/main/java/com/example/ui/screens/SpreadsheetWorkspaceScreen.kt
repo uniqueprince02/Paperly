@@ -243,6 +243,7 @@ fun SpreadsheetWorkspaceScreen(
     ) {
         Scaffold(
             containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             topBar = {
                 AnimatedVisibility(
                     visible = !isZoomed,

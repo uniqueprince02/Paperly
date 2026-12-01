@@ -223,6 +223,7 @@ fun PptxWorkspaceScreen(
     ) {
         Scaffold(
             containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             topBar = {
                 AnimatedVisibility(
                     visible = !isZoomed,
