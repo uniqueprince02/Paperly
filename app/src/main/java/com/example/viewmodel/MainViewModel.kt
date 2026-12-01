@@ -172,6 +172,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var activeJob: Job? = null
 
+    @Volatile
+    var splashCompletedThisProcess: Boolean = false
+        private set
+
+    fun markLaunchSplashCompleted() {
+        splashCompletedThisProcess = true
+    }
+
     init {
         if (_storagePermissionGranted.value) {
             refreshStorageAndScan()

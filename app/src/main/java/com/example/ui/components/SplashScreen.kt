@@ -110,59 +110,62 @@ fun PaperlySplashScreen(
     isAppReady: Boolean,
     isDark: Boolean,
     reduceMotion: Boolean,
+    onStartExit: () -> Unit = {},
     onFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val latestOnStartExit by rememberUpdatedState(onStartExit)
     val latestOnFinished by rememberUpdatedState(onFinished)
     val latestIsAppReady by rememberUpdatedState(isAppReady)
 
-    var startTimeMs by remember { mutableLongStateOf(0L) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var skipRequested by remember { mutableStateOf(false) }
     var exiting by remember { mutableStateOf(false) }
 
     // Choreographed animatables (GPU-only properties: scale, alpha, translation)
-    val revealProgress = remember { Animatable(if (reduceMotion) 1f else 0.18f) }
+    // Outer backdrop is always 100% full-screen & opaque on Frame 1 so Home never flashes underneath.
+    val revealProgress = remember { Animatable(if (reduceMotion) 1f else 0.55f) }
     val blueprintAlpha = remember { Animatable(if (reduceMotion) 0.7f else 0f) }
-    val logoScale = remember { Animatable(if (reduceMotion) 1f else 0.35f) }
-    val logoAlpha = remember { Animatable(0f) }
-    val glowAlpha = remember { Animatable(if (reduceMotion) 0.5f else 0f) }
-    val titleAlpha = remember { Animatable(0f) }
-    val titleOffsetY = remember { Animatable(if (reduceMotion) 0f else 26f) }
+    val logoScale = remember { Animatable(if (reduceMotion) 1f else 0.92f) }
+    val logoAlpha = remember { Animatable(1f) }
+    val glowAlpha = remember { Animatable(if (reduceMotion) 0.55f else 0.25f) }
+    val titleAlpha = remember { Animatable(if (reduceMotion) 0f else 0f) }
+    val titleOffsetY = remember { Animatable(if (reduceMotion) 0f else 22f) }
     val footerAlpha = remember { Animatable(0f) }
     val exitProgress = remember { Animatable(0f) }
 
     val badgeAlphas = remember { List(ORBIT_BADGES.size) { Animatable(0f) } }
 
     LaunchedEffect(reduceMotion) {
-        startTimeMs = System.currentTimeMillis()
         if (reduceMotion) {
             revealProgress.snapTo(1f)
             blueprintAlpha.snapTo(0.65f)
             logoScale.snapTo(1f)
+            logoAlpha.snapTo(1f)
             glowAlpha.snapTo(0.55f)
             titleOffsetY.snapTo(0f)
-            launch { logoAlpha.animateTo(1f, tween(250)) }
-            launch { titleAlpha.animateTo(1f, tween(250, delayMillis = 60)) }
-            launch { footerAlpha.animateTo(1f, tween(250, delayMillis = 120)) }
+            launch { titleAlpha.animateTo(1f, tween(240)) }
+            launch { footerAlpha.animateTo(1f, tween(240, delayMillis = 60)) }
         } else {
-            // a) Rounded rectangle expanding from center -> full screen (~400ms)
+            // a) Subtle rounded reveal layer expanding from center inside the opaque backdrop (~380ms)
             launch {
                 revealProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
                 )
             }
             // b) Blueprint background fade in
             launch {
-                delay(220L)
-                blueprintAlpha.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+                delay(120L)
+                blueprintAlpha.animateTo(1f, tween(durationMillis = 440, easing = FastOutSlowInEasing))
             }
-            // c) Logo pop with soft bounce (~600ms) + radial orange glow
+            // c) Logo settles in from launch card scale with soft bounce + warm radial glow
             launch {
-                delay(300L)
-                launch { logoAlpha.animateTo(1f, tween(durationMillis = 280)) }
-                launch { glowAlpha.animateTo(1f, tween(durationMillis = 520)) }
+                launch { glowAlpha.animateTo(1f, tween(durationMillis = 480)) }
+                logoScale.animateTo(
+                    targetValue = 1.06f,
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                )
                 logoScale.animateTo(
                     targetValue = 1f,
                     animationSpec = spring(
@@ -174,33 +177,33 @@ fun PaperlySplashScreen(
             // d) Staggered fade-in for the 4 orbiting file-type badges
             badgeAlphas.forEachIndexed { index, anim ->
                 launch {
-                    delay(ORBIT_BADGES[index].delayMs.toLong())
-                    anim.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
+                    delay((260 + index * 90).toLong())
+                    anim.animateTo(1f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
                 }
             }
             // e) App name & tagline fade + slide up
             launch {
-                delay(720L)
-                launch { titleAlpha.animateTo(1f, tween(durationMillis = 420)) }
-                titleOffsetY.animateTo(0f, tween(durationMillis = 460, easing = FastOutSlowInEasing))
+                delay(420L)
+                launch { titleAlpha.animateTo(1f, tween(durationMillis = 360)) }
+                titleOffsetY.animateTo(0f, tween(durationMillis = 400, easing = FastOutSlowInEasing))
             }
-            // f) Footer fade in after logo
+            // f) Footer fade in after logo & title
             launch {
-                delay(920L)
-                footerAlpha.animateTo(1f, tween(durationMillis = 420))
+                delay(560L)
+                footerAlpha.animateTo(1f, tween(durationMillis = 380))
             }
         }
     }
 
-    // Main timeline controller: 2.5s–3.5s normal launch, tap-to-skip after 1s, max cap 4s
+    // Main timeline controller: 1.8s minimum so animation is appreciated, tap-to-skip after 1s, max cap 4s
     LaunchedEffect(reduceMotion) {
-        val minDisplayMs = if (reduceMotion) 1400L else 2650L
+        val minDisplayMs = if (reduceMotion) 1200L else 1850L
         val maxCapMs = 4000L
         val start = System.currentTimeMillis()
         while (true) {
             val now = System.currentTimeMillis()
             elapsedMs = now - start
-            val canSkipNow = skipRequested && elapsedMs >= 1000L
+            val canSkipNow = skipRequested && elapsedMs >= 1000L && latestIsAppReady
             val readyAndShownMin = latestIsAppReady && elapsedMs >= minDisplayMs
             val reachedHardCap = elapsedMs >= maxCapMs
 
@@ -208,12 +211,15 @@ fun PaperlySplashScreen(
                 exiting = true
                 break
             }
-            delay(40L)
+            delay(32L)
         }
     }
 
     LaunchedEffect(exiting) {
         if (exiting) {
+            // Mount Home underneath while splash is still 100% opaque, wait ~3 frames, then cross-fade smoothly
+            latestOnStartExit()
+            delay(48L)
             exitProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
@@ -291,13 +297,7 @@ fun PaperlySplashScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .graphicsLayer {
-                val reveal = revealProgress.value.coerceIn(0.15f, 1f)
-                scaleX = reveal
-                scaleY = reveal
-                alpha = rootExitAlpha
-            }
-            .clip(RoundedCornerShape(((1f - revealProgress.value) * 44f).coerceAtLeast(0f).dp))
+            .graphicsLayer { alpha = rootExitAlpha }
             .background(bgColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -309,6 +309,27 @@ fun PaperlySplashScreen(
             .semantics { contentDescription = "Paperly loading splash screen" }
             .testTag("splash_screen_container")
     ) {
+        // a) Soft inner rounded window reveal expanding cleanly inside the full-screen opaque backdrop
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val reveal = revealProgress.value.coerceIn(0.5f, 1f)
+                    scaleX = reveal
+                    scaleY = reveal
+                    alpha = reveal
+                }
+                .clip(RoundedCornerShape(((1f - revealProgress.value) * 44f).coerceAtLeast(0f).dp))
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            BurntOrange.copy(alpha = if (isDark) 0.08f else 0.045f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
         // b) Faint blueprint-style Canvas decoration (grid + concentric circles + floating dots)
         Canvas(
             modifier = Modifier

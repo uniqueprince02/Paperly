@@ -164,12 +164,13 @@ fun PaperlyRootApp(
         }
     }
 
-    var showSplash by rememberSaveable { mutableStateOf(true) }
+    var mountAppUi by remember { mutableStateOf(mainVm.splashCompletedThisProcess) }
+    var showSplashOverlay by remember { mutableStateOf(!mainVm.splashCompletedThisProcess) }
     var askedInitialPermission by rememberSaveable { mutableStateOf(false) }
     var showStoragePromptDialog by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(storageGranted, launchedFromExternalIntent, hasSeenTour, showSplash) {
-        if (!showSplash && !launchedFromExternalIntent && hasSeenTour == true && !storageGranted && !askedInitialPermission) {
+    LaunchedEffect(storageGranted, launchedFromExternalIntent, hasSeenTour, showSplashOverlay) {
+        if (!showSplashOverlay && !launchedFromExternalIntent && hasSeenTour == true && !storageGranted && !askedInitialPermission) {
             askedInitialPermission = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 showStoragePromptDialog = true
@@ -275,7 +276,8 @@ fun PaperlyRootApp(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(mountAppUi) {
+        if (!mountAppUi) return@LaunchedEffect
         mainVm.navEvents.collect { event ->
             when (event) {
                 is MainNavEvent.OpenWorkspace -> {
@@ -304,7 +306,7 @@ fun PaperlyRootApp(
         val isDark = isPaperlyDarkTheme(settings.themeMode)
         val a11y = rememberGlassAccessibilityPrefs()
 
-        if (!showSplash && !launchedFromExternalIntent && hasSeenTour == false) {
+        if (!showSplashOverlay && !launchedFromExternalIntent && hasSeenTour == false) {
             OnboardingTourDialog(
                 isDark = isDark,
                 reduceTransparency = a11y.reduceTransparency,
@@ -313,7 +315,7 @@ fun PaperlyRootApp(
             )
         }
 
-        if (!showSplash && showStoragePromptDialog && !storageGranted && hasSeenTour == true) {
+        if (!showSplashOverlay && showStoragePromptDialog && !storageGranted && hasSeenTour == true) {
             AlertDialog(
                 onDismissRequest = { showStoragePromptDialog = false },
                 title = { Text("Allow Device Storage Access") },
@@ -337,10 +339,11 @@ fun PaperlyRootApp(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            NavHost(
-                navController = navController,
-                startDestination = HomeRoute
-            ) {
+            if (mountAppUi) {
+                NavHost(
+                    navController = navController,
+                    startDestination = HomeRoute
+                ) {
                 composable<HomeRoute> {
                     HomeScreen(
                         settings = settings,
@@ -506,11 +509,12 @@ fun PaperlyRootApp(
                     )
                 }
 
-                composable<SettingsRoute> {
-                    SettingsScreen(
-                        mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() }
-                    )
+                    composable<SettingsRoute> {
+                        SettingsScreen(
+                            mainVm = mainVm,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
                 }
             }
 
@@ -529,13 +533,18 @@ fun PaperlyRootApp(
                 )
             }
 
-            if (showSplash) {
-                val isAppReady = (hasSeenTour != null) && (!storageGranted || !isScanningDocs)
+            if (showSplashOverlay) {
+                val isAppReady = (hasSeenTour != null)
                 PaperlySplashScreen(
                     isAppReady = isAppReady,
                     isDark = isDark,
                     reduceMotion = a11y.reduceMotion,
-                    onFinished = { showSplash = false }
+                    onStartExit = { mountAppUi = true },
+                    onFinished = {
+                        mainVm.markLaunchSplashCompleted()
+                        mountAppUi = true
+                        showSplashOverlay = false
+                    }
                 )
             }
         }
