@@ -49,6 +49,7 @@ import com.example.model.DocType
 import com.example.composer.ui.PageComposerScreen
 import com.example.scanner.ui.DocumentScannerScreen
 import com.example.ui.components.OnboardingTourDialog
+import com.example.ui.components.PaperlySplashScreen
 import com.example.ui.components.ProgressOverlayDialog
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.rememberGlassAccessibilityPrefs
@@ -163,11 +164,12 @@ fun PaperlyRootApp(
         }
     }
 
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     var askedInitialPermission by rememberSaveable { mutableStateOf(false) }
     var showStoragePromptDialog by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(storageGranted, launchedFromExternalIntent, hasSeenTour) {
-        if (!launchedFromExternalIntent && hasSeenTour == true && !storageGranted && !askedInitialPermission) {
+    LaunchedEffect(storageGranted, launchedFromExternalIntent, hasSeenTour, showSplash) {
+        if (!showSplash && !launchedFromExternalIntent && hasSeenTour == true && !storageGranted && !askedInitialPermission) {
             askedInitialPermission = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 showStoragePromptDialog = true
@@ -302,7 +304,7 @@ fun PaperlyRootApp(
         val isDark = isPaperlyDarkTheme(settings.themeMode)
         val a11y = rememberGlassAccessibilityPrefs()
 
-        if (!launchedFromExternalIntent && hasSeenTour == false) {
+        if (!showSplash && !launchedFromExternalIntent && hasSeenTour == false) {
             OnboardingTourDialog(
                 isDark = isDark,
                 reduceTransparency = a11y.reduceTransparency,
@@ -311,7 +313,7 @@ fun PaperlyRootApp(
             )
         }
 
-        if (showStoragePromptDialog && !storageGranted && hasSeenTour == true) {
+        if (!showSplash && showStoragePromptDialog && !storageGranted && hasSeenTour == true) {
             AlertDialog(
                 onDismissRequest = { showStoragePromptDialog = false },
                 title = { Text("Allow Device Storage Access") },
@@ -524,6 +526,16 @@ fun PaperlyRootApp(
                 ProgressOverlayDialog(
                     progress = op,
                     onCancel = { mainVm.cancelActiveTask() }
+                )
+            }
+
+            if (showSplash) {
+                val isAppReady = (hasSeenTour != null) && (!storageGranted || !isScanningDocs)
+                PaperlySplashScreen(
+                    isAppReady = isAppReady,
+                    isDark = isDark,
+                    reduceMotion = a11y.reduceMotion,
+                    onFinished = { showSplash = false }
                 )
             }
         }

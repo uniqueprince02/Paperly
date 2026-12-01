@@ -28,6 +28,13 @@ val JetBrainsMonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Bold)
 )
 
+val NotoSansKannadaFontFamily = FontFamily(
+    Font(R.font.noto_sans_kannada, FontWeight.Normal),
+    Font(R.font.noto_sans_kannada, FontWeight.Medium),
+    Font(R.font.noto_sans_kannada, FontWeight.SemiBold),
+    Font(R.font.noto_sans_kannada, FontWeight.Bold)
+)
+
 val PaperlyTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = FrauncesFontFamily,

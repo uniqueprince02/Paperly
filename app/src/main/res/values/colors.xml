@@ -7,4 +7,7 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="paperly_splash_light">#FFFAF7F2</color>
+    <color name="paperly_splash_dark">#FF14110F</color>
+    <color name="paperly_burnt_orange">#FFC4501B</color>
 </resources>

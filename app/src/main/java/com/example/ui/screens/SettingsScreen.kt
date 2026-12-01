@@ -92,6 +92,7 @@ import com.example.model.ThemeMode
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
 import com.example.ui.components.GlassRow
+import com.example.ui.components.IndiaFlagBadge
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.PaperlyLogo
 import com.example.ui.components.SupportCoffeeIcon
@@ -99,6 +100,7 @@ import com.example.ui.components.SupportInstagramIcon
 import com.example.ui.components.SupportMailIcon
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.rememberGlassAccessibilityPrefs
+import com.example.util.BrandConstants
 import com.example.util.SupportConstants
 import com.example.viewmodel.AppUpdateUiState
 
@@ -640,6 +642,84 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+
+                // 7b. Made in India Badge Card (above About Paperly)
+                val tricolourGradient = Brush.horizontalGradient(
+                    colors = listOf(
+                        BrandConstants.IndiaSaffron,
+                        if (isDark) Color.White.copy(alpha = 0.85f) else Color(0xFFEAEAEA),
+                        BrandConstants.IndiaGreen
+                    )
+                )
+                GlassCard(
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency,
+                    modifier = Modifier.testTag("settings_made_in_india_card")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(tricolourGradient)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isDark) Color.White.copy(alpha = 0.08f)
+                                    else Color.White.copy(alpha = 0.72f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isDark) Color.White.copy(alpha = 0.14f)
+                                    else Color.Black.copy(alpha = 0.08f),
+                                    RoundedCornerShape(14.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            IndiaFlagBadge(
+                                reduceMotion = a11y.reduceMotion,
+                                width = 34.dp
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = BrandConstants.MADE_IN_INDIA_TITLE,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = BrandConstants.SLOGAN,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accent
+                            )
+                            Text(
+                                text = BrandConstants.MADE_IN_INDIA_SUBTITLE,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(tricolourGradient)
+                    )
                 }
 
                 // 8. About Paperly & Version / Check for Updates Card
