@@ -65,7 +65,9 @@ data class AppSettings(
     val defaultCompression: CompressionMode = CompressionMode.BALANCED,
     val defaultOcrLanguage: OcrLanguage = OcrLanguage.ENGLISH,
     val defaultPageSize: PdfPageSize = PdfPageSize.A4,
-    val homeDocViewMode: HomeDocViewMode = HomeDocViewMode.LIST
+    val homeDocViewMode: HomeDocViewMode = HomeDocViewMode.LIST,
+    val askFileNameBeforeSaving: Boolean = true,
+    val watermarkScansAndCollages: Boolean = true
 )
 
 @Serializable
@@ -372,5 +374,10 @@ data class DeviceDocumentItem(
     val sizeBytes: Long,
     val lastModifiedMs: Long,
     val docType: DocType
+)
+
+data class DocumentPageCountState(
+    val pageCount: Int? = null,
+    val isLocked: Boolean = false
 )
 

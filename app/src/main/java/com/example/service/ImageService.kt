@@ -220,6 +220,7 @@ class ImageService {
         items: List<Pair<String, File>>,
         config: ImageEditConfig,
         outputZip: File,
+        entryBaseName: String? = null,
         onItemProgress: (index: Int, name: String) -> Unit
     ): File = withContext(Dispatchers.IO) {
         ZipOutputStream(FileOutputStream(outputZip)).use { zos ->
@@ -230,7 +231,11 @@ class ImageService {
                 val tmpOut = File.createTempFile("batch_img_", ".${config.format.ext}")
                 try {
                     processImage(srcFile, config, tmpOut)
-                    var entryName = FileHelperService.suggestOutputName(name, "compressed", config.format.ext)
+                    var entryName = if (!entryBaseName.isNullOrBlank()) {
+                        FileNamingEngine.childEntryName(entryBaseName, idx + 1, config.format.ext)
+                    } else {
+                        FileHelperService.suggestOutputName(name, "compressed", config.format.ext)
+                    }
                     if (!usedNames.add(entryName)) {
                         entryName = "${idx + 1}_$entryName"
                     }

@@ -147,6 +147,8 @@ import java.util.concurrent.TimeUnit
 fun ScannerCameraStepScreen(
     uiState: ScannerUiState,
     scannerVm: ScannerViewModel,
+    watermarkEnabled: Boolean,
+    onToggleWatermark: (Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -244,6 +246,8 @@ fun ScannerCameraStepScreen(
             LiveCameraCaptureView(
                 uiState = uiState,
                 scannerVm = scannerVm,
+                watermarkEnabled = watermarkEnabled,
+                onToggleWatermark = onToggleWatermark,
                 onPickFromGallery = {
                     galleryLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -487,6 +491,8 @@ private fun CameraUnavailableFallbackScreen(
 private fun LiveCameraCaptureView(
     uiState: ScannerUiState,
     scannerVm: ScannerViewModel,
+    watermarkEnabled: Boolean,
+    onToggleWatermark: (Boolean) -> Unit,
     onPickFromGallery: () -> Unit,
     onShutterHaptic: () -> Unit,
     onClose: () -> Unit
@@ -1004,6 +1010,35 @@ private fun LiveCameraCaptureView(
                                     )
                                 }
                             }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Made in Paperly Watermark",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Bottom-right badge on exported scans",
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            Switch(
+                                checked = watermarkEnabled,
+                                onCheckedChange = onToggleWatermark,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = BurntOrange
+                                ),
+                                modifier = Modifier.testTag("camera_watermark_switch")
+                            )
                         }
                     }
                 }

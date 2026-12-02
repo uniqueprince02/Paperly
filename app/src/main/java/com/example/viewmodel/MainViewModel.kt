@@ -18,6 +18,7 @@ import com.example.model.DeviceDocumentItem
 import com.example.model.DiffLine
 import com.example.model.DocType
 import com.example.model.DocumentFilterCategory
+import com.example.model.DocumentPageCountState
 import com.example.model.HomeDocViewMode
 import com.example.model.ImageEditConfig
 import com.example.model.OcrLanguage
@@ -27,20 +28,25 @@ import com.example.model.RecentFileItem
 import com.example.model.RichBlock
 import com.example.model.RichBlockType
 import com.example.model.ThemeMode
+import com.example.service.ApkCompatibilityResult
 import com.example.service.DeviceDocumentScanner
+import com.example.service.DocumentPageCountService
 import com.example.service.DocxService
 import com.example.service.FileHelperService
+import com.example.service.FileNamingEngine
 import com.example.service.ImageService
+import com.example.service.MediaStoreSaveHelper
 import com.example.service.OcrService
 import com.example.service.PdfService
 import com.example.service.PptxService
+import com.example.service.ReservedPaperlyName
 import com.example.service.SpreadsheetService
 import com.example.service.TextCodeService
-import com.example.service.ApkCompatibilityResult
 import com.example.service.UpdateCheckResult
 import com.example.service.UpdateCheckerService
 import com.example.util.SupportConstants
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +58,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface MainNavEvent {
@@ -62,7 +69,22 @@ sealed interface MainNavEvent {
 data class PendingExport(
     val file: File,
     val suggestedName: String,
-    val mimeType: String
+    val mimeType: String,
+    val usedNumber: Int = 0
+)
+
+data class RenameTargetInfo(
+    val currentName: String,
+    val filePath: String? = null,
+    val uriString: String? = null,
+    val recentSizeBytes: Long = 0L,
+    val isActiveSession: Boolean = false
+)
+
+data class PaperlyToastEvent(
+    val message: String,
+    val actionLabel: String? = null,
+    val renameTarget: RenameTargetInfo? = null
 )
 
 sealed interface AppUpdateUiState {
@@ -126,6 +148,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val hasSeenOnboardingTour: StateFlow<Boolean?> = prefsRepo.hasSeenOnboardingTourFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val fileSaveCounter: StateFlow<Int> = prefsRepo.fileSaveCounterFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
     private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
 
@@ -147,11 +172,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = Channel<String>(Channel.BUFFERED)
     val toastMessage = _toastMessage.receiveAsFlow()
 
+    private val _toastEvents = Channel<PaperlyToastEvent>(Channel.BUFFERED)
+    val toastEvents = _toastEvents.receiveAsFlow()
+
     private val _navEvents = Channel<MainNavEvent>(Channel.BUFFERED)
     val navEvents = _navEvents.receiveAsFlow()
 
-    private val _pendingExport = MutableStateFlow<PendingExport?>(null)
-    val pendingExport: StateFlow<PendingExport?> = _pendingExport.asStateFlow()
+    private val _pendingSaveSheet = MutableStateFlow<PendingExport?>(null)
+    val pendingSaveSheet: StateFlow<PendingExport?> = _pendingSaveSheet.asStateFlow()
+
+    private val _safSaveTrigger = MutableStateFlow<PendingExport?>(null)
+    val safSaveTrigger: StateFlow<PendingExport?> = _safSaveTrigger.asStateFlow()
+    val pendingExport: StateFlow<PendingExport?> = _safSaveTrigger.asStateFlow()
 
     // Merge PDFs state
     private val _mergeList = MutableStateFlow<List<Pair<String, File>>>(emptyList())
@@ -160,6 +192,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Images to PDF state
     private val _imagesForPdf = MutableStateFlow<List<Pair<String, File>>>(emptyList())
     val imagesForPdf: StateFlow<List<Pair<String, File>>> = _imagesForPdf.asStateFlow()
+
+    @Volatile
+    private var imagesFromScan: Boolean = false
 
     // Batch Queue state
     private val _batchItems = MutableStateFlow<List<BatchQueueItem>>(emptyList())
@@ -178,6 +213,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _deviceDocuments = MutableStateFlow<List<DeviceDocumentItem>>(emptyList())
     val deviceDocuments: StateFlow<List<DeviceDocumentItem>> = _deviceDocuments.asStateFlow()
 
+    private val _docPageCounts = MutableStateFlow<Map<String, DocumentPageCountState>>(emptyMap())
+    val docPageCounts: StateFlow<Map<String, DocumentPageCountState>> = _docPageCounts.asStateFlow()
+
     private val _isScanningDocs = MutableStateFlow(false)
     val isScanningDocs: StateFlow<Boolean> = _isScanningDocs.asStateFlow()
 
@@ -191,6 +229,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pendingPdfInitialTab: StateFlow<String?> = _pendingPdfInitialTab.asStateFlow()
 
     private var activeJob: Job? = null
+    private var pageCountJob: Job? = null
+
+    @Volatile
+    private var highestCommittedCounterInSession: Int = 0
 
     @Volatile
     var splashCompletedThisProcess: Boolean = false
@@ -205,6 +247,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshStorageAndScan()
         }
         checkForAppUpdatesSilently()
+        viewModelScope.launch {
+            recentFiles.collect { items ->
+                scheduleRecentPageCountResolution(items)
+            }
+        }
     }
 
     fun refreshStorageAndScan() {
@@ -220,11 +267,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 documentScanner.scanAllDocuments()
             }.onSuccess { docs ->
                 _deviceDocuments.value = docs
+                scheduleDevicePageCountResolution(docs)
             }.onFailure {
                 showToast("Could not scan device documents.")
             }
             _isScanningDocs.value = false
         }
+    }
+
+    private fun scheduleDevicePageCountResolution(docs: List<DeviceDocumentItem>) {
+        pageCountJob?.cancel()
+        pageCountJob = viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            for (doc in docs.take(120)) {
+                if (_docPageCounts.value.containsKey(doc.id)) continue
+                val resolved = DocumentPageCountService.resolvePageCount(
+                    context = app,
+                    docType = doc.docType,
+                    filePath = doc.path,
+                    uriString = null
+                )
+                if (resolved.pageCount != null || resolved.isLocked) {
+                    _docPageCounts.value = _docPageCounts.value + (doc.id to resolved)
+                }
+            }
+        }
+    }
+
+    private fun scheduleRecentPageCountResolution(items: List<RecentFileItem>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            for (item in items) {
+                val key = recentPageCountKey(item)
+                if (_docPageCounts.value.containsKey(key)) continue
+                val parsedUri = runCatching { Uri.parse(item.uriString) }.getOrNull()
+                val filePath = if (parsedUri?.scheme == "file") parsedUri.path else null
+                val resolved = DocumentPageCountService.resolvePageCount(
+                    context = app,
+                    docType = item.docType,
+                    filePath = filePath,
+                    uriString = item.uriString.ifBlank { null }
+                )
+                if (resolved.pageCount != null || resolved.isLocked) {
+                    _docPageCounts.value = _docPageCounts.value + (key to resolved)
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun recentPageCountKey(item: RecentFileItem): String = "recent:${item.name}:${item.sizeBytes}"
     }
 
     fun setDocFilterCategory(category: DocumentFilterCategory) {
@@ -335,6 +427,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showToast(msg: String) {
         _toastMessage.trySend(msg)
+        _toastEvents.trySend(PaperlyToastEvent(msg))
+    }
+
+    private fun showToastWithRename(msg: String, renameTarget: RenameTargetInfo) {
+        _toastMessage.trySend(msg)
+        _toastEvents.trySend(
+            PaperlyToastEvent(
+                message = msg,
+                actionLabel = "Rename",
+                renameTarget = renameTarget
+            )
+        )
     }
 
     fun cancelActiveTask() {
@@ -534,20 +638,137 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeSession.value = _activeSession.value?.copy(isDirty = false)
     }
 
+    private fun currentEffectiveCounter(): Int = maxOf(fileSaveCounter.value, highestCommittedCounterInSession)
+
+    private fun collectKnownFileNames(): List<String> = buildList {
+        _activeSession.value?.fileName?.let { add(it) }
+        recentFiles.value.forEach { add(it.name) }
+        deviceDocuments.value.forEach { add(it.name) }
+        fileHelper.exportsDir().listFiles()?.forEach { add(it.name) }
+    }
+
+    fun reservePaperlyName(ext: String): ReservedPaperlyName {
+        val cleanExt = ext.trim().trimStart('.').ifBlank { "pdf" }.lowercase()
+        return FileNamingEngine.buildReservedName(
+            persistedCounter = currentEffectiveCounter(),
+            existingFileNames = collectKnownFileNames(),
+            extension = cleanExt
+        )
+    }
+
+    fun nextPaperlyBaseName(ext: String): String = reservePaperlyName(ext).baseName
+
+    private suspend fun commitUsedSaveNumber(usedNumber: Int) {
+        if (usedNumber <= 0) return
+        highestCommittedCounterInSession = maxOf(highestCommittedCounterInSession, usedNumber)
+        prefsRepo.commitSavedFileNumber(usedNumber)
+    }
+
+    private fun resolveReservationForExport(suggestedName: String, file: File): ReservedPaperlyName {
+        val ext = suggestedName.substringAfterLast('.', "")
+            .ifBlank { file.extension }
+            .ifBlank { "pdf" }
+            .lowercase()
+        val effectiveCounter = currentEffectiveCounter()
+        val preNum = FileNamingEngine.extractPaperlyNumber(suggestedName)
+        if (preNum != null && preNum > effectiveCounter) {
+            val base = "${FileNamingEngine.PREFIX}$preNum"
+            return ReservedPaperlyName(
+                number = preNum,
+                baseName = base,
+                extension = ext,
+                fullFileName = FileNamingEngine.fullNameWithExtension(base, ext)
+            )
+        }
+        return reservePaperlyName(ext)
+    }
+
     fun requestSaveAs(file: File, suggestedName: String, mimeType: String) {
-        _pendingExport.value = PendingExport(file, suggestedName, mimeType)
+        val reserved = resolveReservationForExport(suggestedName, file)
+        if (settings.value.askFileNameBeforeSaving) {
+            _pendingSaveSheet.value = PendingExport(
+                file = file,
+                suggestedName = reserved.fullFileName,
+                mimeType = mimeType,
+                usedNumber = reserved.number
+            )
+        } else {
+            viewModelScope.launch {
+                runCatching {
+                    MediaStoreSaveHelper.saveFileDirectlyToDownloads(
+                        context = getApplication(),
+                        sourceFile = file,
+                        fileName = reserved.fullFileName,
+                        mimeType = mimeType
+                    )
+                }.onSuccess { result ->
+                    commitUsedSaveNumber(reserved.number)
+                    prefsRepo.addRecentFile(
+                        RecentFileItem(
+                            name = result.displayName,
+                            sizeBytes = file.length(),
+                            docType = fileHelper.classifyFile(reserved.extension, mimeType).first,
+                            uriString = result.uriString
+                        )
+                    )
+                    markSessionSaved()
+                    refreshStorageAndScan()
+                    showToastWithRename(
+                        msg = "Saved ${result.displayName}",
+                        renameTarget = RenameTargetInfo(
+                            currentName = result.displayName,
+                            filePath = result.savedFilePath,
+                            uriString = result.uriString,
+                            recentSizeBytes = file.length()
+                        )
+                    )
+                }.onFailure { err ->
+                    showToast(err.message ?: "Failed to save ${reserved.fullFileName}")
+                }
+            }
+        }
+    }
+
+    fun confirmSaveSheet(finalFullFileName: String) {
+        val pending = _pendingSaveSheet.value ?: return
+        _pendingSaveSheet.value = null
+        val ext = pending.suggestedName.substringAfterLast('.', pending.file.extension.ifBlank { "pdf" })
+        val normalized = FileNamingEngine.fullNameWithExtension(finalFullFileName, ext)
+        _safSaveTrigger.value = pending.copy(suggestedName = normalized)
+    }
+
+    fun dismissSaveSheet() {
+        _pendingSaveSheet.value = null
     }
 
     fun completeSaveAs(targetUri: Uri?) {
-        val pending = _pendingExport.value ?: return
-        _pendingExport.value = null
+        val pending = _safSaveTrigger.value ?: return
+        _safSaveTrigger.value = null
         if (targetUri == null) return
         viewModelScope.launch {
             runCatching {
                 fileHelper.writeFileToUri(pending.file, targetUri)
+                commitUsedSaveNumber(pending.usedNumber)
+                val ext = pending.suggestedName.substringAfterLast('.', pending.file.extension.ifBlank { "pdf" })
+                prefsRepo.addRecentFile(
+                    RecentFileItem(
+                        name = pending.suggestedName,
+                        sizeBytes = pending.file.length(),
+                        docType = fileHelper.classifyFile(ext, pending.mimeType).first,
+                        uriString = targetUri.toString()
+                    )
+                )
                 markSessionSaved()
+                refreshStorageAndScan()
             }.onSuccess {
-                showToast("Saved ${pending.suggestedName}")
+                showToastWithRename(
+                    msg = "Saved ${pending.suggestedName}",
+                    renameTarget = RenameTargetInfo(
+                        currentName = pending.suggestedName,
+                        uriString = targetUri.toString(),
+                        recentSizeBytes = pending.file.length()
+                    )
+                )
             }.onFailure {
                 showToast(it.message ?: "Failed to save file.")
             }
@@ -555,10 +776,128 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun shareFile(file: File, ext: String) {
-        runCatching {
-            fileHelper.shareFile(file, FileHelperService.mimeForExtension(ext))
-        }.onFailure {
-            showToast(it.message ?: "Unable to open share sheet.")
+        viewModelScope.launch {
+            runCatching {
+                val cleanExt = ext.trim().trimStart('.').ifBlank { file.extension }.ifBlank { "pdf" }.lowercase()
+                val preNum = FileNamingEngine.extractPaperlyNumber(file.name)
+                val effectiveCounter = currentEffectiveCounter()
+                val reserved = if (preNum != null && preNum > effectiveCounter && file.extension.equals(cleanExt, ignoreCase = true)) {
+                    ReservedPaperlyName(preNum, "${FileNamingEngine.PREFIX}$preNum", cleanExt, file.name)
+                } else {
+                    reservePaperlyName(cleanExt)
+                }
+                val shareFileTarget = withContext(Dispatchers.IO) {
+                    val dest = File(fileHelper.exportsDir(), reserved.fullFileName)
+                    if (file.absolutePath != dest.absolutePath) {
+                        file.copyTo(dest, overwrite = true)
+                    }
+                    dest
+                }
+                fileHelper.shareFile(shareFileTarget, FileHelperService.mimeForExtension(cleanExt))
+                commitUsedSaveNumber(reserved.number)
+            }.onFailure {
+                showToast(it.message ?: "Unable to open share sheet.")
+            }
+        }
+    }
+
+    fun renameDocument(target: RenameTargetInfo, newFullFileName: String) {
+        viewModelScope.launch {
+            val currentExt = target.currentName.substringAfterLast('.', "")
+            val finalName = if (currentExt.isNotBlank()) {
+                FileNamingEngine.fullNameWithExtension(newFullFileName, currentExt)
+            } else {
+                newFullFileName.trim()
+            }
+            if (finalName == target.currentName) return@launch
+
+            if (target.isActiveSession) {
+                renameActiveSession(finalName)
+                return@launch
+            }
+
+            val res = MediaStoreSaveHelper.renameBackedDocument(
+                context = getApplication(),
+                filePath = target.filePath,
+                uriString = target.uriString,
+                newFullFileName = finalName
+            )
+            res.onSuccess { (updatedPath, updatedUri) ->
+                prefsRepo.renameRecentFile(
+                    oldName = target.currentName,
+                    oldSizeBytes = target.recentSizeBytes,
+                    newName = finalName,
+                    newUriString = updatedUri
+                )
+                if (!target.filePath.isNullOrBlank()) {
+                    _deviceDocuments.value = _deviceDocuments.value.map { d ->
+                        if (d.path == target.filePath) d.copy(name = finalName, path = updatedPath ?: d.path)
+                        else d
+                    }
+                }
+                val active = _activeSession.value
+                if (active != null && (active.fileName == target.currentName || (!target.uriString.isNullOrBlank() && active.sourceUri?.toString() == target.uriString))) {
+                    _activeSession.value = active.copy(
+                        fileName = finalName,
+                        sourceUri = updatedUri?.let { Uri.parse(it) } ?: active.sourceUri
+                    )
+                }
+                showToast("Renamed to $finalName")
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not rename ${target.currentName}.")
+            }
+        }
+    }
+
+    fun renameActiveSession(newFullFileName: String) {
+        val current = _activeSession.value ?: return
+        val ext = current.fileName.substringAfterLast('.', current.workingFile.extension.ifBlank { "pdf" })
+        val finalName = FileNamingEngine.fullNameWithExtension(newFullFileName, ext)
+        if (finalName == current.fileName) return
+
+        viewModelScope.launch {
+            val sourceUriStr = current.sourceUri?.toString()
+            val filePath = if (current.sourceUri?.scheme == "file") current.sourceUri.path else null
+            val res = if (!filePath.isNullOrBlank() || sourceUriStr?.startsWith("content://") == true) {
+                MediaStoreSaveHelper.renameBackedDocument(
+                    context = getApplication(),
+                    filePath = filePath,
+                    uriString = sourceUriStr,
+                    newFullFileName = finalName
+                )
+            } else {
+                Result.success(null to sourceUriStr)
+            }
+            res.onSuccess { (updatedPath, updatedUri) ->
+                val renamedWorking = withContext(Dispatchers.IO) {
+                    val dest = File(current.workingFile.parentFile, finalName)
+                    if (current.workingFile.exists() && current.workingFile.absolutePath != dest.absolutePath && !dest.exists()) {
+                        if (current.workingFile.renameTo(dest)) dest else current.workingFile
+                    } else {
+                        current.workingFile
+                    }
+                }
+                _activeSession.value = current.copy(
+                    fileName = finalName,
+                    workingFile = renamedWorking,
+                    sourceUri = updatedUri?.let { Uri.parse(it) } ?: current.sourceUri
+                )
+                prefsRepo.renameRecentFile(
+                    oldName = current.fileName,
+                    oldSizeBytes = current.sizeBytes,
+                    newName = finalName,
+                    newUriString = updatedUri
+                )
+                if (!filePath.isNullOrBlank()) {
+                    _deviceDocuments.value = _deviceDocuments.value.map { d ->
+                        if (d.path == filePath) d.copy(name = finalName, path = updatedPath ?: d.path)
+                        else d
+                    }
+                }
+                showToast("Renamed to $finalName")
+            }.onFailure { err ->
+                showToast(err.message ?: "Could not rename file.")
+            }
         }
     }
 
@@ -603,7 +942,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val out = fileHelper.createTempFile("merged", "pdf")
             update("Merging pages...", 0.5f)
             pdfService.mergePdfs(items.map { it.second }, out)
-            onReady(out, "merged_document.pdf")
+            onReady(out, reservePaperlyName("pdf").fullFileName)
         }
     }
 
@@ -616,6 +955,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     info.name to fileHelper.copyUriToTempFile(uri, info.name)
                 } else null
             }
+            imagesFromScan = false
             _imagesForPdf.value = _imagesForPdf.value + added
         }
     }
@@ -625,6 +965,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (index in list.indices) {
             list.removeAt(index)
             _imagesForPdf.value = list
+            if (list.isEmpty()) imagesFromScan = false
         }
     }
 
@@ -637,8 +978,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun appendImagesForPdf(files: List<Pair<String, File>>) {
+    fun appendImagesForPdf(files: List<Pair<String, File>>, fromScanner: Boolean = false) {
         if (files.isEmpty()) return
+        if (fromScanner) {
+            imagesFromScan = true
+        }
         _imagesForPdf.value = _imagesForPdf.value + files
     }
 
@@ -683,12 +1027,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Select at least one image.")
             return
         }
+        val shouldWatermark = imagesFromScan && settings.value.watermarkScansAndCollages
         runTask("Creating PDF", "Converting ${items.size} images...") { update ->
             val out = fileHelper.createTempFile("images_bundle", "pdf")
-            pdfService.imagesToPdf(items.map { it.second }, out, pageSize, marginPt, landscape) { cur, total ->
+            pdfService.imagesToPdf(
+                imageFiles = items.map { it.second },
+                outputFile = out,
+                pageSize = pageSize,
+                marginPt = marginPt,
+                landscape = landscape,
+                applyPaperlyWatermark = shouldWatermark
+            ) { cur, total ->
                 update("Embedding image $cur of $total", cur.toFloat() / total.coerceAtLeast(1))
             }
-            onReady(out, "images_to_pdf.pdf")
+            onReady(out, reservePaperlyName("pdf").fullFileName)
         }
     }
 
@@ -728,14 +1080,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             when (operation) {
                 BatchOperationType.COMPRESS_IMAGES -> {
+                    val reserved = reservePaperlyName("zip")
                     val outZip = fileHelper.createTempFile("batch_compressed_images", "zip")
-                    imageService.batchCompressToZip(localPairs, ImageEditConfig(), outZip) { idx, name ->
+                    imageService.batchCompressToZip(
+                        items = localPairs,
+                        config = ImageEditConfig(),
+                        outputZip = outZip,
+                        entryBaseName = reserved.baseName
+                    ) { idx, name ->
                         update("Compressing $name...", 0.5f + (idx + 1).toFloat() / (localPairs.size * 2f))
                         _batchItems.value = _batchItems.value.mapIndexed { i, q ->
                             if (i <= idx) q.copy(status = BatchItemStatus.DONE, detail = "Compressed") else q
                         }
                     }
-                    onOutputReady(outZip, "compressed_images.zip", "application/zip")
+                    onOutputReady(outZip, reserved.fullFileName, "application/zip")
                 }
                 BatchOperationType.IMAGES_TO_PDF -> {
                     val outPdf = fileHelper.createTempFile("batch_images", "pdf")
@@ -743,13 +1101,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         update("Adding image $cur/$total...", 0.5f + cur.toFloat() / (total * 2f))
                     }
                     _batchItems.value = _batchItems.value.map { it.copy(status = BatchItemStatus.DONE, detail = "Added to PDF") }
-                    onOutputReady(outPdf, "batch_images.pdf", "application/pdf")
+                    onOutputReady(outPdf, reservePaperlyName("pdf").fullFileName, "application/pdf")
                 }
                 BatchOperationType.MERGE_PDFS -> {
                     val outPdf = fileHelper.createTempFile("batch_merged", "pdf")
                     pdfService.mergePdfs(localPairs.map { it.second }, outPdf)
                     _batchItems.value = _batchItems.value.map { it.copy(status = BatchItemStatus.DONE, detail = "Merged") }
-                    onOutputReady(outPdf, "merged_batch.pdf", "application/pdf")
+                    onOutputReady(outPdf, reservePaperlyName("pdf").fullFileName, "application/pdf")
                 }
                 BatchOperationType.OCR_IMAGES -> {
                     val combined = StringBuilder()
@@ -768,7 +1126,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val outTxt = fileHelper.createTempFile("batch_ocr", "txt")
                     outTxt.writeText(combined.toString())
-                    onOutputReady(outTxt, "ocr_results.txt", "text/plain")
+                    onOutputReady(outTxt, reservePaperlyName("txt").fullFileName, "text/plain")
                 }
             }
         }
@@ -808,7 +1166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             update("Writing Excel workbook...", 0.92f)
             val out = fileHelper.createTempFile("pdf_table", "xlsx")
             spreadsheetService.writeXlsx(workbook, out)
-            val outName = FileHelperService.suggestOutputName(info.name, "converted", "xlsx")
+            val outName = reservePaperlyName("xlsx").fullFileName
             onReady(out, outName, FileHelperService.mimeForExtension("xlsx"), DocType.XLSX)
         }
     }
@@ -832,7 +1190,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             update("Rendering PDF pages...", 0.7f)
             val out = fileHelper.createTempFile("sheet_pdf", "pdf")
             spreadsheetService.exportToPdf(workbook, out)
-            val outName = FileHelperService.suggestOutputName(info.name, "pdf", "pdf")
+            val outName = reservePaperlyName("pdf").fullFileName
             onReady(out, outName, "application/pdf", DocType.PDF)
         }
     }
@@ -853,7 +1211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             update("Generating Word (.docx)...", 0.92f)
             val out = fileHelper.createTempFile("pdf_word", "docx")
             docxService.writeDocx(blocks, out)
-            val outName = FileHelperService.suggestOutputName(info.name, "converted", "docx")
+            val outName = reservePaperlyName("docx").fullFileName
             onReady(out, outName, FileHelperService.mimeForExtension("docx"), DocType.DOCX)
         }
     }
@@ -873,7 +1231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             update("Rendering PDF...", 0.8f)
             val out = fileHelper.createTempFile("word_pdf", "pdf")
             docxService.exportToPdf(blocks, out)
-            val outName = FileHelperService.suggestOutputName(info.name, "pdf", "pdf")
+            val outName = reservePaperlyName("pdf").fullFileName
             onReady(out, outName, "application/pdf", DocType.PDF)
         }
     }
@@ -893,7 +1251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             update("Rendering ${slides.size} slide(s) to PDF...", 0.75f)
             val out = fileHelper.createTempFile("slides_pdf", "pdf")
             pptxService.exportToPdf(slides, out)
-            val outName = FileHelperService.suggestOutputName(info.name, "slides", "pdf")
+            val outName = reservePaperlyName("pdf").fullFileName
             onReady(out, outName, "application/pdf", DocType.PDF)
         }
     }
@@ -910,10 +1268,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val src = fileHelper.copyUriToTempFile(uri, info.name)
             val slides = pptxService.readPptx(src)
             update("Rendering ${slides.size} PNG slides...", 0.65f)
+            val reserved = reservePaperlyName("zip")
             val out = fileHelper.createTempFile("slides_png", "zip")
-            pptxService.exportSlidesAsZip(slides, out)
-            val outName = FileHelperService.suggestOutputName(info.name, "slides", "zip")
-            onReady(out, outName, "application/zip", null)
+            pptxService.exportSlidesAsZip(slides, out, entryBaseName = reserved.baseName)
+            onReady(out, reserved.fullFileName, "application/zip", null)
         }
     }
 
@@ -955,6 +1313,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Default page size set to ${size.label}")
     }
 
+    fun setAskFileNameBeforeSaving(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(askFileNameBeforeSaving = enabled) }
+        showToast(if (enabled) "Save file sheet enabled" else "Quick auto-save enabled (PaperlyN)")
+    }
+
+    fun setWatermarkScansAndCollages(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(watermarkScansAndCollages = enabled) }
+        showToast(
+            if (enabled) "\"Made in Paperly\" watermark turned On"
+            else "\"Made in Paperly\" watermark turned Off"
+        )
+    }
+
     fun toggleHomeDocViewMode() = viewModelScope.launch {
         val next = if (settings.value.homeDocViewMode == HomeDocViewMode.LIST) {
             HomeDocViewMode.GRID
@@ -990,7 +1361,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveGithubRepo(
         rawInput: String,
         checkAfterSave: Boolean = false,
-        onUpdateAvailable: (String) -> Unit = {}
+        onUpdateAvailable: (AppUpdateUiState.Available) -> Unit = {}
     ) = viewModelScope.launch {
         val normalized = UpdateCheckerService.normalizeGithubRepoInput(rawInput)
         if (normalized == null) {

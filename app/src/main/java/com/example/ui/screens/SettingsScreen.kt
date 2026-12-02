@@ -429,6 +429,65 @@ fun SettingsScreen(
                         title = "Data & Preferences",
                         accent = accent
                     )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Ask for file name before saving",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Show a quick Save sheet to review or rename Paperly1, Paperly2 files before saving.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlassChip(
+                                label = "On",
+                                selected = settings.askFileNameBeforeSaving,
+                                isDark = isDark,
+                                reduceMotion = a11y.reduceMotion,
+                                reduceTransparency = a11y.reduceTransparency,
+                                modifier = Modifier.testTag("settings_ask_filename_on_chip"),
+                                onClick = { mainVm.setAskFileNameBeforeSaving(true) }
+                            )
+                            GlassChip(
+                                label = "Off",
+                                selected = !settings.askFileNameBeforeSaving,
+                                isDark = isDark,
+                                reduceMotion = a11y.reduceMotion,
+                                reduceTransparency = a11y.reduceTransparency,
+                                modifier = Modifier.testTag("settings_ask_filename_off_chip"),
+                                onClick = { mainVm.setAskFileNameBeforeSaving(false) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Watermark scans & collages",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Adds \"Made in Paperly\" corner badge to Scanner & Page Composer exports.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = settings.watermarkScansAndCollages,
+                            onCheckedChange = { mainVm.setWatermarkScansAndCollages(it) },
+                            modifier = Modifier.testTag("settings_watermark_switch")
+                        )
+                    }
+
                     val clearShape = RoundedCornerShape(16.dp)
                     Surface(
                         color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f),

@@ -94,6 +94,7 @@ import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
@@ -119,6 +120,7 @@ fun ImageWorkspaceScreen(
     var isLoading by remember { mutableStateOf(true) }
     var ocrExtractedText by remember { mutableStateOf<String?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
 
     BackHandler(onBack = onNavigateBack)
 
@@ -187,6 +189,17 @@ fun ImageWorkspaceScreen(
         )
     }
 
+    if (showRenameDialog) {
+        RenameDocumentDialog(
+            currentFullName = session?.fileName ?: "Image.jpg",
+            onConfirm = { newName ->
+                showRenameDialog = false
+                mainVm.renameActiveSession(newName)
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
     if (showExportSheet && processedResult != null) {
         val baseName = session?.fileName ?: "image.jpg"
         val res = processedResult!!
@@ -196,7 +209,7 @@ fun ImageWorkspaceScreen(
             onSaveCopyAs = {
                 mainVm.requestSaveAs(
                     res.outputFile,
-                    FileHelperService.suggestOutputName(baseName, "edited", config.format.ext),
+                    mainVm.reservePaperlyName(config.format.ext).fullFileName,
                     config.format.mimeType
                 )
             },
@@ -208,7 +221,7 @@ fun ImageWorkspaceScreen(
                         mainVm.pdfService.imagesToPdf(listOf(res.outputFile), outPdf, settings.defaultPageSize)
                         mainVm.requestSaveAs(
                             outPdf,
-                            FileHelperService.suggestOutputName(baseName, "pdf", "pdf"),
+                            mainVm.reservePaperlyName("pdf").fullFileName,
                             "application/pdf"
                         )
                     }
@@ -243,6 +256,7 @@ fun ImageWorkspaceScreen(
                         sizeBytes = processedResult?.outputBytes ?: session?.sizeBytes ?: 0L,
                         isDirty = false,
                         onBack = onNavigateBack,
+                        onRenameClick = { showRenameDialog = true },
                         onExportClick = { showExportSheet = true }
                     )
                 }
@@ -474,7 +488,7 @@ fun ImageWorkspaceScreen(
                                                 mainVm.pdfService.imagesToPdf(listOf(res.outputFile), outPdf, settings.defaultPageSize)
                                                 mainVm.requestSaveAs(
                                                     outPdf,
-                                                    FileHelperService.suggestOutputName(session?.fileName ?: "image", "pdf", "pdf"),
+                                                    mainVm.reservePaperlyName("pdf").fullFileName,
                                                     "application/pdf"
                                                 )
                                             }

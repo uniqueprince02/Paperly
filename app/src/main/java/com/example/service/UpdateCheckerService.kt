@@ -7,6 +7,11 @@ import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -141,12 +146,21 @@ object UpdateCheckerService {
      * Parses the first valid downloadable .apk asset from a GitHub Release JSON object.
      */
     fun extractApkAsset(releaseJson: JSONObject): ApkReleaseAsset? {
-        val assets = releaseJson.optJSONArray("assets") ?: return null
-        for (i in 0 until assets.length()) {
-            val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name", "").trim()
-            val url = asset.optString("browser_download_url", "").trim()
-            val size = asset.optLong("size", -1L)
+        return extractApkAssetFromRawJson(releaseJson.toString())
+    }
+
+    /**
+     * Pure-Kotlin parser for GitHub Release assets so APK metadata extraction works cleanly on JVM and Android.
+     */
+    fun extractApkAssetFromRawJson(rawReleaseJson: String): ApkReleaseAsset? {
+        if (rawReleaseJson.isBlank()) return null
+        val root = runCatching { Json.parseToJsonElement(rawReleaseJson).jsonObject }.getOrNull() ?: return null
+        val assets = runCatching { root["assets"]?.jsonArray }.getOrNull() ?: return null
+        for (item in assets) {
+            val obj = runCatching { item.jsonObject }.getOrNull() ?: continue
+            val name = runCatching { obj["name"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+            val url = runCatching { obj["browser_download_url"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+            val size = runCatching { obj["size"]?.jsonPrimitive?.longOrNull }.getOrNull() ?: -1L
             if (name.endsWith(".apk", ignoreCase = true) &&
                 (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true))
             ) {
@@ -215,7 +229,7 @@ object UpdateCheckerService {
                 break
             }
 
-            val activeConn = conn ?: throw IllegalStateException("No download connection established")
+            val activeConn = checkNotNull(conn) { "No download connection established" }
             val headerLength = activeConn.contentLengthLong.takeIf { it > 0L }
             val totalBytes = headerLength ?: expectedSizeBytes ?: -1L
 

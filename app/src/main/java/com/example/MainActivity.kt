@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,8 +54,13 @@ import com.example.scanner.ui.DocumentScannerScreen
 import com.example.ui.components.OnboardingTourDialog
 import com.example.ui.components.PaperlySplashScreen
 import com.example.ui.components.ProgressOverlayDialog
+import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.SaveFileBottomSheet
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.rememberGlassAccessibilityPrefs
+import com.example.viewmodel.MainNavEvent
+import com.example.viewmodel.MainViewModel
+import com.example.viewmodel.RenameTargetInfo
 import com.example.ui.navigation.DocxWorkspaceRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.ImageWorkspaceRoute
@@ -75,8 +82,6 @@ import com.example.ui.screens.SpreadsheetWorkspaceScreen
 import com.example.ui.screens.TextCodeWorkspaceScreen
 import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.theme.PaperlyTheme
-import com.example.viewmodel.MainNavEvent
-import com.example.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
 
@@ -118,10 +123,12 @@ fun PaperlyRootApp(
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val recentFiles by mainVm.recentFiles.collectAsStateWithLifecycle()
     val progress by mainVm.progress.collectAsStateWithLifecycle()
-    val pendingExport by mainVm.pendingExport.collectAsStateWithLifecycle()
+    val pendingSaveSheet by mainVm.pendingSaveSheet.collectAsStateWithLifecycle()
+    val safSaveTrigger by mainVm.safSaveTrigger.collectAsStateWithLifecycle()
 
     val storageGranted by mainVm.storagePermissionGranted.collectAsStateWithLifecycle()
     val deviceDocuments by mainVm.deviceDocuments.collectAsStateWithLifecycle()
+    val docPageCounts by mainVm.docPageCounts.collectAsStateWithLifecycle()
     val isScanningDocs by mainVm.isScanningDocs.collectAsStateWithLifecycle()
     val docFilterCategory by mainVm.docFilterCategory.collectAsStateWithLifecycle()
     val docSearchQuery by mainVm.docSearchQuery.collectAsStateWithLifecycle()
@@ -132,6 +139,7 @@ fun PaperlyRootApp(
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    var activeRenameTarget by remember { mutableStateOf<RenameTargetInfo?>(null) }
 
     val legacyStorageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -266,14 +274,21 @@ fun PaperlyRootApp(
         }
     }
 
-    LaunchedEffect(pendingExport) {
-        val pending = pendingExport ?: return@LaunchedEffect
+    LaunchedEffect(safSaveTrigger) {
+        val pending = safSaveTrigger ?: return@LaunchedEffect
         saveDocumentLauncher.launch(pending.suggestedName)
     }
 
     LaunchedEffect(Unit) {
-        mainVm.toastMessage.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
+        mainVm.toastEvents.collect { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = event.actionLabel,
+                duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed && event.renameTarget != null) {
+                activeRenameTarget = event.renameTarget
+            }
         }
     }
 
@@ -357,6 +372,7 @@ fun PaperlyRootApp(
                         storagePermissionGranted = storageGranted,
                         isScanningDocs = isScanningDocs,
                         deviceDocuments = deviceDocuments,
+                        docPageCounts = docPageCounts,
                         favoriteDocIds = favoriteDocIds,
                         docFilterCategory = docFilterCategory,
                         docSearchQuery = docSearchQuery,
@@ -366,6 +382,23 @@ fun PaperlyRootApp(
                         onDocSearchChange = { mainVm.setDocSearchQuery(it) },
                         onOpenDeviceDocument = { mainVm.openDeviceDocument(it) },
                         onToggleFavoriteDocument = { mainVm.toggleFavoriteDocument(it) },
+                        onRenameDeviceDocument = { doc ->
+                            activeRenameTarget = RenameTargetInfo(
+                                currentName = doc.name,
+                                filePath = doc.path,
+                                uriString = Uri.fromFile(java.io.File(doc.path)).toString(),
+                                recentSizeBytes = doc.sizeBytes
+                            )
+                        },
+                        onRenameRecentFile = { item ->
+                            val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
+                            activeRenameTarget = RenameTargetInfo(
+                                currentName = item.name,
+                                filePath = if (parsed?.scheme == "file") parsed.path else null,
+                                uriString = item.uriString.ifBlank { null },
+                                recentSizeBytes = item.sizeBytes
+                            )
+                        },
                         onShareSelectedDocuments = { mainVm.shareDeviceDocuments(it) },
                         onDeleteSelectedDocuments = { docs, onDone ->
                             mainVm.deleteDeviceDocuments(docs, onDone)
@@ -506,7 +539,7 @@ fun PaperlyRootApp(
                             mainVm.addGeneratedPdfToMerge(file, name)
                         },
                         onOpenImagesToPdfTool = { files ->
-                            mainVm.appendImagesForPdf(files)
+                            mainVm.appendImagesForPdf(files, fromScanner = true)
                             navController.popBackStack()
                             if (!route.returnToImagesToPdf) {
                                 navController.navigate(ToolsHubRoute("IMAGES_TO_PDF"))
@@ -536,6 +569,37 @@ fun PaperlyRootApp(
                 ProgressOverlayDialog(
                     progress = op,
                     onCancel = { mainVm.cancelActiveTask() }
+                )
+            }
+
+            pendingSaveSheet?.let { sheetExport ->
+                val rawName = sheetExport.suggestedName
+                val ext = rawName.substringAfterLast('.', sheetExport.file.extension.ifBlank { "pdf" })
+                val baseName = if (rawName.endsWith(".$ext", ignoreCase = true)) {
+                    rawName.dropLast(ext.length + 1)
+                } else {
+                    rawName
+                }
+                SaveFileBottomSheet(
+                    file = sheetExport.file,
+                    defaultBaseName = baseName,
+                    extension = ext,
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency,
+                    onConfirmSave = { finalName -> mainVm.confirmSaveSheet(finalName) },
+                    onDismiss = { mainVm.dismissSaveSheet() }
+                )
+            }
+
+            activeRenameTarget?.let { renameTarget ->
+                RenameDocumentDialog(
+                    currentFullName = renameTarget.currentName,
+                    title = "Rename file",
+                    onConfirm = { newName ->
+                        mainVm.renameDocument(renameTarget, newName)
+                        activeRenameTarget = null
+                    },
+                    onDismiss = { activeRenameTarget = null }
                 )
             }
 

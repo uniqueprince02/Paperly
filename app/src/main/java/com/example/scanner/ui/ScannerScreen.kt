@@ -41,6 +41,7 @@ fun DocumentScannerScreen(
     scannerVm: ScannerViewModel = viewModel()
 ) {
     val uiState by scannerVm.state.collectAsStateWithLifecycle()
+    val settings by mainVm.settings.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -49,10 +50,33 @@ fun DocumentScannerScreen(
         }
     }
 
+    LaunchedEffect(settings.watermarkScansAndCollages) {
+        scannerVm.syncWatermarkSetting(settings.watermarkScansAndCollages)
+    }
+
+    LaunchedEffect(uiState.step, uiState.exportOptions.format) {
+        if (uiState.step == ScannerStep.EXPORT) {
+            val ext = if (uiState.pages.size > 1 &&
+                (uiState.exportOptions.format == com.example.scanner.model.ScanExportFormat.JPG ||
+                    uiState.exportOptions.format == com.example.scanner.model.ScanExportFormat.PNG)
+            ) {
+                "zip"
+            } else {
+                uiState.exportOptions.format.ext
+            }
+            scannerVm.seedDefaultExportBaseName(mainVm.nextPaperlyBaseName(ext))
+        }
+    }
+
     val handleExitRequest = {
         scannerVm.requestDiscardOrBack {
             onExitToHome()
         }
+    }
+
+    val toggleWatermark: (Boolean) -> Unit = { enabled ->
+        scannerVm.syncWatermarkSetting(enabled)
+        mainVm.setWatermarkScansAndCollages(enabled)
     }
 
     BackHandler {
@@ -82,6 +106,8 @@ fun DocumentScannerScreen(
                 ScannerCameraStepScreen(
                     uiState = uiState,
                     scannerVm = scannerVm,
+                    watermarkEnabled = settings.watermarkScansAndCollages,
+                    onToggleWatermark = toggleWatermark,
                     onClose = handleExitRequest
                 )
             }
@@ -104,6 +130,8 @@ fun DocumentScannerScreen(
                     uiState = uiState,
                     scannerVm = scannerVm,
                     returnToImagesToPdf = returnToImagesToPdf,
+                    watermarkEnabled = settings.watermarkScansAndCollages,
+                    onToggleWatermark = toggleWatermark,
                     onSaveToDevice = { file, name, mime ->
                         mainVm.requestSaveAs(file, name, mime)
                     },

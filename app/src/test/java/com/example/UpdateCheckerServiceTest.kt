@@ -44,8 +44,7 @@ class UpdateCheckerServiceTest {
 
     @Test
     fun extractApkAsset_selectsFirstValidApkAsset() {
-        val json = org.json.JSONObject(
-            """
+        val rawJson = """
             {
               "tag_name": "v1.14",
               "assets": [
@@ -61,14 +60,16 @@ class UpdateCheckerServiceTest {
                 }
               ]
             }
-            """.trimIndent()
-        )
-        val asset = UpdateCheckerService.extractApkAsset(json)
+        """.trimIndent()
+        val asset = UpdateCheckerService.extractApkAssetFromRawJson(rawJson)
         assertEquals("paperly-debug-build-15.apk", asset?.fileName)
         assertEquals(24576000L, asset?.sizeBytes)
         assertEquals(
             "https://github.com/uniqueprince02/Paperly/releases/download/v1.14/paperly-debug-build-15.apk",
             asset?.downloadUrl
         )
+
+        val noApkJson = """{"tag_name":"v1.14","assets":[{"name":"notes.txt","size":10,"browser_download_url":"https://example.com/notes.txt"}]}"""
+        assertNull(UpdateCheckerService.extractApkAssetFromRawJson(noApkJson))
     }
 }

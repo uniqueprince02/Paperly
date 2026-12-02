@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppSettings
@@ -31,6 +32,7 @@ class PreferencesRepository(private val context: Context) {
         val LAST_SEEN_UPDATE_VERSION = stringPreferencesKey("last_seen_update_version")
         val PINNED_QUICK_TOOLS = stringPreferencesKey("pinned_quick_tools")
         val HAS_SEEN_ONBOARDING_TOUR = booleanPreferencesKey("has_seen_onboarding_tour")
+        val FILE_SAVE_COUNTER = intPreferencesKey("file_save_counter")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -79,6 +81,10 @@ class PreferencesRepository(private val context: Context) {
 
     val hasSeenOnboardingTourFlow: Flow<Boolean> = context.paperlyDataStore.data.map { prefs ->
         prefs[Keys.HAS_SEEN_ONBOARDING_TOUR] ?: false
+    }
+
+    val fileSaveCounterFlow: Flow<Int> = context.paperlyDataStore.data.map { prefs ->
+        (prefs[Keys.FILE_SAVE_COUNTER] ?: 0).coerceAtLeast(0)
     }
 
     suspend fun setGithubRepo(repo: String) {
@@ -149,6 +155,35 @@ class PreferencesRepository(private val context: Context) {
                 runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
             } ?: emptySet()
             prefs[Keys.FAVORITE_DOC_IDS] = json.encodeToString(current - docIds)
+        }
+    }
+
+    suspend fun commitSavedFileNumber(usedNumber: Int): Int {
+        var updatedValue = usedNumber
+        context.paperlyDataStore.edit { prefs ->
+            val current = (prefs[Keys.FILE_SAVE_COUNTER] ?: 0).coerceAtLeast(0)
+            updatedValue = maxOf(current, usedNumber.coerceAtLeast(0))
+            prefs[Keys.FILE_SAVE_COUNTER] = updatedValue
+        }
+        return updatedValue
+    }
+
+    suspend fun renameRecentFile(oldName: String, oldSizeBytes: Long, newName: String, newUriString: String? = null) {
+        context.paperlyDataStore.edit { prefs ->
+            val current = prefs[Keys.RECENT_FILES]?.let {
+                runCatching { json.decodeFromString<List<RecentFileItem>>(it) }.getOrNull()
+            } ?: emptyList()
+            val updated = current.map { item ->
+                if (item.name == oldName && (oldSizeBytes <= 0L || item.sizeBytes == oldSizeBytes)) {
+                    item.copy(
+                        name = newName,
+                        uriString = newUriString ?: item.uriString
+                    )
+                } else {
+                    item
+                }
+            }
+            prefs[Keys.RECENT_FILES] = json.encodeToString(updated)
         }
     }
 

@@ -232,7 +232,8 @@ class PdfService(private val ocrService: OcrService) {
         sourceFile: File,
         everyNPages: Int,
         rangeSpec: String?,
-        outputZip: File
+        outputZip: File,
+        entryBaseName: String = "Paperly"
     ): File = withContext(Dispatchers.IO) {
         PDDocument.load(sourceFile).use { srcDoc ->
             val total = srcDoc.numberOfPages
@@ -245,7 +246,7 @@ class PdfService(private val ocrService: OcrService) {
                     try {
                         partDoc.save(tmp)
                         partDoc.close()
-                        zos.putNextEntry(ZipEntry("extracted_pages.pdf"))
+                        zos.putNextEntry(ZipEntry(FileNamingEngine.childEntryName(entryBaseName, 1, "pdf")))
                         tmp.inputStream().use { it.copyTo(zos) }
                         zos.closeEntry()
                     } finally {
@@ -260,7 +261,7 @@ class PdfService(private val ocrService: OcrService) {
                         try {
                             partDoc.save(tmp)
                             partDoc.close()
-                            zos.putNextEntry(ZipEntry("part_${(idx + 1).toString().padStart(2, '0')}.pdf"))
+                            zos.putNextEntry(ZipEntry(FileNamingEngine.childEntryName(entryBaseName, idx + 1, "pdf")))
                             tmp.inputStream().use { it.copyTo(zos) }
                             zos.closeEntry()
                         } finally {
@@ -722,6 +723,7 @@ class PdfService(private val ocrService: OcrService) {
         selectedIndices: List<Int>?,
         asPng: Boolean,
         outputZip: File,
+        entryBaseName: String = "Paperly",
         onProgress: (Int, Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val total = getPageCount(sourceFile)
@@ -734,7 +736,7 @@ class PdfService(private val ocrService: OcrService) {
                 onProgress(idx + 1, targets.size)
                 val bmp = renderPageBitmap(sourceFile, pageIdx, targetWidthPx = 1440)
                 try {
-                    zos.putNextEntry(ZipEntry("page_${(pageIdx + 1).toString().padStart(3, '0')}.$ext"))
+                    zos.putNextEntry(ZipEntry(FileNamingEngine.childEntryName(entryBaseName, idx + 1, ext)))
                     bmp.compress(fmt, 92, zos)
                     zos.closeEntry()
                 } finally {
@@ -751,6 +753,7 @@ class PdfService(private val ocrService: OcrService) {
         pageSize: PdfPageSize,
         marginPt: Float = 24f,
         landscape: Boolean = false,
+        applyPaperlyWatermark: Boolean = false,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): File = withContext(Dispatchers.IO) {
         val imageService = ImageService()
@@ -780,6 +783,9 @@ class PdfService(private val ocrService: OcrService) {
                     val drawY = (rect.height - drawH) / 2f
                     PDPageContentStream(doc, page).use { cs ->
                         cs.drawImage(pdImage, drawX, drawY, drawW, drawH)
+                    }
+                    if (applyPaperlyWatermark) {
+                        com.example.watermark.PaperlyWatermarkRenderer.drawOnPdfPage(doc, page)
                     }
                 } finally {
                     bmp.recycle()

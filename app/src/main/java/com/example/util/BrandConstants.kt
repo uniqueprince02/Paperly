@@ -27,4 +27,20 @@ object BrandConstants {
     val BadgePdfOrange = Color(0xFFC4501B)
     val BadgePptRed = Color(0xFFD93829)
     val BadgeDocBlue = Color(0xFF2563EB)
+
+    // Central Watermark Branding (Defined once, reused across Scanner, Page Composer & Previews)
+    const val WATERMARK_TEXT = "Made in Paperly"
+    const val WATERMARK_ORANGE_HEX = "#C4501B"
+    const val WATERMARK_INK_HEX = "#1F1A17"
+    val WATERMARK_SVG_LOGO = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="#C4501B"/>
+          <path d="M18 14 H40 L48 22 V50 H18 Z" fill="#FFFFFF"/>
+          <path d="M40 14 L48 22 H40 Z" fill="#F2CFC0"/>
+          <rect x="23" y="29" width="18" height="3" rx="1.5" fill="#C4501B"/>
+          <rect x="23" y="36" width="14" height="3" rx="1.5" fill="#C4501B"/>
+          <rect x="23" y="43" width="11" height="3" rx="1.5" fill="#C4501B"/>
+          <path d="M49 11 L50.8 15.2 L55 17 L50.8 18.8 L49 23 L47.2 18.8 L43 17 L47.2 15.2 Z" fill="#FFFFFF"/>
+        </svg>
+    """.trim()
 }

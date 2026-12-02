@@ -104,6 +104,7 @@ import com.example.scanner.viewmodel.ScannerUiState
 import com.example.scanner.viewmodel.ScannerViewModel
 import com.example.service.FileHelperService
 import com.example.ui.theme.BurntOrange
+import com.example.watermark.PaperlyWatermarkPreviewOverlay
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -173,7 +174,8 @@ fun ScannerEnhanceStepScreen(
             ) {
                 BeforeAfterComparisonView(
                     before = uiState.enhanceBeforeBitmap,
-                    after = uiState.enhanceAfterBitmap
+                    after = uiState.enhanceAfterBitmap,
+                    showWatermarkPreview = uiState.exportOptions.applyWatermark
                 )
             }
 
@@ -375,7 +377,8 @@ fun ScannerEnhanceStepScreen(
 @Composable
 private fun BeforeAfterComparisonView(
     before: Bitmap?,
-    after: Bitmap?
+    after: Bitmap?,
+    showWatermarkPreview: Boolean
 ) {
     var splitFraction by remember { mutableFloatStateOf(0.28f) }
 
@@ -447,6 +450,11 @@ private fun BeforeAfterComparisonView(
                 Text("↔", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             }
         }
+
+        PaperlyWatermarkPreviewOverlay(
+            visible = showWatermarkPreview,
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Before / After corner labels
         Surface(
@@ -538,6 +546,8 @@ fun ScannerExportStepScreen(
     uiState: ScannerUiState,
     scannerVm: ScannerViewModel,
     returnToImagesToPdf: Boolean,
+    watermarkEnabled: Boolean,
+    onToggleWatermark: (Boolean) -> Unit,
     onSaveToDevice: (File, String, String) -> Unit,
     onShareFile: (File, String) -> Unit,
     onSendToPdfTool: (File, String, String) -> Unit,
@@ -691,6 +701,35 @@ fun ScannerExportStepScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if (opts.format != ScanExportFormat.TXT) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Made in Paperly Watermark", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Adds subtle bottom-right badge on exported scans",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = watermarkEnabled,
+                            onCheckedChange = onToggleWatermark,
+                            modifier = Modifier.testTag("scanner_export_watermark_switch")
+                        )
                     }
                 }
             }

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.FitScreen
@@ -113,12 +114,15 @@ import com.example.model.DocType
 import com.example.model.RichBlock
 import com.example.model.RichBlockType
 import com.example.service.FileHelperService
+import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
+import com.example.ui.components.documentPageKeyShortcuts
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
@@ -164,6 +168,8 @@ fun TextCodeWorkspaceScreen(
     var jsonStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var openGoToDialog by remember { mutableStateOf(false) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var htmlBaseScale by remember { mutableFloatStateOf(0f) }
@@ -242,7 +248,7 @@ fun TextCodeWorkspaceScreen(
                 }
             }
             mainVm.docxService.exportToPdf(blocks, out)
-            mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "converted", "pdf"), "application/pdf")
+            mainVm.requestSaveAs(out, mainVm.reservePaperlyName("pdf").fullFileName, "application/pdf")
         }
     }
 
@@ -259,6 +265,17 @@ fun TextCodeWorkspaceScreen(
         )
     }
 
+    if (showRenameDialog) {
+        RenameDocumentDialog(
+            currentFullName = baseName,
+            onConfirm = { newName ->
+                showRenameDialog = false
+                mainVm.renameActiveSession(newName)
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
     if (showExportSheet) {
         ExportBottomSheet(
             fileName = baseName,
@@ -266,7 +283,7 @@ fun TextCodeWorkspaceScreen(
             onSaveCopyAs = {
                 val out = mainVm.fileHelper.createTempFile("text", ext)
                 out.writeText(content)
-                mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "edited", ext), FileHelperService.mimeForExtension(ext))
+                mainVm.requestSaveAs(out, mainVm.reservePaperlyName(ext).fullFileName, FileHelperService.mimeForExtension(ext))
             },
             onShare = shareTextFile,
             extraActions = listOf(
@@ -282,7 +299,7 @@ fun TextCodeWorkspaceScreen(
                             }
                         }
                         mainVm.docxService.writeDocx(blocks, out)
-                        mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "converted", "docx"), FileHelperService.mimeForExtension("docx"))
+                        mainVm.requestSaveAs(out, mainVm.reservePaperlyName("docx").fullFileName, FileHelperService.mimeForExtension("docx"))
                     }
                 }
             )
@@ -334,6 +351,7 @@ fun TextCodeWorkspaceScreen(
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
                             onBack = onNavigateBack,
+                            onRenameClick = { showRenameDialog = true },
                             onPdfExport = exportAsPdf,
                             onMoreExport = { showExportSheet = true }
                         )
@@ -357,6 +375,7 @@ fun TextCodeWorkspaceScreen(
                                     content = next
                                 }
                             },
+                            onRenameClick = { showRenameDialog = true },
                             onExportClick = { showExportSheet = true }
                         )
                     }
@@ -427,21 +446,34 @@ fun TextCodeWorkspaceScreen(
                         }
                     }
 
-                    fun jumpToMatch(delta: Int) {
-                        if (searchMatchingPages.isEmpty()) return
-                        val nextIdx = (currentSearchHitIdx + delta + searchMatchingPages.size) % searchMatchingPages.size
-                        currentSearchHitIdx = nextIdx
-                        val targetPage = searchMatchingPages[nextIdx]
+                    fun jumpToTxtPageZeroBased(idx: Int) {
+                        val safeIdx = idx.coerceIn(0, (txtPages.size - 1).coerceAtLeast(0))
                         scope.launch {
                             if (horizontalMode) {
-                                pagerState.animateScrollToPage(targetPage)
+                                pagerState.animateScrollToPage(safeIdx)
                             } else {
-                                listState.animateScrollToItem(targetPage)
+                                listState.animateScrollToItem(safeIdx)
                             }
                         }
                     }
 
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    fun jumpToMatch(delta: Int) {
+                        if (searchMatchingPages.isEmpty()) return
+                        val nextIdx = (currentSearchHitIdx + delta + searchMatchingPages.size) % searchMatchingPages.size
+                        currentSearchHitIdx = nextIdx
+                        jumpToTxtPageZeroBased(searchMatchingPages[nextIdx])
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .documentPageKeyShortcuts(
+                                currentZeroBased = activePageIndex,
+                                totalPages = txtPages.size,
+                                onSelectPageZeroBased = ::jumpToTxtPageZeroBased,
+                                onOpenGoToDialog = { openGoToDialog = true }
+                            )
+                    ) {
                         AnimatedVisibility(
                             visible = showViewerSearch && !isZoomed,
                             enter = expandVertically() + fadeIn(),
@@ -613,6 +645,17 @@ fun TextCodeWorkspaceScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                 )
                             }
+
+                            DocumentPageIndicator(
+                                currentPageOneBased = activePageIndex + 1,
+                                totalPages = txtPages.size,
+                                isDark = isDark,
+                                reduceMotion = a11y.reduceMotion,
+                                reduceTransparency = a11y.reduceTransparency,
+                                onSelectPageZeroBased = ::jumpToTxtPageZeroBased,
+                                externalGoToDialogOpen = openGoToDialog,
+                                onDismissExternalGoToDialog = { openGoToDialog = false }
+                            )
 
                             if (isZoomed) {
                                 GlassFloatingPill(
@@ -825,61 +868,102 @@ fun TextCodeWorkspaceScreen(
                                 }
                                 val fontSp = (13f * zoomScale).sp
                                 val lineHeightSp = (20f * zoomScale).sp
+                                val editScrollState = rememberScrollState()
+                                val editTotalPages = ((lines.size - 1) / 46 + 1).coerceAtLeast(1)
+                                val editCurrentPage = if (editScrollState.maxValue > 0 && editTotalPages > 1) {
+                                    ((editScrollState.value.toFloat() / editScrollState.maxValue.toFloat()) * (editTotalPages - 1)).roundToInt() + 1
+                                } else 1
 
-                                Row(
+                                Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
-                                        .then(pinchModifier)
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(10.dp)
+                                        .documentPageKeyShortcuts(
+                                            currentZeroBased = editCurrentPage - 1,
+                                            totalPages = editTotalPages,
+                                            onSelectPageZeroBased = { pageIdx ->
+                                                if (editTotalPages > 1 && editScrollState.maxValue > 0) {
+                                                    val frac = pageIdx.toFloat() / (editTotalPages - 1).toFloat()
+                                                    val targetY = (frac * editScrollState.maxValue).roundToInt()
+                                                    scope.launch { editScrollState.animateScrollTo(targetY) }
+                                                }
+                                            },
+                                            onOpenGoToDialog = { openGoToDialog = true }
+                                        )
                                 ) {
-                                    Column(
+                                    Row(
                                         modifier = Modifier
-                                            .liquidGlassSurface(
-                                                isDark = isDark,
-                                                reduceTransparency = a11y.reduceTransparency,
-                                                cornerRadius = 12.dp,
-                                                elevation = 2.dp
-                                            )
-                                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                                        horizontalAlignment = Alignment.End
+                                            .fillMaxSize()
+                                            .then(pinchModifier)
+                                            .verticalScroll(editScrollState)
+                                            .padding(10.dp)
                                     ) {
-                                        lines.indices.forEach { i ->
-                                            Text(
-                                                text = "${i + 1}",
+                                        Column(
+                                            modifier = Modifier
+                                                .liquidGlassSurface(
+                                                    isDark = isDark,
+                                                    reduceTransparency = a11y.reduceTransparency,
+                                                    cornerRadius = 12.dp,
+                                                    elevation = 2.dp
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                            horizontalAlignment = Alignment.End
+                                        ) {
+                                            lines.indices.forEach { i ->
+                                                Text(
+                                                    text = "${i + 1}",
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = fontSp,
+                                                    lineHeight = lineHeightSp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        val editorModifier = if (wordWrap) {
+                                            Modifier.weight(1f).padding(vertical = 8.dp)
+                                        } else {
+                                            Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)
+                                        }
+                                        BasicTextField(
+                                            value = content,
+                                            onValueChange = {
+                                                updateContent(it)
+                                                if (docType == DocType.JSON) {
+                                                    val res = mainVm.textCodeService.validateAndFormatJson(it, minify = false)
+                                                    jsonStatus = res.isValid to res.message
+                                                }
+                                            },
+                                            textStyle = TextStyle(
                                                 fontFamily = JetBrainsMonoFontFamily,
                                                 fontSize = fontSp,
                                                 lineHeight = lineHeightSp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                                color = MaterialTheme.colorScheme.onBackground
+                                            ),
+                                            visualTransformation = syntaxVisual,
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = editorModifier
+                                        )
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    val editorModifier = if (wordWrap) {
-                                        Modifier.weight(1f).padding(vertical = 8.dp)
-                                    } else {
-                                        Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)
+
+                                    if (editTotalPages > 1) {
+                                        DocumentPageIndicator(
+                                            currentPageOneBased = editCurrentPage,
+                                            totalPages = editTotalPages,
+                                            isDark = isDark,
+                                            reduceMotion = a11y.reduceMotion,
+                                            reduceTransparency = a11y.reduceTransparency,
+                                            onSelectPageZeroBased = { pageIdx ->
+                                                if (editScrollState.maxValue > 0) {
+                                                    val frac = pageIdx.toFloat() / (editTotalPages - 1).toFloat()
+                                                    val targetY = (frac * editScrollState.maxValue).roundToInt()
+                                                    scope.launch { editScrollState.animateScrollTo(targetY) }
+                                                }
+                                            },
+                                            externalGoToDialogOpen = openGoToDialog,
+                                            onDismissExternalGoToDialog = { openGoToDialog = false }
+                                        )
                                     }
-                                    BasicTextField(
-                                        value = content,
-                                        onValueChange = {
-                                            updateContent(it)
-                                            if (docType == DocType.JSON) {
-                                                val res = mainVm.textCodeService.validateAndFormatJson(it, minify = false)
-                                                jsonStatus = res.isValid to res.message
-                                            }
-                                        },
-                                        textStyle = TextStyle(
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = fontSp,
-                                            lineHeight = lineHeightSp,
-                                            color = MaterialTheme.colorScheme.onBackground
-                                        ),
-                                        visualTransformation = syntaxVisual,
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        modifier = editorModifier
-                                    )
                                 }
                             }
                         }
@@ -1041,6 +1125,7 @@ private fun TxtViewerTopBar(
     isDark: Boolean,
     reduceTransparency: Boolean,
     onBack: () -> Unit,
+    onRenameClick: () -> Unit,
     onPdfExport: () -> Unit,
     onMoreExport: () -> Unit
 ) {
@@ -1080,6 +1165,14 @@ private fun TxtViewerTopBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+            }
+            IconButton(
+                onClick = onRenameClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("txt_rename_button")
+            ) {
+                Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
             }
             IconButton(
                 onClick = onPdfExport,

@@ -963,6 +963,8 @@ fun AutoStackSheet(
 @Composable
 fun ComposerExportSheet(
     pageCount: Int,
+    watermarkEnabled: Boolean,
+    onToggleWatermark: (Boolean) -> Unit,
     lastExportResult: ComposerExportResult?,
     onExportPdf: () -> Unit,
     onExportImages: (asPng: Boolean) -> Unit,
@@ -985,6 +987,34 @@ fun ComposerExportSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Made in Paperly Watermark", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Adds subtle pill badge on bottom-right corner",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = watermarkEnabled,
+                        onCheckedChange = onToggleWatermark,
+                        modifier = Modifier.testTag("composer_watermark_switch")
+                    )
+                }
+            }
 
             Button(
                 onClick = onExportPdf,

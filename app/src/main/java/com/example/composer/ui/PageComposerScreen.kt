@@ -145,6 +145,7 @@ import com.example.ui.components.liquidGlassSurface
 import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.ui.theme.BurntOrange
 import com.example.viewmodel.MainViewModel
+import com.example.watermark.PaperlyWatermarkPreviewOverlay
 import java.io.File
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -433,6 +434,7 @@ fun PageComposerScreen(
                                     marginMm = state.marginMm,
                                     snapGuides = state.snapGuides,
                                     bitmaps = bitmaps,
+                                    showWatermarkPreview = settings.watermarkScansAndCollages,
                                     onBeginGesture = composerVm::beginGesture,
                                     onCommitGesture = composerVm::commitGesture,
                                     onTapObject = composerVm::selectObject,
@@ -654,9 +656,23 @@ fun PageComposerScreen(
         ComposerSheetType.EXPORT -> {
             ComposerExportSheet(
                 pageCount = state.pages.size,
+                watermarkEnabled = settings.watermarkScansAndCollages,
+                onToggleWatermark = mainVm::setWatermarkScansAndCollages,
                 lastExportResult = state.lastExportResult,
-                onExportPdf = composerVm::exportPdf,
-                onExportImages = composerVm::exportImages,
+                onExportPdf = {
+                    composerVm.exportPdf(
+                        baseName = mainVm.nextPaperlyBaseName("pdf"),
+                        applyWatermark = settings.watermarkScansAndCollages
+                    )
+                },
+                onExportImages = { asPng ->
+                    val ext = if (state.pages.size > 1) "zip" else if (asPng) "png" else "jpg"
+                    composerVm.exportImages(
+                        asPng = asPng,
+                        baseName = mainVm.nextPaperlyBaseName(ext),
+                        applyWatermark = settings.watermarkScansAndCollages
+                    )
+                },
                 onSaveAs = { res: ComposerExportResult ->
                     mainVm.requestSaveAs(res.file, res.fileName, res.mimeType)
                 },
@@ -768,6 +784,7 @@ private fun InteractiveA4CanvasStage(
     marginMm: Float,
     snapGuides: List<com.example.composer.model.SnapGuideLine>,
     bitmaps: Map<String, android.graphics.Bitmap>,
+    showWatermarkPreview: Boolean,
     onBeginGesture: () -> Unit,
     onCommitGesture: () -> Unit,
     onTapObject: (String, Boolean) -> Unit,
@@ -1123,6 +1140,12 @@ private fun InteractiveA4CanvasStage(
                     }
                 }
             }
+
+            PaperlyWatermarkPreviewOverlay(
+                visible = showWatermarkPreview,
+                physicalWidthMm = pageWMm,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

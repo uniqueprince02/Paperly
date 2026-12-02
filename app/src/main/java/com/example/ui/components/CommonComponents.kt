@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
@@ -108,6 +109,7 @@ fun WorkspaceTopBar(
     canRedo: Boolean = false,
     onUndo: (() -> Unit)? = null,
     onRedo: (() -> Unit)? = null,
+    onRenameClick: (() -> Unit)? = null,
     onExportClick: () -> Unit
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -177,6 +179,16 @@ fun WorkspaceTopBar(
                         modifier = Modifier.testTag("workspace_redo_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                    }
+                }
+                if (onRenameClick != null) {
+                    IconButton(
+                        onClick = onRenameClick,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("workspace_rename_button")
+                    ) {
+                        Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
                     }
                 }
                 FilledTonalButton(

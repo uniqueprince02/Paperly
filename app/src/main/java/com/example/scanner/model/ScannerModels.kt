@@ -173,7 +173,8 @@ data class ScanExportOptions(
     val quality: Int = 85,
     val targetSizeKb: Int = 0,
     val searchablePdf: Boolean = true,
-    val ocrLanguage: OcrLanguage = OcrLanguage.ENGLISH
+    val ocrLanguage: OcrLanguage = OcrLanguage.ENGLISH,
+    val applyWatermark: Boolean = true
 )
 
 data class ExportedScanResult(

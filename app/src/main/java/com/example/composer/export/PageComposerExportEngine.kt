@@ -275,6 +275,7 @@ object PageComposerExportEngine {
         page: ComposerPage,
         landscape: Boolean,
         dpi: Float = PageComposerConstants.EXPORT_DPI,
+        applyWatermark: Boolean = true,
         bitmapCache: MutableMap<String, Bitmap> = mutableMapOf()
     ): Bitmap = withContext(Dispatchers.IO) {
         val (pageWMm, pageHMm) = PageComposerEngine.pageDimensionsMm(landscape)
@@ -295,6 +296,15 @@ object PageComposerExportEngine {
             }
             drawObjectToCanvas(canvas, obj, bmp, pxPerMm, dpi)
         }
+        if (applyWatermark) {
+            com.example.watermark.PaperlyWatermarkRenderer.drawOnAndroidCanvas(
+                canvas = canvas,
+                canvasWidth = outW.toFloat(),
+                canvasHeight = outH.toFloat(),
+                physicalWidthMm = pageWMm,
+                dpi = dpi
+            )
+        }
         canvasBitmap
     }
 
@@ -302,6 +312,7 @@ object PageComposerExportEngine {
         pages: List<ComposerPage>,
         landscape: Boolean,
         outputFile: File,
+        applyWatermark: Boolean = true,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): ComposerExportResult = withContext(Dispatchers.IO) {
         val bitmapCache = mutableMapOf<String, Bitmap>()
@@ -319,6 +330,7 @@ object PageComposerExportEngine {
                         page = page,
                         landscape = landscape,
                         dpi = PageComposerConstants.EXPORT_DPI,
+                        applyWatermark = applyWatermark,
                         bitmapCache = bitmapCache
                     )
                     val pdPage = PDPage(PDRectangle(pageWPt, pageHPt))
@@ -360,6 +372,7 @@ object PageComposerExportEngine {
         asPng: Boolean,
         outputDir: File,
         baseName: String,
+        applyWatermark: Boolean = true,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): ComposerExportResult = withContext(Dispatchers.IO) {
         val bitmapCache = mutableMapOf<String, Bitmap>()
@@ -370,11 +383,12 @@ object PageComposerExportEngine {
         try {
             if (pages.size <= 1) {
                 onProgress(1, 1)
-                val outFile = File(outputDir, "${baseName}_page1.$ext")
+                val outFile = File(outputDir, "$baseName.$ext")
                 val rendered = renderPageBitmap(
                     page = pages.firstOrNull() ?: ComposerPage(),
                     landscape = landscape,
                     dpi = PageComposerConstants.EXPORT_DPI,
+                    applyWatermark = applyWatermark,
                     bitmapCache = bitmapCache
                 )
                 FileOutputStream(outFile).use { fos ->
@@ -388,7 +402,7 @@ object PageComposerExportEngine {
                     pageCount = 1
                 )
             } else {
-                val zipFile = File(outputDir, "${baseName}_pages.zip")
+                val zipFile = File(outputDir, "$baseName.zip")
                 ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
                     pages.forEachIndexed { idx, page ->
                         coroutineContext.ensureActive()
@@ -397,6 +411,7 @@ object PageComposerExportEngine {
                             page = page,
                             landscape = landscape,
                             dpi = PageComposerConstants.EXPORT_DPI,
+                            applyWatermark = applyWatermark,
                             bitmapCache = bitmapCache
                         )
                         val bytes = ByteArrayOutputStream().use { bos ->
@@ -404,7 +419,7 @@ object PageComposerExportEngine {
                             bos.toByteArray()
                         }
                         rendered.recycle()
-                        zos.putNextEntry(ZipEntry("${baseName}_page_${idx + 1}.$ext"))
+                        zos.putNextEntry(ZipEntry(com.example.service.FileNamingEngine.childEntryName(baseName, idx + 1, ext)))
                         zos.write(bytes)
                         zos.closeEntry()
                     }

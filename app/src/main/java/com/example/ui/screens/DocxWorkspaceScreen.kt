@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.FitScreen
@@ -128,13 +129,16 @@ import com.example.model.RichBlock
 import com.example.model.RichBlockType
 import com.example.service.DocxRenderedHtml
 import com.example.service.FileHelperService
+import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
+import com.example.ui.components.documentPageKeyShortcuts
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
@@ -184,6 +188,10 @@ fun DocxWorkspaceScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var baselineScale by remember { mutableFloatStateOf(0f) }
     var currentWebScale by remember { mutableFloatStateOf(1f) }
+    var webScrollY by remember { mutableIntStateOf(0) }
+    var webContentHeightPx by remember { mutableIntStateOf(1) }
+    var webViewHeightPx by remember { mutableIntStateOf(1) }
+    var openGoToDialog by remember { mutableStateOf(false) }
 
     // Edit mode zoom + tools
     var editZoomScale by remember { mutableFloatStateOf(1f) }
@@ -196,6 +204,7 @@ fun DocxWorkspaceScreen(
     var showOutlineSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
     var linkPromptBlockIdx by remember { mutableStateOf<Int?>(null) }
 
     val listState = rememberLazyListState()
@@ -305,6 +314,17 @@ fun DocxWorkspaceScreen(
         )
     }
 
+    if (showRenameDialog) {
+        RenameDocumentDialog(
+            currentFullName = session?.fileName ?: "Document.docx",
+            onConfirm = { newName ->
+                showRenameDialog = false
+                mainVm.renameActiveSession(newName)
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
     if (linkPromptBlockIdx != null) {
         val idx = linkPromptBlockIdx!!
         var urlInput by remember { mutableStateOf(blocks.getOrNull(idx)?.linkUrl.orEmpty()) }
@@ -366,11 +386,10 @@ fun DocxWorkspaceScreen(
     }
 
     val exportAsPdf: () -> Unit = {
-        val baseName = session?.fileName ?: "document.docx"
         mainVm.runTask("Exporting PDF", "Rendering pages...") {
             val out = mainVm.fileHelper.createTempFile("doc", "pdf")
             mainVm.docxService.exportToPdf(blocks.toList(), out)
-            mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "export", "pdf"), "application/pdf")
+            mainVm.requestSaveAs(out, mainVm.reservePaperlyName("pdf").fullFileName, "application/pdf")
         }
     }
 
@@ -400,7 +419,7 @@ fun DocxWorkspaceScreen(
                     } else {
                         mainVm.docxService.writeDocx(blocks.toList(), out)
                     }
-                    mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "edited", "docx"), FileHelperService.mimeForExtension("docx"))
+                    mainVm.requestSaveAs(out, mainVm.reservePaperlyName("docx").fullFileName, FileHelperService.mimeForExtension("docx"))
                 }
             },
             onShare = shareDocx,
@@ -410,17 +429,17 @@ fun DocxWorkspaceScreen(
                     val out = mainVm.fileHelper.createTempFile("doc", "html")
                     val htmlStr = renderedHtml?.html ?: mainVm.docxService.exportToHtml(blocks.toList())
                     out.writeText(htmlStr)
-                    mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "export", "html"), "text/html")
+                    mainVm.requestSaveAs(out, mainVm.reservePaperlyName("html").fullFileName, "text/html")
                 },
                 "Export as Markdown (.md)" to {
                     val out = mainVm.fileHelper.createTempFile("doc", "md")
                     out.writeText(mainVm.docxService.exportToMarkdown(blocks.toList()))
-                    mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "export", "md"), "text/markdown")
+                    mainVm.requestSaveAs(out, mainVm.reservePaperlyName("md").fullFileName, "text/markdown")
                 },
                 "Export as Plain Text (.txt)" to {
                     val out = mainVm.fileHelper.createTempFile("doc", "txt")
                     out.writeText(mainVm.docxService.exportToPlainText(blocks.toList()))
-                    mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "export", "txt"), "text/plain")
+                    mainVm.requestSaveAs(out, mainVm.reservePaperlyName("txt").fullFileName, "text/plain")
                 }
             )
         )
@@ -450,6 +469,7 @@ fun DocxWorkspaceScreen(
                             canRedo = redoStack.isNotEmpty(),
                             onUndo = { undo() },
                             onRedo = { redo() },
+                            onRenameClick = { showRenameDialog = true },
                             onExportClick = { showExportSheet = true }
                         )
                     } else {
@@ -460,6 +480,7 @@ fun DocxWorkspaceScreen(
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
                             onBack = handleBack,
+                            onRenameClick = { showRenameDialog = true },
                             onPdfExport = exportAsPdf,
                             onMoreExport = { showExportSheet = true }
                         )
@@ -554,7 +575,35 @@ fun DocxWorkspaceScreen(
                                 }
                             }
 
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            val pageHeightPx = webViewHeightPx.coerceAtLeast(1)
+                            val webTotalPages = if (webContentHeightPx > pageHeightPx) {
+                                ((webContentHeightPx + pageHeightPx - 1) / pageHeightPx).coerceAtLeast(1)
+                            } else {
+                                1
+                            }
+                            val webCurrentPage = if (webTotalPages <= 1) {
+                                1
+                            } else {
+                                ((webScrollY + pageHeightPx / 3) / pageHeightPx + 1).coerceIn(1, webTotalPages)
+                            }
+                            val jumpWebPageZeroBased: (Int) -> Unit = { idx ->
+                                val clamped = idx.coerceIn(0, (webTotalPages - 1).coerceAtLeast(0))
+                                val targetY = (clamped * pageHeightPx).coerceIn(0, (webContentHeightPx - pageHeightPx).coerceAtLeast(0))
+                                webViewRef?.scrollTo(0, targetY)
+                                webScrollY = targetY
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .documentPageKeyShortcuts(
+                                        currentZeroBased = webCurrentPage - 1,
+                                        totalPages = webTotalPages,
+                                        onSelectPageZeroBased = jumpWebPageZeroBased,
+                                        onOpenGoToDialog = { openGoToDialog = true }
+                                    )
+                            ) {
                                 val doc = renderedHtml
                                 if (doc != null) {
                                     DocxWebPageViewer(
@@ -569,9 +618,25 @@ fun DocxWorkspaceScreen(
                                             currentWebScale = cur
                                             viewZoomScale = ratio
                                         },
+                                        onScrollMetricsChanged = { sy, contentH, viewH ->
+                                            webScrollY = sy
+                                            webContentHeightPx = contentH
+                                            webViewHeightPx = viewH
+                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
+
+                                DocumentPageIndicator(
+                                    currentPageOneBased = webCurrentPage,
+                                    totalPages = webTotalPages,
+                                    isDark = isDark,
+                                    reduceMotion = a11y.reduceMotion,
+                                    reduceTransparency = a11y.reduceTransparency,
+                                    onSelectPageZeroBased = jumpWebPageZeroBased,
+                                    externalGoToDialogOpen = openGoToDialog,
+                                    onDismissExternalGoToDialog = { openGoToDialog = false }
+                                )
 
                                 if (viewZoomScale > 1.05f) {
                                     GlassFloatingPill(
@@ -896,6 +961,23 @@ fun DocxWorkspaceScreen(
                                     }
                                 }
 
+                                val blocksPerPage = 8
+                                val editTotalPages = ((blocks.size - 1).coerceAtLeast(0) / blocksPerPage + 1).coerceAtLeast(1)
+                                val editCurrentPage = (activeBlockIdx / blocksPerPage + 1).coerceIn(1, editTotalPages)
+
+                                DocumentPageIndicator(
+                                    currentPageOneBased = editCurrentPage,
+                                    totalPages = editTotalPages,
+                                    isDark = isDark,
+                                    reduceMotion = a11y.reduceMotion,
+                                    reduceTransparency = a11y.reduceTransparency,
+                                    onSelectPageZeroBased = { pageIdx ->
+                                        val targetBlock = (pageIdx * blocksPerPage).coerceIn(0, (blocks.size - 1).coerceAtLeast(0))
+                                        activeBlockIdx = targetBlock
+                                        scope.launch { listState.animateScrollToItem(0) }
+                                    }
+                                )
+
                                 if (editZoomScale > 1.05f) {
                                     GlassFloatingPill(
                                         text = "${(editZoomScale * 100).roundToInt()}% • Reset",
@@ -952,6 +1034,7 @@ private fun DocxViewerTopBar(
     isDark: Boolean,
     reduceTransparency: Boolean,
     onBack: () -> Unit,
+    onRenameClick: () -> Unit,
     onPdfExport: () -> Unit,
     onMoreExport: () -> Unit
 ) {
@@ -968,7 +1051,7 @@ private fun DocxViewerTopBar(
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             IconButton(
                 onClick = onBack,
@@ -992,6 +1075,14 @@ private fun DocxViewerTopBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+            }
+            IconButton(
+                onClick = onRenameClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("docx_rename_button")
+            ) {
+                Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
             }
             IconButton(
                 onClick = onPdfExport,
@@ -1112,10 +1203,17 @@ private fun DocxWebPageViewer(
     onWebViewReady: (WebView) -> Unit,
     onSearchMatchesUpdated: (activeOrdinal: Int, totalMatches: Int) -> Unit,
     onScaleRatioChanged: (ratio: Float, baseScale: Float, curScale: Float) -> Unit,
+    onScrollMetricsChanged: (scrollY: Int, contentHeightPx: Int, viewHeightPx: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var baseScale by remember(renderedHtml.html, fitLandscape) { mutableFloatStateOf(0f) }
     var pageFinished by remember(renderedHtml.html, fitLandscape) { mutableStateOf(false) }
+
+    fun reportScrollMetrics(view: WebView) {
+        @Suppress("DEPRECATION")
+        val contentH = (view.contentHeight * view.scale).roundToInt().coerceAtLeast(view.height)
+        onScrollMetricsChanged(view.scrollY, contentH, view.height.coerceAtLeast(1))
+    }
 
     AndroidView(
         factory = { ctx ->
@@ -1135,6 +1233,9 @@ private fun DocxWebPageViewer(
                 setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
                     onSearchMatchesUpdated(activeMatchOrdinal, numberOfMatches)
                 }
+                setOnScrollChangeListener { v, _, _, _, _ ->
+                    (v as? WebView)?.let { reportScrollMetrics(it) }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
@@ -1144,6 +1245,7 @@ private fun DocxWebPageViewer(
                         baseScale = initial
                         pageFinished = true
                         onScaleRatioChanged(1f, initial, initial)
+                        v.post { reportScrollMetrics(v) }
                     }
 
                     override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
@@ -1155,6 +1257,7 @@ private fun DocxWebPageViewer(
                             val ratio = (newScale / baseScale).coerceAtLeast(0.5f)
                             onScaleRatioChanged(ratio, baseScale, newScale)
                         }
+                        view?.let { reportScrollMetrics(it) }
                     }
                 }
                 onWebViewReady(this)

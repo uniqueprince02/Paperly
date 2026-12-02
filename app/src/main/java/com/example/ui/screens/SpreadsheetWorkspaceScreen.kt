@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -87,6 +88,7 @@ import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.glassBarContainerColor
@@ -125,6 +127,7 @@ fun SpreadsheetWorkspaceScreen(
     var sortAsc by remember { mutableStateOf(true) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
     val currentZoom by rememberUpdatedState(zoomScale)
@@ -168,18 +171,28 @@ fun SpreadsheetWorkspaceScreen(
         )
     }
 
+    if (showRenameDialog) {
+        RenameDocumentDialog(
+            currentFullName = session?.fileName ?: "Spreadsheet",
+            onConfirm = { newName ->
+                showRenameDialog = false
+                mainVm.renameActiveSession(newName)
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
     val wb = workbook
     val activeSheet = wb?.sheets?.getOrNull(wb.activeSheetIndex)
 
     val exportWorkbookAsPdf: () -> Unit = {
         if (wb != null) {
-            val baseName = session?.fileName ?: "sheet.xlsx"
             mainVm.runTask("Exporting PDF", "Rendering ${wb.sheets.size} sheet(s)...") {
                 val out = mainVm.fileHelper.createTempFile("sheet", "pdf")
                 mainVm.spreadsheetService.exportToPdf(wb, out)
                 mainVm.requestSaveAs(
                     out,
-                    FileHelperService.suggestOutputName(baseName, "export", "pdf"),
+                    mainVm.reservePaperlyName("pdf").fullFileName,
                     "application/pdf"
                 )
             }
@@ -214,7 +227,7 @@ fun SpreadsheetWorkspaceScreen(
                     mainVm.spreadsheetService.writeXlsx(wb, out)
                     mainVm.requestSaveAs(
                         out,
-                        FileHelperService.suggestOutputName(baseName, "edited", "xlsx"),
+                        mainVm.reservePaperlyName("xlsx").fullFileName,
                         FileHelperService.mimeForExtension("xlsx")
                     )
                 }
@@ -225,12 +238,12 @@ fun SpreadsheetWorkspaceScreen(
                 "Export as CSV (${wb.delimiter.label})" to {
                     val out = mainVm.fileHelper.createTempFile("sheet", "csv")
                     out.writeText(mainVm.spreadsheetService.exportToCsv(activeSheet, wb.delimiter))
-                    mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "export", "csv"), "text/csv")
+                    mainVm.requestSaveAs(out, mainVm.reservePaperlyName("csv").fullFileName, "text/csv")
                 },
                 "Export as JSON" to {
                     val out = mainVm.fileHelper.createTempFile("sheet", "json")
                     out.writeText(mainVm.spreadsheetService.exportToJson(activeSheet))
-                    mainVm.requestSaveAs(out, FileHelperService.suggestOutputName(baseName, "export", "json"), "application/json")
+                    mainVm.requestSaveAs(out, mainVm.reservePaperlyName("json").fullFileName, "application/json")
                 }
             )
         )
@@ -256,6 +269,7 @@ fun SpreadsheetWorkspaceScreen(
                             sizeBytes = session?.sizeBytes ?: 0L,
                             isDirty = isDirty,
                             onBack = handleBack,
+                            onRenameClick = { showRenameDialog = true },
                             onExportClick = { showExportSheet = true }
                         )
                     } else {
@@ -267,6 +281,7 @@ fun SpreadsheetWorkspaceScreen(
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
                             onBack = handleBack,
+                            onRenameClick = { showRenameDialog = true },
                             onPdfExport = exportWorkbookAsPdf,
                             onMoreExport = { showExportSheet = true }
                         )
@@ -710,6 +725,7 @@ private fun SpreadsheetViewerTopBar(
     isDark: Boolean,
     reduceTransparency: Boolean,
     onBack: () -> Unit,
+    onRenameClick: () -> Unit,
     onPdfExport: () -> Unit,
     onMoreExport: () -> Unit
 ) {
@@ -726,7 +742,7 @@ private fun SpreadsheetViewerTopBar(
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             IconButton(
                 onClick = onBack,
@@ -754,6 +770,14 @@ private fun SpreadsheetViewerTopBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+            }
+            IconButton(
+                onClick = onRenameClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("sheet_rename_button")
+            ) {
+                Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
             }
             IconButton(
                 onClick = onPdfExport,

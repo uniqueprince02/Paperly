@@ -8,7 +8,9 @@ import com.example.scanner.model.ScanExportFormat
 import com.example.scanner.model.ScanExportOptions
 import com.example.scanner.model.ScannedPage
 import com.example.scanner.perspective.PerspectiveTransformEngine
+import com.example.service.FileNamingEngine
 import com.example.service.OcrService
+import com.example.watermark.PaperlyWatermarkRenderer
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -160,13 +162,23 @@ class ScanExportEngine(
 
                     if (renderedPageFiles.size == 1) {
                         val outImg = File(exportDir, "$safeBase.$ext")
-                        val bmp = perspectiveEngine.loadOrientedBitmap(renderedPageFiles.first(), 0, 3200)
+                        val rawBmp = perspectiveEngine.loadOrientedBitmap(renderedPageFiles.first(), 0, 3200)
+                        val mutableBmp = if (rawBmp.isMutable) rawBmp else rawBmp.copy(Bitmap.Config.ARGB_8888, true)
                         try {
+                            if (mutableBmp !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
+                            if (options.applyWatermark) {
+                                PaperlyWatermarkRenderer.drawOnAndroidCanvas(
+                                    canvas = android.graphics.Canvas(mutableBmp),
+                                    canvasWidth = mutableBmp.width.toFloat(),
+                                    canvasHeight = mutableBmp.height.toFloat()
+                                )
+                            }
                             FileOutputStream(outImg).use { fos ->
-                                bmp.compress(compressFmt, options.quality.coerceIn(30, 100), fos)
+                                mutableBmp.compress(compressFmt, options.quality.coerceIn(30, 100), fos)
                             }
                         } finally {
-                            bmp.recycle()
+                            if (!rawBmp.isRecycled) rawBmp.recycle()
+                            if (!mutableBmp.isRecycled) mutableBmp.recycle()
                         }
                         onProgress("Done", 1f)
                         ExportedScanResult(
@@ -177,25 +189,35 @@ class ScanExportEngine(
                             ocrTextCombined = ocrTexts.joinToString("\n\n")
                         )
                     } else {
-                        val outZip = File(exportDir, "${safeBase}_images.zip")
+                        val outZip = File(exportDir, "$safeBase.zip")
                         ZipOutputStream(FileOutputStream(outZip)).use { zos ->
                             renderedPageFiles.forEachIndexed { idx, imgFile ->
                                 coroutineContext.ensureActive()
                                 onProgress("Packaging page ${idx + 1}...", 0.85f)
-                                val bmp = perspectiveEngine.loadOrientedBitmap(imgFile, 0, 3200)
+                                val rawBmp = perspectiveEngine.loadOrientedBitmap(imgFile, 0, 3200)
+                                val mutableBmp = if (rawBmp.isMutable) rawBmp else rawBmp.copy(Bitmap.Config.ARGB_8888, true)
                                 try {
-                                    zos.putNextEntry(ZipEntry("${safeBase}_page_${(idx + 1).toString().padStart(2, '0')}.$ext"))
-                                    bmp.compress(compressFmt, options.quality.coerceIn(30, 100), zos)
+                                    if (mutableBmp !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
+                                    if (options.applyWatermark) {
+                                        PaperlyWatermarkRenderer.drawOnAndroidCanvas(
+                                            canvas = android.graphics.Canvas(mutableBmp),
+                                            canvasWidth = mutableBmp.width.toFloat(),
+                                            canvasHeight = mutableBmp.height.toFloat()
+                                        )
+                                    }
+                                    zos.putNextEntry(ZipEntry(FileNamingEngine.childEntryName(safeBase, idx + 1, ext)))
+                                    mutableBmp.compress(compressFmt, options.quality.coerceIn(30, 100), zos)
                                     zos.closeEntry()
                                 } finally {
-                                    bmp.recycle()
+                                    if (!rawBmp.isRecycled) rawBmp.recycle()
+                                    if (!mutableBmp.isRecycled) mutableBmp.recycle()
                                 }
                             }
                         }
                         onProgress("Done", 1f)
                         ExportedScanResult(
                             file = outZip,
-                            fileName = "${safeBase}_images.zip",
+                            fileName = "$safeBase.zip",
                             mimeType = "application/zip",
                             format = options.format,
                             ocrTextCombined = ocrTexts.joinToString("\n\n")
@@ -315,6 +337,9 @@ class ScanExportEngine(
                                 }
                             }
                         }
+                    }
+                    if (options.applyWatermark) {
+                        PaperlyWatermarkRenderer.drawOnPdfPage(doc, page)
                     }
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -70,6 +72,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -110,6 +114,7 @@ import com.example.model.AppSettings
 import com.example.model.DeviceDocumentItem
 import com.example.model.DocType
 import com.example.model.DocumentFilterCategory
+import com.example.model.DocumentPageCountState
 import com.example.model.HomeDocViewMode
 import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
@@ -126,6 +131,7 @@ import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
 import com.example.ui.components.rememberGlassAccessibilityPrefs
+import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 
 @Composable
@@ -161,6 +167,9 @@ fun HomeScreen(
     onTogglePinTool: (String, String) -> Unit = { _, _ -> },
     onToggleDocViewMode: () -> Unit = {},
     showSettingsUpdateDot: Boolean = false,
+    docPageCounts: Map<String, DocumentPageCountState> = emptyMap(),
+    onRenameDeviceDocument: (DeviceDocumentItem) -> Unit = {},
+    onRenameRecentFile: (RecentFileItem) -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -569,6 +578,7 @@ fun HomeScreen(
                                     val isFavorite = doc.id in favoriteDocIds
                                     DeviceDocumentGridCard(
                                         doc = doc,
+                                        pageCountState = docPageCounts[doc.id],
                                         isFavorite = isFavorite,
                                         isSelected = isSelected,
                                         isSelectionMode = isSelectionMode,
@@ -594,6 +604,7 @@ fun HomeScreen(
                                             }
                                         },
                                         onToggleFavorite = { onToggleFavoriteDocument(doc) },
+                                        onRenameClick = { onRenameDeviceDocument(doc) },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -608,6 +619,7 @@ fun HomeScreen(
                             val isFavorite = doc.id in favoriteDocIds
                             DeviceDocumentCard(
                                 doc = doc,
+                                pageCountState = docPageCounts[doc.id],
                                 isFavorite = isFavorite,
                                 isSelected = isSelected,
                                 isSelectionMode = isSelectionMode,
@@ -632,7 +644,8 @@ fun HomeScreen(
                                         selectedDocIds + doc.id
                                     }
                                 },
-                                onToggleFavorite = { onToggleFavoriteDocument(doc) }
+                                onToggleFavorite = { onToggleFavoriteDocument(doc) },
+                                onRenameClick = { onRenameDeviceDocument(doc) }
                             )
                         }
                     }
@@ -686,9 +699,11 @@ fun HomeScreen(
                     items(recentFiles, key = { it.id }) { item ->
                         RecentFileCard(
                             item = item,
+                            pageCountState = docPageCounts[MainViewModel.recentPageCountKey(item)],
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
-                            onClick = { onOpenRecent(item) }
+                            onClick = { onOpenRecent(item) },
+                            onRenameClick = { onRenameRecentFile(item) }
                         )
                     }
                 }
@@ -1142,13 +1157,30 @@ private fun QuickStartButtons(
 
 
 
+private fun formatPageCountSuffix(pageCountState: DocumentPageCountState?): String {
+    if (pageCountState == null) return ""
+    return when {
+        pageCountState.isLocked -> " • Locked"
+        pageCountState.pageCount != null && pageCountState.pageCount > 0 -> {
+            val n = pageCountState.pageCount
+            if (n == 1) " • 1 page" else " • $n pages"
+        }
+        else -> ""
+    }
+}
+
 @Composable
 private fun RecentFileCard(
     item: RecentFileItem,
+    pageCountState: DocumentPageCountState?,
     isDark: Boolean,
     reduceTransparency: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onRenameClick: () -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val countSuffix = formatPageCountSuffix(pageCountState)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1164,7 +1196,7 @@ private fun RecentFileCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1182,16 +1214,40 @@ private fun RecentFileCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "${item.docType.label} • ${FileHelperService.formatBytes(item.sizeBytes)}",
+                    "${item.docType.label} • ${FileHelperService.formatBytes(item.sizeBytes)}$countSuffix",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(
-                Icons.Default.Description,
-                contentDescription = "Open ${item.name}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("recent_more_${item.name}")
+                ) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "More options for ${item.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onRenameClick()
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -1200,6 +1256,7 @@ private fun RecentFileCard(
 @Composable
 private fun DeviceDocumentCard(
     doc: DeviceDocumentItem,
+    pageCountState: DocumentPageCountState?,
     isFavorite: Boolean,
     isSelected: Boolean,
     isSelectionMode: Boolean,
@@ -1207,9 +1264,12 @@ private fun DeviceDocumentCard(
     reduceTransparency: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onToggleFavorite: () -> Unit
+    onToggleFavorite: () -> Unit,
+    onRenameClick: () -> Unit
 ) {
     val selectedTint = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else null
+    var menuExpanded by remember { mutableStateOf(false) }
+    val countSuffix = formatPageCountSuffix(pageCountState)
 
     Box(
         modifier = Modifier
@@ -1230,9 +1290,9 @@ private fun DeviceDocumentCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (isSelectionMode) {
                 Icon(
@@ -1263,7 +1323,7 @@ private fun DeviceDocumentCard(
                     )
                 }
                 Text(
-                    "${doc.folderName} • ${FileHelperService.formatBytes(doc.sizeBytes)}",
+                    "${doc.folderName} • ${FileHelperService.formatBytes(doc.sizeBytes)}$countSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1282,6 +1342,33 @@ private fun DeviceDocumentCard(
                     tint = if (isFavorite) Color(0xFFE09112) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("doc_more_${doc.name}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "More options for ${doc.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onRenameClick()
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -1290,6 +1377,7 @@ private fun DeviceDocumentCard(
 @Composable
 private fun DeviceDocumentGridCard(
     doc: DeviceDocumentItem,
+    pageCountState: DocumentPageCountState?,
     isFavorite: Boolean,
     isSelected: Boolean,
     isSelectionMode: Boolean,
@@ -1298,9 +1386,12 @@ private fun DeviceDocumentGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onRenameClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val selectedTint = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else null
+    var menuExpanded by remember { mutableStateOf(false) }
+    val countSuffix = formatPageCountSuffix(pageCountState)
 
     Box(
         modifier = modifier
@@ -1350,16 +1441,46 @@ private fun DeviceDocumentGridCard(
                         )
                     }
                 }
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Filled.Star else Icons.Default.StarBorder,
-                        contentDescription = if (isFavorite) "Remove from favourites" else "Add to favourites",
-                        tint = if (isFavorite) Color(0xFFE09112) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Filled.Star else Icons.Default.StarBorder,
+                            contentDescription = if (isFavorite) "Remove from favourites" else "Add to favourites",
+                            tint = if (isFavorite) Color(0xFFE09112) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("doc_grid_more_${doc.name}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More options for ${doc.name}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRenameClick()
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1385,7 +1506,7 @@ private fun DeviceDocumentGridCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${doc.folderName} • ${FileHelperService.formatBytes(doc.sizeBytes)}",
+                    text = "${doc.folderName} • ${FileHelperService.formatBytes(doc.sizeBytes)}$countSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

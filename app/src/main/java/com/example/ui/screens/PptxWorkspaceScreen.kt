@@ -93,13 +93,16 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.PptxSlide
 import com.example.service.FileHelperService
+import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.WorkspaceTopBar
+import com.example.ui.components.documentPageKeyShortcuts
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
@@ -125,6 +128,7 @@ fun PptxWorkspaceScreen(
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
     var isPresentationMode by remember { mutableStateOf(false) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -160,6 +164,17 @@ fun PptxWorkspaceScreen(
         }
     }
 
+    if (showRenameDialog) {
+        RenameDocumentDialog(
+            currentFullName = session?.fileName ?: "Presentation.pptx",
+            onConfirm = { newName ->
+                showRenameDialog = false
+                mainVm.renameActiveSession(newName)
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
     if (showExportSheet && slides.isNotEmpty()) {
         val baseName = session?.fileName ?: "presentation.pptx"
         ExportBottomSheet(
@@ -171,7 +186,7 @@ fun PptxWorkspaceScreen(
                     mainVm.pptxService.exportToPdf(slides, pdf)
                     mainVm.requestSaveAs(
                         pdf,
-                        FileHelperService.suggestOutputName(baseName, "slides", "pdf"),
+                        mainVm.reservePaperlyName("pdf").fullFileName,
                         "application/pdf"
                     )
                 }
@@ -186,20 +201,21 @@ fun PptxWorkspaceScreen(
             extraActions = listOf(
                 "Export Slide Images (.zip)" to {
                     mainVm.runTask("Rendering Slides", "Exporting PNG slides to ZIP...") {
+                        val reserved = mainVm.reservePaperlyName("zip")
                         val zip = mainVm.fileHelper.createTempFile("slides_png", "zip")
-                        mainVm.pptxService.exportSlidesAsZip(slides, zip)
-                        mainVm.requestSaveAs(zip, FileHelperService.suggestOutputName(baseName, "slides", "zip"), "application/zip")
+                        mainVm.pptxService.exportSlidesAsZip(slides, zip, entryBaseName = reserved.baseName)
+                        mainVm.requestSaveAs(zip, reserved.fullFileName, "application/zip")
                     }
                 },
                 "Export Text as Markdown (.md)" to {
                     val md = mainVm.fileHelper.createTempFile("slides_text", "md")
                     md.writeText(mainVm.pptxService.exportText(slides, asMarkdown = true))
-                    mainVm.requestSaveAs(md, FileHelperService.suggestOutputName(baseName, "slides", "md"), "text/markdown")
+                    mainVm.requestSaveAs(md, mainVm.reservePaperlyName("md").fullFileName, "text/markdown")
                 },
                 "Export Notes as Plain Text (.txt)" to {
                     val txt = mainVm.fileHelper.createTempFile("slides_text", "txt")
                     txt.writeText(mainVm.pptxService.exportText(slides, asMarkdown = false))
-                    mainVm.requestSaveAs(txt, FileHelperService.suggestOutputName(baseName, "notes", "txt"), "text/plain")
+                    mainVm.requestSaveAs(txt, mainVm.reservePaperlyName("txt").fullFileName, "text/plain")
                 }
             )
         )
@@ -236,6 +252,7 @@ fun PptxWorkspaceScreen(
                         sizeBytes = session?.sizeBytes ?: 0L,
                         isDirty = false,
                         onBack = onNavigateBack,
+                        onRenameClick = { showRenameDialog = true },
                         onExportClick = { showExportSheet = true }
                     )
                 }
@@ -301,7 +318,22 @@ fun PptxWorkspaceScreen(
                             }
                         }
 
-                        Column(modifier = Modifier.fillMaxSize()) {
+                        var openGoToDialog by remember { mutableStateOf(false) }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .documentPageKeyShortcuts(
+                                    currentZeroBased = currentIdx,
+                                    totalPages = slides.size,
+                                    onSelectPageZeroBased = { idx ->
+                                        val safeIdx = idx.coerceIn(slides.indices)
+                                        currentIdx = safeIdx
+                                        scope.launch { pagerState.animateScrollToPage(safeIdx) }
+                                    },
+                                    onOpenGoToDialog = { openGoToDialog = true }
+                                )
+                        ) {
                             // Thumbnail strip — hides when zoomed
                             AnimatedVisibility(
                                 visible = !isZoomed,
@@ -354,14 +386,17 @@ fun PptxWorkspaceScreen(
                                 }
                             }
 
-                            // Page-by-page HorizontalPager
-                            HorizontalPager(
-                                state = pagerState,
-                                userScrollEnabled = !isZoomed,
+                            Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                            ) { page ->
+                            ) {
+                                // Page-by-page HorizontalPager
+                                HorizontalPager(
+                                    state = pagerState,
+                                    userScrollEnabled = !isZoomed,
+                                    modifier = Modifier.fillMaxSize()
+                                ) { page ->
                                 val slide = slides[page]
                                 val slideBmp = remember(slide) {
                                     mainVm.pptxService.renderSlideToBitmap(slide)
@@ -488,8 +523,30 @@ fun PptxWorkspaceScreen(
                                     }
                                 }
                             }
+
+                            DocumentPageIndicator(
+                                currentPageOneBased = currentIdx + 1,
+                                totalPages = slides.size,
+                                isDark = isDark,
+                                reduceTransparency = a11y.reduceTransparency,
+                                reduceMotion = a11y.reduceMotion,
+                                externalGoToDialogOpen = openGoToDialog,
+                                onDismissExternalGoToDialog = { openGoToDialog = false },
+                                onSelectPageZeroBased = { idx ->
+                                    val safeIdx = idx.coerceIn(slides.indices)
+                                    currentIdx = safeIdx
+                                    scope.launch { pagerState.animateScrollToPage(safeIdx) }
+                                },
+                                thumbnailLoader = { zeroIdx ->
+                                    slides.getOrNull(zeroIdx)?.let { mainVm.pptxService.renderSlideToBitmap(it) }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 6.dp, top = 16.dp, bottom = 16.dp)
+                            )
                         }
                     }
+                }
                 }
 
                 if (isZoomed) {

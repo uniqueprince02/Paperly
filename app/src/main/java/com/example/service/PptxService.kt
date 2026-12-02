@@ -185,12 +185,21 @@ class PptxService {
         return bmp
     }
 
-    suspend fun exportSlidesAsZip(slides: List<PptxSlide>, outputZip: File): File = withContext(Dispatchers.IO) {
+    suspend fun exportSlidesAsZip(
+        slides: List<PptxSlide>,
+        outputZip: File,
+        entryBaseName: String? = null
+    ): File = withContext(Dispatchers.IO) {
         ZipOutputStream(FileOutputStream(outputZip)).use { zos ->
             for (slide in slides) {
                 val bmp = renderSlideToBitmap(slide)
                 try {
-                    zos.putNextEntry(ZipEntry("slide_${slide.index.toString().padStart(2, '0')}.png"))
+                    val entryName = if (!entryBaseName.isNullOrBlank()) {
+                        FileNamingEngine.childEntryName(entryBaseName, slide.index, "png")
+                    } else {
+                        "slide_${slide.index.toString().padStart(2, '0')}.png"
+                    }
+                    zos.putNextEntry(ZipEntry(entryName))
                     bmp.compress(Bitmap.CompressFormat.PNG, 100, zos)
                     zos.closeEntry()
                 } finally {

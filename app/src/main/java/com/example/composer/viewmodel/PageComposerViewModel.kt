@@ -1188,16 +1188,18 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
 
     // --- High-res 300 DPI Export ---
 
-    fun exportPdf() {
+    fun exportPdf(baseName: String, applyWatermark: Boolean) {
         val s = _uiState.value
+        val safeBase = baseName.ifBlank { "Paperly1" }
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true, exportProgressText = "Preparing 300 DPI A4 pages...") }
             runCatching {
-                val outFile = fileHelper.createTempFile("Paperly_A4_Collage", "pdf")
+                val outFile = File(fileHelper.exportsDir(), "$safeBase.pdf")
                 PageComposerExportEngine.exportPagesToPdf(
                     pages = s.pages,
                     landscape = s.landscape,
-                    outputFile = outFile
+                    outputFile = outFile,
+                    applyWatermark = applyWatermark
                 ) { cur, total ->
                     _uiState.update { it.copy(exportProgressText = "Rendering page $cur of $total at 300 DPI...") }
                 }
@@ -1212,8 +1214,9 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun exportImages(asPng: Boolean) {
+    fun exportImages(asPng: Boolean, baseName: String, applyWatermark: Boolean) {
         val s = _uiState.value
+        val safeBase = baseName.ifBlank { "Paperly1" }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -1227,7 +1230,8 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                     landscape = s.landscape,
                     asPng = asPng,
                     outputDir = fileHelper.exportsDir(),
-                    baseName = "Paperly_Page"
+                    baseName = safeBase,
+                    applyWatermark = applyWatermark
                 ) { cur, total ->
                     _uiState.update { it.copy(exportProgressText = "Rendering page $cur of $total at 300 DPI...") }
                 }

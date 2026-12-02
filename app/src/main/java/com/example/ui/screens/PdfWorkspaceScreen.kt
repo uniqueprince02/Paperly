@@ -103,6 +103,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -127,6 +128,7 @@ import com.example.model.PdfEditTool
 import com.example.model.PdfWorkspaceTab
 import com.example.model.ShapeKind
 import com.example.service.FileHelperService
+import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.ExportBottomSheet
@@ -134,9 +136,11 @@ import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.PdfPasswordDialog
+import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.SignaturePadDialog
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
+import com.example.ui.components.documentPageKeyShortcuts
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
@@ -145,6 +149,7 @@ import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.PdfUiState
 import com.example.viewmodel.PdfWorkspaceViewModel
 import com.example.viewmodel.PdfWorkspaceViewModelFactory
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -177,6 +182,9 @@ fun PdfWorkspaceScreen(
 
     var showExportSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+
+    val displayFileName = session?.fileName?.ifBlank { null } ?: state.fileName.ifBlank { "PDF Document" }
 
     val handleBack = {
         if (session?.isDirty == true || state.annotations.isNotEmpty()) {
@@ -198,6 +206,17 @@ fun PdfWorkspaceScreen(
         )
     }
 
+    if (showRenameDialog) {
+        RenameDocumentDialog(
+            currentFullName = displayFileName,
+            onConfirm = { newName ->
+                showRenameDialog = false
+                mainVm.renameActiveSession(newName)
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
     if (state.isPasswordProtected) {
         PdfPasswordDialog(
             errorText = state.passwordError,
@@ -214,12 +233,13 @@ fun PdfWorkspaceScreen(
         val currentFile = state.currentFile ?: session?.workingFile
         if (currentFile != null) {
             ExportBottomSheet(
-                fileName = state.fileName,
+                fileName = displayFileName,
                 onDismiss = { showExportSheet = false },
                 onSaveCopyAs = {
+                    val outName = mainVm.reservePaperlyName("pdf").fullFileName
                     mainVm.requestSaveAs(
                         file = currentFile,
-                        suggestedName = FileHelperService.suggestOutputName(state.fileName, "edited", "pdf"),
+                        suggestedName = outName,
                         mimeType = "application/pdf"
                     )
                 },
@@ -247,7 +267,7 @@ fun PdfWorkspaceScreen(
                     exit = shrinkVertically() + fadeOut()
                 ) {
                     WorkspaceTopBar(
-                        fileName = state.fileName.ifBlank { "PDF Document" },
+                        fileName = displayFileName,
                         sizeBytes = state.currentFile?.length() ?: session?.sizeBytes ?: 0L,
                         isDirty = session?.isDirty == true || state.annotations.isNotEmpty(),
                         onBack = handleBack,
@@ -255,6 +275,7 @@ fun PdfWorkspaceScreen(
                         canRedo = state.canRedo,
                         onUndo = if (state.activeTab == PdfWorkspaceTab.EDIT) ({ pdfVm.undoAnnotation() }) else null,
                         onRedo = if (state.activeTab == PdfWorkspaceTab.EDIT) ({ pdfVm.redoAnnotation() }) else null,
+                        onRenameClick = { showRenameDialog = true },
                         onExportClick = { showExportSheet = true }
                     )
                 }
@@ -367,11 +388,12 @@ private fun PdfViewTab(
     isDark: Boolean,
     reduceTransparency: Boolean
 ) {
+    val a11y = rememberGlassAccessibilityPrefs()
     val context = LocalContext.current
     var showSearch by remember { mutableStateOf(false) }
     var showThumbs by remember { mutableStateOf(false) }
-    var jumpInput by remember { mutableStateOf("") }
     var showJumpDialog by remember { mutableStateOf(false) }
+    var isProgrammaticJump by remember { mutableStateOf(false) }
     var selectTextPageIdx by remember { mutableStateOf<Int?>(null) }
     var ocrBusy by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -380,6 +402,32 @@ private fun PdfViewTab(
     val scope = rememberCoroutineScope()
     val isZoomed = state.zoomScale > 1.05f
     val currentZoom by rememberUpdatedState(state.zoomScale)
+
+    LaunchedEffect(listState, state.continuousScroll, isProgrammaticJump) {
+        if (!state.continuousScroll) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { visibleIdx ->
+                if (!isProgrammaticJump && visibleIdx in 0 until state.pageCount && visibleIdx != state.currentPage) {
+                    pdfVm.setCurrentPage(visibleIdx)
+                }
+            }
+    }
+
+    val jumpToPageZeroBased: (Int) -> Unit = { idx ->
+        val safeIdx = idx.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+        pdfVm.setCurrentPage(safeIdx)
+        if (state.continuousScroll) {
+            scope.launch {
+                isProgrammaticJump = true
+                try {
+                    listState.animateScrollToItem(safeIdx)
+                } finally {
+                    isProgrammaticJump = false
+                }
+            }
+        }
+    }
 
     if (selectTextPageIdx != null) {
         val pageIdx = selectTextPageIdx!!.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
@@ -466,35 +514,16 @@ private fun PdfViewTab(
         )
     }
 
-    if (showJumpDialog) {
-        AlertDialog(
-            onDismissRequest = { showJumpDialog = false },
-            title = { Text("Jump to page (1 - ${state.pageCount})") },
-            text = {
-                OutlinedTextField(
-                    value = jumpInput,
-                    onValueChange = { jumpInput = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Page number") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val p = (jumpInput.toIntOrNull() ?: 1).coerceIn(1, state.pageCount) - 1
-                    pdfVm.setCurrentPage(p)
-                    showJumpDialog = false
-                    if (state.continuousScroll) {
-                        scope.launch { listState.animateScrollToItem(p) }
-                    }
-                }) { Text("Go") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showJumpDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .documentPageKeyShortcuts(
+                currentZeroBased = state.currentPage,
+                totalPages = state.pageCount,
+                onSelectPageZeroBased = jumpToPageZeroBased,
+                onOpenGoToDialog = { showJumpDialog = true }
+            )
+    ) {
         // Controls toolbar — hides smoothly when zoomed in
         AnimatedVisibility(
             visible = !isZoomed,
@@ -516,7 +545,7 @@ private fun PdfViewTab(
                         ) {
                             FilterChip(
                                 selected = false,
-                                onClick = { jumpInput = (state.currentPage + 1).toString(); showJumpDialog = true },
+                                onClick = { showJumpDialog = true },
                                 label = { Text("Page ${state.currentPage + 1}/${state.pageCount}") }
                             )
                             FilterChip(
@@ -737,6 +766,18 @@ private fun PdfViewTab(
                     }
                 }
             }
+
+            DocumentPageIndicator(
+                currentPageOneBased = state.currentPage + 1,
+                totalPages = state.pageCount,
+                isDark = isDark,
+                reduceMotion = a11y.reduceMotion,
+                reduceTransparency = reduceTransparency,
+                onSelectPageZeroBased = jumpToPageZeroBased,
+                thumbnailLoader = { idx -> pdfVm.getOrRenderPage(idx, 180, state.darkReadingMode) },
+                externalGoToDialogOpen = showJumpDialog,
+                onDismissExternalGoToDialog = { showJumpDialog = false }
+            )
 
             if (isZoomed) {
                 GlassFloatingPill(

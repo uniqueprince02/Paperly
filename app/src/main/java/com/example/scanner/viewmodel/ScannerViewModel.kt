@@ -32,6 +32,7 @@ import com.example.scanner.model.ScannerStep
 import com.example.scanner.perspective.PerspectiveTransformEngine
 import com.example.service.FileHelperService
 import com.example.service.OcrService
+import com.example.watermark.PaperlyWatermarkRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1028,6 +1029,24 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun syncWatermarkSetting(enabled: Boolean) {
+        if (_state.value.exportOptions.applyWatermark != enabled) {
+            _state.value = _state.value.copy(
+                exportOptions = _state.value.exportOptions.copy(applyWatermark = enabled),
+                exportedResult = null
+            )
+        }
+    }
+
+    fun seedDefaultExportBaseName(baseName: String) {
+        val current = _state.value.exportOptions.fileName
+        if (current.isBlank() || current.startsWith("Scan", ignoreCase = true) || Regex("^Paperly\\d+$").matches(current)) {
+            _state.value = _state.value.copy(
+                exportOptions = _state.value.exportOptions.copy(fileName = baseName)
+            )
+        }
+    }
+
     fun navigateToStep(step: ScannerStep) {
         if (step == ScannerStep.CAMERA) {
             edgeDetector.resetTracking()
@@ -1035,12 +1054,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         if (step == ScannerStep.EXPORT) {
             _state.value = _state.value.copy(
                 step = step,
-                exportedResult = null,
-                exportOptions = _state.value.exportOptions.copy(
-                    fileName = _state.value.exportOptions.fileName.ifBlank {
-                        exportEngine.defaultScanTitle()
-                    }
-                )
+                exportedResult = null
             )
         } else {
             _state.value = _state.value.copy(step = step)
@@ -1119,16 +1133,28 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                         busyProgress = (idx + 1).toFloat() / pages.size
                     )
                     val bmp = exportEngine.renderFullProcessedBitmap(p, 2600)
+                    val outBmp = if (_state.value.exportOptions.applyWatermark) {
+                        val mutable = if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
+                        if (mutable !== bmp && !bmp.isRecycled) bmp.recycle()
+                        PaperlyWatermarkRenderer.drawOnAndroidCanvas(
+                            canvas = android.graphics.Canvas(mutable),
+                            canvasWidth = mutable.width.toFloat(),
+                            canvasHeight = mutable.height.toFloat()
+                        )
+                        mutable
+                    } else {
+                        bmp
+                    }
                     try {
                         val file = fileHelper.createTempFile("scan_page_${idx + 1}", "jpg")
                         withContext(Dispatchers.IO) {
                             FileOutputStream(file).use { fos ->
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                                outBmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
                             }
                         }
                         out.add("Scan_Page_${idx + 1}.jpg" to file)
                     } finally {
-                        if (!bmp.isRecycled) bmp.recycle()
+                        if (!outBmp.isRecycled) outBmp.recycle()
                     }
                 }
                 _state.value = _state.value.copy(isBusy = false)
@@ -1167,8 +1193,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         cropPreviewJob?.cancel()
         edgeDetector.resetTracking()
         sessionDir.listFiles()?.forEach { it.delete() }
+        val currentWm = _state.value.exportOptions.applyWatermark
         _state.value = ScannerUiState(
-            exportOptions = ScanExportOptions(fileName = exportEngine.defaultScanTitle())
+            exportOptions = ScanExportOptions(
+                fileName = exportEngine.defaultScanTitle(),
+                applyWatermark = currentWm
+            )
         )
     }
 

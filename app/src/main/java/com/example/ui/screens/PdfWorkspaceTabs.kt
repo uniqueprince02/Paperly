@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -72,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,14 +85,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CompressionMode
 import com.example.model.OcrLanguage
 import com.example.model.PdfMetadataInfo
 import com.example.service.FileHelperService
+import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.documentPageKeyShortcuts
+import com.example.ui.components.isPaperlyDarkTheme
+import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.PdfUiState
 import com.example.viewmodel.PdfWorkspaceViewModel
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -99,6 +107,13 @@ fun PdfPagesTab(
     pdfVm: PdfWorkspaceViewModel,
     mainVm: MainViewModel
 ) {
+    val settings by mainVm.settings.collectAsStateWithLifecycle()
+    val isDark = isPaperlyDarkTheme(settings.themeMode)
+    val a11y = rememberGlassAccessibilityPrefs()
+    val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    var showGoToDialog by remember { mutableStateOf(false) }
+
     var showSplitDialog by remember { mutableStateOf(false) }
     var splitEveryN by remember { mutableStateOf("2") }
     var splitRange by remember { mutableStateOf("") }
@@ -130,16 +145,18 @@ fun PdfPagesTab(
                     val src = state.currentFile ?: return@Button
                     showSplitDialog = false
                     mainVm.runTask("Splitting PDF", "Creating ZIP archive...") {
+                        val reserved = mainVm.reservePaperlyName("zip")
                         val outZip = mainVm.fileHelper.createTempFile("split_pages", "zip")
                         mainVm.pdfService.splitPdfToZip(
                             src,
                             splitEveryN.toIntOrNull() ?: 1,
                             splitRange.ifBlank { null },
-                            outZip
+                            outZip,
+                            entryBaseName = reserved.baseName
                         )
                         mainVm.requestSaveAs(
                             outZip,
-                            FileHelperService.suggestOutputName(state.fileName, "split", "zip"),
+                            reserved.fullFileName,
                             "application/zip"
                         )
                     }
@@ -151,7 +168,21 @@ fun PdfPagesTab(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val currentGridPageOneBased = (gridState.firstVisibleItemIndex + 1).coerceIn(1, state.pageOrder.size.coerceAtLeast(1))
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .documentPageKeyShortcuts(
+                currentZeroBased = currentGridPageOneBased - 1,
+                totalPages = state.pageOrder.size,
+                onSelectPageZeroBased = { targetIdx ->
+                    val safeIdx = targetIdx.coerceIn(0, (state.pageOrder.size - 1).coerceAtLeast(0))
+                    scope.launch { gridState.animateScrollToItem(safeIdx) }
+                },
+                onOpenGoToDialog = { showGoToDialog = true }
+            )
+    ) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Row(
                 modifier = Modifier
@@ -187,7 +218,7 @@ fun PdfPagesTab(
                             mainVm.pdfService.extractSelectedPages(src, sel, out)
                             mainVm.requestSaveAs(
                                 out,
-                                FileHelperService.suggestOutputName(state.fileName, "extracted", "pdf"),
+                                mainVm.reservePaperlyName("pdf").fullFileName,
                                 "application/pdf"
                             )
                         }
@@ -229,13 +260,15 @@ fun PdfPagesTab(
             }
         }
 
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(140.dp),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(140.dp),
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
             itemsIndexed(state.pageOrder) { pos, origIndex ->
                 val isSelected = origIndex in state.selectedPages
                 val rot = state.pageRotations[origIndex] ?: 0
@@ -307,6 +340,24 @@ fun PdfPagesTab(
                     }
                 }
             }
+        }
+
+            DocumentPageIndicator(
+                currentPageOneBased = currentGridPageOneBased,
+                totalPages = state.pageOrder.size,
+                isDark = isDark,
+                reduceMotion = a11y.reduceMotion,
+                reduceTransparency = a11y.reduceTransparency,
+                onSelectPageZeroBased = { targetIdx ->
+                    val safeIdx = targetIdx.coerceIn(0, (state.pageOrder.size - 1).coerceAtLeast(0))
+                    scope.launch { gridState.animateScrollToItem(safeIdx) }
+                },
+                thumbnailLoader = { idx ->
+                    state.pageOrder.getOrNull(idx)?.let { pdfVm.getOrRenderPage(it, 180, false) }
+                },
+                externalGoToDialogOpen = showGoToDialog,
+                onDismissExternalGoToDialog = { showGoToDialog = false }
+            )
         }
     }
 }
@@ -477,7 +528,7 @@ fun PdfTextOcrTab(
                 onClick = {
                     val f = mainVm.fileHelper.createTempFile("extracted", "txt")
                     f.writeText(state.extractedPagesText.mapIndexed { i, t -> "--- Page ${i + 1} ---\n$t" }.joinToString("\n\n"))
-                    mainVm.requestSaveAs(f, FileHelperService.suggestOutputName(state.fileName, "text", "txt"), "text/plain")
+                    mainVm.requestSaveAs(f, mainVm.reservePaperlyName("txt").fullFileName, "text/plain")
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -487,7 +538,7 @@ fun PdfTextOcrTab(
                 onClick = {
                     val f = mainVm.fileHelper.createTempFile("extracted", "md")
                     f.writeText(state.extractedPagesText.mapIndexed { i, t -> "## Page ${i + 1}\n\n$t" }.joinToString("\n\n"))
-                    mainVm.requestSaveAs(f, FileHelperService.suggestOutputName(state.fileName, "text", "md"), "text/markdown")
+                    mainVm.requestSaveAs(f, mainVm.reservePaperlyName("md").fullFileName, "text/markdown")
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -695,7 +746,7 @@ fun PdfCompressTab(
                             onClick = {
                                 mainVm.requestSaveAs(
                                     report.outputFile,
-                                    FileHelperService.suggestOutputName(state.fileName, "compressed", "pdf"),
+                                    mainVm.reservePaperlyName("pdf").fullFileName,
                                     "application/pdf"
                                 )
                             },
@@ -756,7 +807,7 @@ fun PdfProtectTab(
                         pdfVm.protectWithPassword(newPassword, mainVm) { encryptedFile ->
                             mainVm.requestSaveAs(
                                 encryptedFile,
-                                FileHelperService.suggestOutputName(state.fileName, "protected", "pdf"),
+                                mainVm.reservePaperlyName("pdf").fullFileName,
                                 "application/pdf"
                             )
                         }
@@ -872,7 +923,7 @@ fun PdfConvertTab(
                                 update("Writing XLSX workbook...", 0.92f)
                                 val out = mainVm.fileHelper.createTempFile("pdf_excel", "xlsx")
                                 mainVm.spreadsheetService.writeXlsx(wb, out)
-                                val outName = FileHelperService.suggestOutputName(state.fileName, "tables", "xlsx")
+                                val outName = mainVm.reservePaperlyName("xlsx").fullFileName
                                 convertedOffice = out to Triple(
                                     outName,
                                     FileHelperService.mimeForExtension("xlsx"),
@@ -897,7 +948,7 @@ fun PdfConvertTab(
                                 update("Writing DOCX document...", 0.92f)
                                 val out = mainVm.fileHelper.createTempFile("pdf_word", "docx")
                                 mainVm.docxService.writeDocx(blocks, out)
-                                val outName = FileHelperService.suggestOutputName(state.fileName, "document", "docx")
+                                val outName = mainVm.reservePaperlyName("docx").fullFileName
                                 convertedOffice = out to Triple(
                                     outName,
                                     FileHelperService.mimeForExtension("docx"),
@@ -938,13 +989,20 @@ fun PdfConvertTab(
                         val src = state.currentFile ?: return@Button
                         val indices = if (pageRange.isBlank()) null else mainVm.pdfService.parsePageRanges(pageRange, state.pageCount)
                         mainVm.runTask("Rendering Pages", "Exporting images...") { update ->
+                            val reserved = mainVm.reservePaperlyName("zip")
                             val zip = mainVm.fileHelper.createTempFile("pdf_images", "zip")
-                            mainVm.pdfService.exportPagesToImagesZip(src, indices, asPng, zip) { cur, tot ->
+                            mainVm.pdfService.exportPagesToImagesZip(
+                                sourceFile = src,
+                                selectedIndices = indices,
+                                asPng = asPng,
+                                outputZip = zip,
+                                entryBaseName = reserved.baseName
+                            ) { cur, tot ->
                                 update("Rendered $cur of $tot pages...", cur.toFloat() / tot.coerceAtLeast(1))
                             }
                             mainVm.requestSaveAs(
                                 zip,
-                                FileHelperService.suggestOutputName(state.fileName, "images", "zip"),
+                                reserved.fullFileName,
                                 "application/zip"
                             )
                         }
