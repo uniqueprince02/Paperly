@@ -6,6 +6,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -85,8 +88,10 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,11 +104,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -128,10 +135,12 @@ import com.example.composer.model.ComposerCropPreset
 import com.example.composer.model.ComposerCropRect
 import com.example.composer.model.ComposerFitMode
 import com.example.composer.model.ComposerImageObject
+import com.example.composer.model.EdgeHitFlags
 import com.example.composer.model.GroupAlignType
 import com.example.composer.model.PageComposerConstants
 import com.example.composer.model.ResizeHandle
 import com.example.composer.model.SnapGuideKind
+import com.example.composer.model.SnapGuideLine
 import com.example.composer.model.SnapGuideOrientation
 import com.example.composer.viewmodel.PageComposerViewModel
 import com.example.model.OperationProgress
@@ -182,8 +191,10 @@ fun PageComposerScreen(
 ) {
     val state by composerVm.uiState.collectAsStateWithLifecycle()
     val bitmaps by composerVm.previewBitmaps.collectAsStateWithLifecycle()
+    val dragThumbs by composerVm.dragThumbBitmaps.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val initialImages by mainVm.imagesForPdf.collectAsStateWithLifecycle()
+    val pendingComposerImages by mainVm.pendingComposerImages.collectAsStateWithLifecycle()
 
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
@@ -191,11 +202,28 @@ fun PageComposerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeSheet by remember { mutableStateOf(ComposerSheetType.NONE) }
+    var activeBottomPanel by remember { mutableStateOf(ComposerBottomPanel.NONE) }
+    var liveStageTooltip by remember { mutableStateOf<String?>(null) }
     var pendingReplaceFitMode by remember { mutableStateOf(ComposerFitMode.FILL) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(initialImages) {
         composerVm.seedInitialImagesIfNeeded(initialImages)
+    }
+
+    LaunchedEffect(pendingComposerImages) {
+        if (pendingComposerImages.isNotEmpty()) {
+            mainVm.consumePendingComposerImages().forEach { (name, file) ->
+                composerVm.addImageFile(file, name)
+            }
+        }
+    }
+
+    LaunchedEffect(state.selectedIds) {
+        if (state.selectedIds.isEmpty() && activeBottomPanel != ComposerBottomPanel.NONE) {
+            composerVm.commitPanelSession()
+            activeBottomPanel = ComposerBottomPanel.NONE
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -245,6 +273,10 @@ fun PageComposerScreen(
     BackHandler {
         when {
             state.cropTargetId != null -> composerVm.cancelCropMode()
+            activeBottomPanel != ComposerBottomPanel.NONE -> {
+                composerVm.cancelPanelSession()
+                activeBottomPanel = ComposerBottomPanel.NONE
+            }
             activeSheet != ComposerSheetType.NONE -> activeSheet = ComposerSheetType.NONE
             state.selectedIds.isNotEmpty() -> composerVm.clearSelection()
             else -> onNavigateBack()
@@ -346,12 +378,17 @@ fun PageComposerScreen(
                     .focusable()
                     .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown || state.cropTargetId != null) return@onPreviewKeyEvent false
-                        val stepMm = if (event.isShiftPressed) 5f else 1f
+                        val stepPx = when {
+                            event.isShiftPressed -> 10
+                            event.isAltPressed -> 1
+                            else -> settings.composerPositionStepPx.coerceIn(1, 30)
+                        }
+                        val commitNow = activeBottomPanel != ComposerBottomPanel.POSITION
                         when (event.key) {
-                            Key.DirectionLeft -> { composerVm.nudgeSelected(-stepMm, 0f); true }
-                            Key.DirectionRight -> { composerVm.nudgeSelected(stepMm, 0f); true }
-                            Key.DirectionUp -> { composerVm.nudgeSelected(0f, -stepMm); true }
-                            Key.DirectionDown -> { composerVm.nudgeSelected(0f, stepMm); true }
+                            Key.DirectionLeft -> { composerVm.nudgeSelectedExactPx(-stepPx, 0, commitUndo = commitNow); true }
+                            Key.DirectionRight -> { composerVm.nudgeSelectedExactPx(stepPx, 0, commitUndo = commitNow); true }
+                            Key.DirectionUp -> { composerVm.nudgeSelectedExactPx(0, -stepPx, commitUndo = commitNow); true }
+                            Key.DirectionDown -> { composerVm.nudgeSelectedExactPx(0, stepPx, commitUndo = commitNow); true }
                             Key.Delete, Key.Backspace -> { composerVm.requestDeleteSelected(); true }
                             Key.Z if event.isCtrlPressed && event.isShiftPressed -> { composerVm.redo(); true }
                             Key.Z if event.isCtrlPressed -> { composerVm.undo(); true }
@@ -432,18 +469,31 @@ fun PageComposerScreen(
                                     primarySelectedId = state.primarySelected?.id,
                                     landscape = state.landscape,
                                     marginMm = state.marginMm,
+                                    snapEnabled = state.snapEnabled,
+                                    allowOverflow = state.allowOverflow,
+                                    smoothAlignTransition = activeBottomPanel == ComposerBottomPanel.RELATIVE_POSITION,
+                                    reduceMotion = a11y.reduceMotion,
                                     snapGuides = state.snapGuides,
+                                    edgeHitHighlight = state.edgeHitHighlight,
                                     bitmaps = bitmaps,
+                                    dragThumbs = dragThumbs,
                                     showWatermarkPreview = settings.watermarkScansAndCollages,
                                     onBeginGesture = composerVm::beginGesture,
                                     onCommitGesture = composerVm::commitGesture,
+                                    onCommitDragOffsetMm = composerVm::commitDragOffsetMm,
+                                    onHapticTick = composerVm::triggerHapticTick,
+                                    onEdgeHitDuringDrag = composerVm::flashEdgeHighlight,
+                                    onLiveTooltipChange = { liveStageTooltip = it },
                                     onTapObject = composerVm::selectObject,
                                     onLongPressObject = { id ->
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         composerVm.longPressSelectObject(id)
                                     },
-                                    onTapEmpty = composerVm::clearSelection,
-                                    onDragByMm = composerVm::dragSelectedBy,
+                                    onTapEmpty = {
+                                        if (activeBottomPanel == ComposerBottomPanel.NONE) {
+                                            composerVm.clearSelection()
+                                        }
+                                    },
                                     onResizeHandle = composerVm::resizeSelectedWithHandle,
                                     onRotateAngle = composerVm::rotateSelectedToAngle,
                                     onPinchScale = composerVm::pinchSelectedBy
@@ -451,8 +501,9 @@ fun PageComposerScreen(
                             }
 
                             // Live X/Y or W/H/Rotate Tooltip Pill
+                            val displayedTooltip = liveStageTooltip ?: state.activeTooltip
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = state.activeTooltip != null,
+                                visible = displayedTooltip != null,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 6.dp)
@@ -463,7 +514,7 @@ fun PageComposerScreen(
                                     shadowElevation = 6.dp
                                 ) {
                                     Text(
-                                        text = state.activeTooltip.orEmpty(),
+                                        text = displayedTooltip.orEmpty(),
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
@@ -473,8 +524,8 @@ fun PageComposerScreen(
                             }
                         }
 
-                        // Multi-select alignment bar when >= 2 objects are selected
-                        if (state.selectedObjects.size >= 2) {
+                        // Multi-select alignment bar when >= 2 objects are selected and Relative panel isn't open
+                        if (state.selectedObjects.size >= 2 && activeBottomPanel == ComposerBottomPanel.NONE) {
                             MultiSelectActionStrip(
                                 selectedCount = state.selectedObjects.size,
                                 isDark = isDark,
@@ -485,31 +536,122 @@ fun PageComposerScreen(
                             )
                         }
 
-                        // Bottom Contextual Glass Toolbar (strictly ordered when selected)
+                        // Bottom Contextual Area: active Position / Relative panel replaces toolbar while open
                         if (state.selectedIds.isNotEmpty()) {
+                            val selectedList = state.selectedObjects
+                            val eligibleUnlockedCount = selectedList.count { it.isVisible && !it.isLocked }
+                            val primaryOrFirst = state.primarySelected ?: selectedList.firstOrNull()
                             val primary = state.primarySelected
-                            val isLocked = state.selectedObjects.all { it.isLocked }
+                            val isLocked = selectedList.all { it.isLocked }
                             val ratioLocked = primary?.lockAspectRatio ?: true
+                            val swapAnimDuration = if (a11y.reduceMotion) 0 else 200
 
-                            ContextualSelectionToolbar(
+                            ComposerPositionPanelsHost(
+                                activePanel = activeBottomPanel,
+                                stepPx = settings.composerPositionStepPx,
+                                readoutXMm = primaryOrFirst?.xMm ?: 0f,
+                                readoutYMm = primaryOrFirst?.yMm ?: 0f,
+                                selectedCount = selectedList.size,
+                                eligibleUnlockedCount = eligibleUnlockedCount,
                                 isDark = isDark,
                                 reduceTransparency = a11y.reduceTransparency,
-                                isLocked = isLocked,
-                                ratioLocked = ratioLocked,
-                                hasClipboard = state.clipboard.isNotEmpty(),
-                                onReplace = { activeSheet = ComposerSheetType.REPLACE },
-                                onCrop = { composerVm.enterCropMode() },
-                                onRotate = { activeSheet = ComposerSheetType.ROTATE_FLIP },
-                                onResize = { activeSheet = ComposerSheetType.SIZE_POSITION },
-                                onStroke = { activeSheet = ComposerSheetType.STROKE },
-                                onCopy = { composerVm.duplicateSelected() },
-                                onDelete = { composerVm.requestDeleteSelected() },
-                                onToFront = { composerVm.bringSelectedToFront() },
-                                onToBack = { composerVm.sendSelectedToBack() },
-                                onToggleLock = { composerVm.toggleLockSelected() },
-                                onToggleRatioLock = { composerVm.toggleAspectLockSelected() },
-                                onPaste = { composerVm.pasteClipboard() }
+                                reduceMotion = a11y.reduceMotion,
+                                onStepChange = mainVm::setComposerPositionStepPx,
+                                onNudgePx = { dx, dy ->
+                                    composerVm.nudgeSelectedExactPx(dx, dy, commitUndo = false)
+                                },
+                                onRelativeAlign = composerVm::applyRelativeAlign,
+                                onRelativeExtra = composerVm::applyRelativeExtra,
+                                onApply = {
+                                    composerVm.commitPanelSession()
+                                    activeBottomPanel = ComposerBottomPanel.NONE
+                                },
+                                onCancel = {
+                                    composerVm.cancelPanelSession()
+                                    activeBottomPanel = ComposerBottomPanel.NONE
+                                }
                             )
+
+                            AnimatedVisibility(
+                                visible = activeBottomPanel == ComposerBottomPanel.NONE,
+                                enter = androidx.compose.animation.fadeIn(tween(swapAnimDuration)),
+                                exit = androidx.compose.animation.fadeOut(tween(swapAnimDuration))
+                            ) {
+                                ContextualSelectionToolbar(
+                                    isDark = isDark,
+                                    reduceTransparency = a11y.reduceTransparency,
+                                    isLocked = isLocked,
+                                    ratioLocked = ratioLocked,
+                                    hasClipboard = state.clipboard.isNotEmpty(),
+                                    activePanel = activeBottomPanel,
+                                    onPosition = {
+                                        if (activeBottomPanel == ComposerBottomPanel.POSITION) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        } else {
+                                            if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                                composerVm.commitPanelSession()
+                                            }
+                                            composerVm.beginPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.POSITION
+                                        }
+                                    },
+                                    onRelativePosition = {
+                                        if (activeBottomPanel == ComposerBottomPanel.RELATIVE_POSITION) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        } else {
+                                            if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                                composerVm.commitPanelSession()
+                                            }
+                                            composerVm.beginPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.RELATIVE_POSITION
+                                        }
+                                    },
+                                    onReplace = {
+                                        if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        }
+                                        activeSheet = ComposerSheetType.REPLACE
+                                    },
+                                    onCrop = {
+                                        if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        }
+                                        composerVm.enterCropMode()
+                                    },
+                                    onRotate = {
+                                        if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        }
+                                        activeSheet = ComposerSheetType.ROTATE_FLIP
+                                    },
+                                    onResize = {
+                                        if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        }
+                                        activeSheet = ComposerSheetType.SIZE_POSITION
+                                    },
+                                    onStroke = {
+                                        if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        }
+                                        activeSheet = ComposerSheetType.STROKE
+                                    },
+                                    onCopy = { composerVm.duplicateSelected() },
+                                    onDelete = { composerVm.requestDeleteSelected() },
+                                    onToFront = { composerVm.bringSelectedToFront() },
+                                    onToBack = { composerVm.sendSelectedToBack() },
+                                    onToggleLock = { composerVm.toggleLockSelected() },
+                                    onToggleRatioLock = { composerVm.toggleAspectLockSelected() },
+                                    onPaste = { composerVm.pasteClipboard() }
+                                )
+                            }
                         } else {
                             EmptySelectionToolbar(
                                 isDark = isDark,
@@ -677,7 +819,7 @@ fun PageComposerScreen(
                     mainVm.requestSaveAs(res.file, res.fileName, res.mimeType)
                 },
                 onShare = { res: ComposerExportResult ->
-                    mainVm.shareFile(res.file, res.file.extension.ifBlank { "pdf" })
+                    mainVm.shareFile(res.file, res.file.extension.ifBlank { "pdf" }, exactFileName = res.fileName)
                 },
                 onOpenPdfInPaperly = { res: ComposerExportResult ->
                     mainVm.openGeneratedPdfInWorkspace(res.file, res.fileName)
@@ -782,15 +924,24 @@ private fun InteractiveA4CanvasStage(
     primarySelectedId: String?,
     landscape: Boolean,
     marginMm: Float,
-    snapGuides: List<com.example.composer.model.SnapGuideLine>,
+    snapEnabled: Boolean,
+    allowOverflow: Boolean,
+    smoothAlignTransition: Boolean,
+    reduceMotion: Boolean,
+    snapGuides: List<SnapGuideLine>,
+    edgeHitHighlight: EdgeHitFlags,
     bitmaps: Map<String, android.graphics.Bitmap>,
+    dragThumbs: Map<String, android.graphics.Bitmap>,
     showWatermarkPreview: Boolean,
     onBeginGesture: () -> Unit,
     onCommitGesture: () -> Unit,
+    onCommitDragOffsetMm: (Float, Float) -> Unit,
+    onHapticTick: () -> Unit,
+    onEdgeHitDuringDrag: (EdgeHitFlags) -> Unit,
+    onLiveTooltipChange: (String?) -> Unit,
     onTapObject: (String, Boolean) -> Unit,
     onLongPressObject: (String) -> Unit,
     onTapEmpty: () -> Unit,
-    onDragByMm: (Float, Float) -> Unit,
     onResizeHandle: (ResizeHandle, Float, Float) -> Unit,
     onRotateAngle: (Float) -> Unit,
     onPinchScale: (Float) -> Unit
@@ -798,6 +949,37 @@ private fun InteractiveA4CanvasStage(
     val (pageWMm, pageHMm) = PageComposerEngine.pageDimensionsMm(landscape)
     val pageRatio = pageWMm / pageHMm
     val density = LocalDensity.current
+
+    // Always-fresh snapshots for pointerInput so dragging/resizing never restarts mid-gesture
+    val latestObjects by rememberUpdatedState(objects)
+    val latestSelectedIds by rememberUpdatedState(selectedIds)
+    val latestPrimaryId by rememberUpdatedState(primarySelectedId)
+    val latestPageWMm by rememberUpdatedState(pageWMm)
+    val latestPageHMm by rememberUpdatedState(pageHMm)
+    val latestMarginMm by rememberUpdatedState(marginMm)
+    val latestSnapEnabled by rememberUpdatedState(snapEnabled)
+    val latestAllowOverflow by rememberUpdatedState(allowOverflow)
+
+    // Smooth GPU-deferred drag offset (skips full Compose state list rebuild during active drag)
+    var dragDeltaMm by remember { mutableStateOf(Offset.Zero) }
+    var isDraggingBody by remember { mutableStateOf(false) }
+    var isAnyPointerActive by remember { mutableStateOf(false) }
+    var transientSnapGuides by remember { mutableStateOf<List<SnapGuideLine>>(emptyList()) }
+
+    val animSpec = if (smoothAlignTransition && !isAnyPointerActive && !reduceMotion) {
+        tween<Float>(durationMillis = 150)
+    } else {
+        snap()
+    }
+    val animatedFrames = objects.associate { obj ->
+        key(obj.id) {
+            val ax by animateFloatAsState(obj.xMm, animSpec, label = "ax_${obj.id}")
+            val ay by animateFloatAsState(obj.yMm, animSpec, label = "ay_${obj.id}")
+            val aw by animateFloatAsState(obj.widthMm, animSpec, label = "aw_${obj.id}")
+            val ah by animateFloatAsState(obj.heightMm, animSpec, label = "ah_${obj.id}")
+            obj.id to floatArrayOf(ax, ay, aw, ah)
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
@@ -823,7 +1005,7 @@ private fun InteractiveA4CanvasStage(
                 .shadow(elevation = 14.dp, shape = RoundedCornerShape(4.dp))
                 .background(Color.White)
                 .border(1.dp, Color(0xFFDCD5CC))
-                .pointerInput(objects, selectedIds, primarySelectedId, pxPerMm) {
+                .pointerInput(pxPerMm) {
                     val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                     val touchSlop = viewConfiguration.touchSlop
 
@@ -839,14 +1021,28 @@ private fun InteractiveA4CanvasStage(
                         var longPressFired = false
                         var prevPos = startPos
 
-                        val primaryObj = objects.find { it.id == primarySelectedId }
+                        // Drag session baseline (1:1 finger tracking, zero jump)
+                        var dragStartOriginPx = startPos
+                        var dragStartGroupLeft = 0f
+                        var dragStartGroupTop = 0f
+                        var dragStartGroupWidth = 0f
+                        var dragStartGroupHeight = 0f
+                        var dragStartOthers: List<ComposerImageObject> = emptyList()
+                        var lastDragSnapSig = ""
+                        var prevEdgeHit = EdgeHitFlags()
+                        var dragFrameCount = 0
+                        var dragTotalWorkNs = 0L
+
+                        val initialObjects = latestObjects
+                        val initialSelectedIds = latestSelectedIds
+                        val initialPrimaryId = latestPrimaryId
+
+                        val primaryObj = initialObjects.find { it.id == initialPrimaryId }
                         if (primaryObj != null && !primaryObj.isLocked) {
-                            // 1. Check Rotate Handle first
                             val rotPos = computeRotateHandlePx(primaryObj, pxPerMm, rotateKnobOffsetPx)
                             if (hypot(startPos.x - rotPos.x, startPos.y - rotPos.y) <= touchHitRadiusPx) {
                                 mode = ActiveDragMode.ROTATE_HANDLE
                             } else {
-                                // 2. Check 8 Resize Handles
                                 val handles = computeAllHandlePositionsPx(primaryObj, pxPerMm)
                                 val matched = handles.minByOrNull { (_, pos) ->
                                     hypot(startPos.x - pos.x, startPos.y - pos.y)
@@ -859,96 +1055,201 @@ private fun InteractiveA4CanvasStage(
                         }
 
                         if (mode == ActiveDragMode.NONE) {
-                            hitBodyId = hitTestTopObject(objects, startPos, pxPerMm)?.id
+                            hitBodyId = hitTestTopObject(initialObjects, startPos, pxPerMm)?.id
                         }
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val activePointers = event.changes.filter { it.pressed }
+                        isAnyPointerActive = true
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val activePointers = event.changes.filter { it.pressed }
 
-                            if (activePointers.isEmpty()) {
-                                if (!movedPastSlop && !longPressFired && mode == ActiveDragMode.NONE) {
-                                    if (hitBodyId != null) {
-                                        onTapObject(hitBodyId, false)
-                                    } else {
-                                        onTapEmpty()
-                                    }
-                                }
-                                if (gestureStarted) {
-                                    onCommitGesture()
-                                }
-                                break
-                            }
-
-                            if (activePointers.size >= 2 && selectedIds.isNotEmpty()) {
-                                mode = ActiveDragMode.PINCH
-                                if (!gestureStarted) {
-                                    onBeginGesture()
-                                    gestureStarted = true
-                                }
-                                val zoom = event.calculateZoom()
-                                if (kotlin.math.abs(zoom - 1f) > 0.002f) {
-                                    onPinchScale(zoom)
-                                    event.changes.forEach { it.consume() }
-                                }
-                                movedPastSlop = true
-                                continue
-                            }
-
-                            val change = activePointers.first()
-                            val curPos = change.position
-                            val totalDist = hypot(curPos.x - startPos.x, curPos.y - startPos.y)
-                            val deltaPx = curPos - prevPos
-                            prevPos = curPos
-
-                            if (!movedPastSlop && mode == ActiveDragMode.NONE && hitBodyId != null && !longPressFired) {
-                                if (System.currentTimeMillis() - downTime >= longPressTimeout && totalDist < touchSlop) {
-                                    longPressFired = true
-                                    onLongPressObject(hitBodyId)
-                                }
-                            }
-
-                            if (totalDist >= touchSlop) {
-                                movedPastSlop = true
-                                if (mode == ActiveDragMode.NONE && hitBodyId != null) {
-                                    mode = ActiveDragMode.BODY_DRAG
-                                    if (hitBodyId !in selectedIds) {
-                                        onTapObject(hitBodyId, false)
-                                    }
-                                }
-                            }
-
-                            if (movedPastSlop && mode != ActiveDragMode.NONE && mode != ActiveDragMode.PINCH) {
-                                if (!gestureStarted) {
-                                    onBeginGesture()
-                                    gestureStarted = true
-                                }
-                                when (mode) {
-                                    ActiveDragMode.BODY_DRAG -> {
-                                        onDragByMm(deltaPx.x / pxPerMm, deltaPx.y / pxPerMm)
-                                    }
-                                    ActiveDragMode.RESIZE_HANDLE -> {
-                                        val handle = activeHandle
-                                        val target = objects.find { it.id == primarySelectedId }
-                                        if (handle != null && target != null) {
-                                            val rad = Math.toRadians(-target.rotationDegrees.toDouble())
-                                            val localDxPx = (deltaPx.x * cos(rad) - deltaPx.y * sin(rad)).toFloat()
-                                            val localDyPx = (deltaPx.x * sin(rad) + deltaPx.y * cos(rad)).toFloat()
-                                            onResizeHandle(handle, localDxPx / pxPerMm, localDyPx / pxPerMm)
+                                if (activePointers.isEmpty()) {
+                                    if (!movedPastSlop && !longPressFired && mode == ActiveDragMode.NONE) {
+                                        if (hitBodyId != null) {
+                                            onTapObject(hitBodyId, false)
+                                        } else {
+                                            onTapEmpty()
                                         }
                                     }
-                                    ActiveDragMode.ROTATE_HANDLE -> {
-                                        val target = objects.find { it.id == primarySelectedId }
-                                        if (target != null) {
-                                            val cx = target.centerXMm * pxPerMm
-                                            val cy = target.centerYMm * pxPerMm
-                                            val angleDeg = Math.toDegrees(atan2((curPos.y - cy).toDouble(), (curPos.x - cx).toDouble())).toFloat() + 90f
-                                            onRotateAngle(angleDeg)
+                                    if (gestureStarted) {
+                                        if (mode == ActiveDragMode.BODY_DRAG) {
+                                            if (com.example.BuildConfig.DEBUG && dragFrameCount > 0) {
+                                                val avgMs = (dragTotalWorkNs / dragFrameCount) / 1_000_000.0
+                                                android.util.Log.d(
+                                                    "PageComposerDrag",
+                                                    "frames=$dragFrameCount avgSnapWorkMs=${String.format("%.2f", avgMs)}"
+                                                )
+                                            }
+                                            val committed = dragDeltaMm
+                                            isDraggingBody = false
+                                            dragDeltaMm = Offset.Zero
+                                            transientSnapGuides = emptyList()
+                                            onLiveTooltipChange(null)
+                                            onCommitDragOffsetMm(committed.x, committed.y)
+                                        } else {
+                                            onCommitGesture()
                                         }
                                     }
-                                    else -> Unit
+                                    break
                                 }
-                                change.consume()
+
+                                if (activePointers.size >= 2 && latestSelectedIds.isNotEmpty()) {
+                                    if (mode == ActiveDragMode.BODY_DRAG && isDraggingBody) {
+                                        val committed = dragDeltaMm
+                                        isDraggingBody = false
+                                        dragDeltaMm = Offset.Zero
+                                        transientSnapGuides = emptyList()
+                                        onLiveTooltipChange(null)
+                                        onCommitDragOffsetMm(committed.x, committed.y)
+                                        gestureStarted = false
+                                    }
+                                    mode = ActiveDragMode.PINCH
+                                    if (!gestureStarted) {
+                                        onBeginGesture()
+                                        gestureStarted = true
+                                    }
+                                    val zoom = event.calculateZoom()
+                                    if (kotlin.math.abs(zoom - 1f) > 0.002f) {
+                                        onPinchScale(zoom)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                    movedPastSlop = true
+                                    continue
+                                }
+
+                                val change = activePointers.first()
+                                val curPos = change.position
+                                val totalDist = hypot(curPos.x - startPos.x, curPos.y - startPos.y)
+                                val deltaPx = curPos - prevPos
+                                prevPos = curPos
+
+                                if (!movedPastSlop && mode == ActiveDragMode.NONE && hitBodyId != null && !longPressFired) {
+                                    if (System.currentTimeMillis() - downTime >= longPressTimeout && totalDist < touchSlop) {
+                                        longPressFired = true
+                                        onLongPressObject(hitBodyId)
+                                    }
+                                }
+
+                                if (totalDist >= touchSlop) {
+                                    movedPastSlop = true
+                                    if (mode == ActiveDragMode.NONE && hitBodyId != null) {
+                                        mode = ActiveDragMode.BODY_DRAG
+                                        val effectiveIds = if (hitBodyId in latestSelectedIds) {
+                                            latestSelectedIds
+                                        } else {
+                                            onTapObject(hitBodyId, false)
+                                            setOf(hitBodyId)
+                                        }
+                                        val curList = latestObjects
+                                        val moving = curList.filter { it.id in effectiveIds && it.isVisible && !it.isLocked }
+                                        if (moving.isNotEmpty()) {
+                                            dragStartOriginPx = curPos
+                                            dragStartGroupLeft = moving.minOf { it.xMm }
+                                            dragStartGroupTop = moving.minOf { it.yMm }
+                                            dragStartGroupWidth = moving.maxOf { it.rightMm } - dragStartGroupLeft
+                                            dragStartGroupHeight = moving.maxOf { it.bottomMm } - dragStartGroupTop
+                                            dragStartOthers = curList.filter { it.id !in effectiveIds }
+                                            isDraggingBody = true
+                                        }
+                                    }
+                                }
+
+                                if (movedPastSlop && mode != ActiveDragMode.NONE && mode != ActiveDragMode.PINCH) {
+                                    if (!gestureStarted) {
+                                        onBeginGesture()
+                                        gestureStarted = true
+                                    }
+                                    when (mode) {
+                                        ActiveDragMode.BODY_DRAG -> {
+                                            if (isDraggingBody) {
+                                                val frameStartNs = if (com.example.BuildConfig.DEBUG) System.nanoTime() else 0L
+                                                val rawDxMm = (curPos.x - dragStartOriginPx.x) / pxPerMm
+                                                val rawDyMm = (curPos.y - dragStartOriginPx.y) / pxPerMm
+                                                val pageW = latestPageWMm
+                                                val pageH = latestPageHMm
+                                                val allowOv = latestAllowOverflow
+                                                val rawLeft = dragStartGroupLeft + rawDxMm
+                                                val rawTop = dragStartGroupTop + rawDyMm
+
+                                                val snapRes = PageComposerEngine.computeSnapMove(
+                                                    movingBoundsXMm = rawLeft,
+                                                    movingBoundsYMm = rawTop,
+                                                    movingWidthMm = dragStartGroupWidth,
+                                                    movingHeightMm = dragStartGroupHeight,
+                                                    otherObjects = dragStartOthers,
+                                                    pageWidthMm = pageW,
+                                                    pageHeightMm = pageH,
+                                                    marginMm = latestMarginMm,
+                                                    snapEnabled = latestSnapEnabled,
+                                                    allowOverflow = allowOv
+                                                )
+
+                                                val sig = snapRes.guides.joinToString { "${it.orientation}:${it.positionMm.roundToInt()}" }
+                                                if (sig.isNotEmpty() && sig != lastDragSnapSig) {
+                                                    onHapticTick()
+                                                }
+                                                lastDragSnapSig = sig
+
+                                                if (!allowOv) {
+                                                    val edgeFlags = EdgeHitFlags(
+                                                        left = rawLeft < 0f,
+                                                        top = rawTop < 0f,
+                                                        right = rawLeft + dragStartGroupWidth > pageW,
+                                                        bottom = rawTop + dragStartGroupHeight > pageH
+                                                    )
+                                                    if (edgeFlags.any && edgeFlags != prevEdgeHit) {
+                                                        onHapticTick()
+                                                        onEdgeHitDuringDrag(edgeFlags)
+                                                    }
+                                                    prevEdgeHit = edgeFlags
+                                                }
+
+                                                dragDeltaMm = Offset(
+                                                    x = snapRes.xMm - dragStartGroupLeft,
+                                                    y = snapRes.yMm - dragStartGroupTop
+                                                )
+                                                transientSnapGuides = snapRes.guides
+                                                onLiveTooltipChange(
+                                                    "X ${String.format("%.1f", snapRes.xMm)} mm · Y ${String.format("%.1f", snapRes.yMm)} mm"
+                                                )
+                                                if (com.example.BuildConfig.DEBUG) {
+                                                    dragFrameCount++
+                                                    dragTotalWorkNs += (System.nanoTime() - frameStartNs)
+                                                }
+                                            }
+                                        }
+                                        ActiveDragMode.RESIZE_HANDLE -> {
+                                            val handle = activeHandle
+                                            val target = latestObjects.find { it.id == latestPrimaryId }
+                                            if (handle != null && target != null) {
+                                                val rad = Math.toRadians(-target.rotationDegrees.toDouble())
+                                                val localDxPx = (deltaPx.x * cos(rad) - deltaPx.y * sin(rad)).toFloat()
+                                                val localDyPx = (deltaPx.x * sin(rad) + deltaPx.y * cos(rad)).toFloat()
+                                                onResizeHandle(handle, localDxPx / pxPerMm, localDyPx / pxPerMm)
+                                            }
+                                        }
+                                        ActiveDragMode.ROTATE_HANDLE -> {
+                                            val target = latestObjects.find { it.id == latestPrimaryId }
+                                            if (target != null) {
+                                                val cx = target.centerXMm * pxPerMm
+                                                val cy = target.centerYMm * pxPerMm
+                                                val angleDeg = Math.toDegrees(atan2((curPos.y - cy).toDouble(), (curPos.x - cx).toDouble())).toFloat() + 90f
+                                                onRotateAngle(angleDeg)
+                                            }
+                                        }
+                                        else -> Unit
+                                    }
+                                    change.consume()
+                                }
+                            }
+                        } finally {
+                            isAnyPointerActive = false
+                            if (isDraggingBody) {
+                                isDraggingBody = false
+                                dragDeltaMm = Offset.Zero
+                                transientSnapGuides = emptyList()
+                                onLiveTooltipChange(null)
                             }
                         }
                     }
@@ -957,6 +1258,8 @@ private fun InteractiveA4CanvasStage(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val canvasPxPerMm = size.width / pageWMm
                 val previewDpi = canvasPxPerMm * PageComposerConstants.MM_PER_INCH
+                val curDragOffset = if (isDraggingBody) dragDeltaMm else Offset.Zero
+                val effectiveGuides = if (transientSnapGuides.isNotEmpty()) transientSnapGuides else snapGuides
 
                 // Subtle A4 Print Margin Guides
                 if (marginMm > 0f) {
@@ -972,26 +1275,62 @@ private fun InteractiveA4CanvasStage(
                     )
                 }
 
-                // Placed objects rendered using exact shared 300 DPI renderer
+                // Subtle page edge highlight when nudging or dragging hits a page edge
+                val edgeStrokePx = 3.dp.toPx()
+                val edgeColor = BurntOrange.copy(alpha = 0.72f)
+                if (edgeHitHighlight.left) {
+                    drawLine(edgeColor, Offset(edgeStrokePx / 2f, 0f), Offset(edgeStrokePx / 2f, size.height), strokeWidth = edgeStrokePx)
+                }
+                if (edgeHitHighlight.top) {
+                    drawLine(edgeColor, Offset(0f, edgeStrokePx / 2f), Offset(size.width, edgeStrokePx / 2f), strokeWidth = edgeStrokePx)
+                }
+                if (edgeHitHighlight.right) {
+                    drawLine(edgeColor, Offset(size.width - edgeStrokePx / 2f, 0f), Offset(size.width - edgeStrokePx / 2f, size.height), strokeWidth = edgeStrokePx)
+                }
+                if (edgeHitHighlight.bottom) {
+                    drawLine(edgeColor, Offset(0f, size.height - edgeStrokePx / 2f), Offset(size.width, size.height - edgeStrokePx / 2f), strokeWidth = edgeStrokePx)
+                }
+
+                // Placed objects rendered using exact shared 300 DPI renderer + smooth drag/align offsets
                 val ordered = objects.sortedBy { it.zIndex }
                 drawIntoCanvas { canvas ->
                     for (obj in ordered) {
                         if (!obj.isVisible) continue
-                        val bmp = bitmaps[obj.sourcePath]
+                        val af = animatedFrames[obj.id]
+                        val baseX = af?.get(0) ?: obj.xMm
+                        val baseY = af?.get(1) ?: obj.yMm
+                        val baseW = af?.get(2) ?: obj.widthMm
+                        val baseH = af?.get(3) ?: obj.heightMm
+                        val applyDrag = isDraggingBody && obj.id in selectedIds && !obj.isLocked
+                        val renderObj = if (applyDrag || af != null) {
+                            obj.copy(
+                                xMm = baseX + (if (applyDrag) curDragOffset.x else 0f),
+                                yMm = baseY + (if (applyDrag) curDragOffset.y else 0f),
+                                widthMm = baseW,
+                                heightMm = baseH
+                            )
+                        } else {
+                            obj
+                        }
+                        val bmp = if (isDraggingBody) {
+                            dragThumbs[obj.sourcePath] ?: bitmaps[obj.sourcePath]
+                        } else {
+                            bitmaps[obj.sourcePath]
+                        }
                         if (bmp != null && !bmp.isRecycled) {
                             PageComposerExportEngine.drawObjectToCanvas(
                                 canvas = canvas.nativeCanvas,
-                                obj = obj,
+                                obj = renderObj,
                                 bitmap = bmp,
                                 pxPerMm = canvasPxPerMm,
-                                dpi = previewDpi
+                                dpi = previewDpi,
+                                suppressShadow = isDraggingBody && obj.id in selectedIds && !obj.isLocked
                             )
                         } else {
-                            // Loading tile placeholder until decode completes
-                            val l = obj.xMm * canvasPxPerMm
-                            val t = obj.yMm * canvasPxPerMm
-                            val w = obj.widthMm * canvasPxPerMm
-                            val h = obj.heightMm * canvasPxPerMm
+                            val l = renderObj.xMm * canvasPxPerMm
+                            val t = renderObj.yMm * canvasPxPerMm
+                            val w = renderObj.widthMm * canvasPxPerMm
+                            val h = renderObj.heightMm * canvasPxPerMm
                             canvas.nativeCanvas.drawRect(
                                 l, t, l + w, t + h,
                                 android.graphics.Paint().apply { color = android.graphics.Color.LTGRAY }
@@ -1001,7 +1340,7 @@ private fun InteractiveA4CanvasStage(
                 }
 
                 // Active Smart Snap Guide Lines
-                snapGuides.forEach { guide ->
+                effectiveGuides.forEach { guide ->
                     val guideColor = when (guide.kind) {
                         SnapGuideKind.CENTER -> Color(0xFFC4501B)
                         SnapGuideKind.OBJECT -> Color(0xFF2563EB)
@@ -1030,11 +1369,20 @@ private fun InteractiveA4CanvasStage(
                 // Selection Frames + 8 Resize Handles + Top Rotate Handle
                 for (obj in ordered) {
                     if (obj.id !in selectedIds) continue
+                    val af = animatedFrames[obj.id]
+                    val baseX = af?.get(0) ?: obj.xMm
+                    val baseY = af?.get(1) ?: obj.yMm
+                    val baseW = af?.get(2) ?: obj.widthMm
+                    val baseH = af?.get(3) ?: obj.heightMm
+                    val applyDrag = isDraggingBody && !obj.isLocked
+                    val drawX = baseX + (if (applyDrag) curDragOffset.x else 0f)
+                    val drawY = baseY + (if (applyDrag) curDragOffset.y else 0f)
+
                     val isPrimary = obj.id == primarySelectedId
-                    val cx = obj.centerXMm * canvasPxPerMm
-                    val cy = obj.centerYMm * canvasPxPerMm
-                    val wPx = obj.widthMm * canvasPxPerMm
-                    val hPx = obj.heightMm * canvasPxPerMm
+                    val cx = (drawX + baseW / 2f) * canvasPxPerMm
+                    val cy = (drawY + baseH / 2f) * canvasPxPerMm
+                    val wPx = baseW * canvasPxPerMm
+                    val hPx = baseH * canvasPxPerMm
 
                     drawContext.canvas.save()
                     drawContext.canvas.translate(cx, cy)
@@ -1098,16 +1446,22 @@ private fun InteractiveA4CanvasStage(
                 }
             }
 
-            // Low-resolution (<150 DPI) and Locked badges overlaid cleanly
+            // Low-resolution (<150 DPI) and Locked badges overlaid cleanly (GPU-deferred offset during drag)
             objects.forEach { obj ->
                 val isLowRes = PageComposerEngine.isLowResolution(obj)
                 if (obj.isVisible && (isLowRes || obj.isLocked)) {
-                    val leftPx = (obj.xMm * pxPerMm).roundToInt() + 6
-                    val topPx = (obj.yMm * pxPerMm).roundToInt() + 6
+                    val af = animatedFrames[obj.id]
+                    val baseX = af?.get(0) ?: obj.xMm
+                    val baseY = af?.get(1) ?: obj.yMm
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .offset { IntOffset(leftPx.coerceAtLeast(4), topPx.coerceAtLeast(4)) },
+                            .graphicsLayer {
+                                val extraDx = if (isDraggingBody && obj.id in selectedIds && !obj.isLocked) dragDeltaMm.x else 0f
+                                val extraDy = if (isDraggingBody && obj.id in selectedIds && !obj.isLocked) dragDeltaMm.y else 0f
+                                translationX = ((baseX + extraDx) * pxPerMm + 6f).coerceAtLeast(4f)
+                                translationY = ((baseY + extraDy) * pxPerMm + 6f).coerceAtLeast(4f)
+                            },
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (isLowRes) {
@@ -1257,6 +1611,9 @@ private fun ContextualSelectionToolbar(
     isLocked: Boolean,
     ratioLocked: Boolean,
     hasClipboard: Boolean,
+    activePanel: ComposerBottomPanel,
+    onPosition: () -> Unit,
+    onRelativePosition: () -> Unit,
     onReplace: () -> Unit,
     onCrop: () -> Unit,
     onRotate: () -> Unit,
@@ -1307,8 +1664,7 @@ private fun ContextualSelectionToolbar(
         }
         HorizontalDivider(color = glassBarHairlineColor(isDark))
 
-        // Main contextual actions strictly ordered:
-        // Replace, Crop, Rotate, Resize, Stroke, Copy, Delete, To Front, To Back, Lock
+        // Main contextual actions + Position & Relative position tools
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1321,6 +1677,22 @@ private fun ContextualSelectionToolbar(
             ComposerToolbarButton("Crop", Icons.Default.Crop, false, "toolbar_crop", onCrop)
             ComposerToolbarButton("Rotate", Icons.AutoMirrored.Filled.RotateRight, false, "toolbar_rotate", onRotate)
             ComposerToolbarButton("Resize", Icons.Default.PhotoSizeSelectLarge, false, "toolbar_resize", onResize)
+            ComposerCustomToolbarButton(
+                label = "Position",
+                active = activePanel == ComposerBottomPanel.POSITION,
+                tag = "toolbar_position",
+                onClick = onPosition
+            ) { tint ->
+                PositionOutwardArrowsIcon(tint = tint, modifier = Modifier.size(20.dp))
+            }
+            ComposerCustomToolbarButton(
+                label = "Relative position",
+                active = activePanel == ComposerBottomPanel.RELATIVE_POSITION,
+                tag = "toolbar_relative_position",
+                onClick = onRelativePosition
+            ) { tint ->
+                RelativeInwardArrowsIcon(tint = tint, modifier = Modifier.size(20.dp))
+            }
             ComposerToolbarButton("Stroke", Icons.Default.BorderStyle, false, "toolbar_stroke", onStroke)
             ComposerToolbarButton("Copy", Icons.Default.ContentCopy, false, "toolbar_copy", onCopy)
             ComposerToolbarButton("Delete", Icons.Default.Delete, false, "toolbar_delete", onDelete)
@@ -1334,6 +1706,37 @@ private fun ContextualSelectionToolbar(
                 onClick = onToggleLock
             )
         }
+    }
+}
+
+@Composable
+private fun ComposerCustomToolbarButton(
+    label: String,
+    active: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    iconContent: @Composable (Color) -> Unit
+) {
+    val tint = if (active) BurntOrange else MaterialTheme.colorScheme.onSurface
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) BurntOrange.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        iconContent(tint)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 

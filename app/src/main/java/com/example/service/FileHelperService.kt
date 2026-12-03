@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -35,6 +36,23 @@ class FileHelperService(private val context: Context) {
         val dir = File(context.cacheDir, "exports")
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    fun shareStagingRootDir(): File {
+        val dir = File(exportsDir(), SHARE_STAGING_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun cleanupShareStaging(maxAgeMs: Long = DEFAULT_STAGING_MAX_AGE_MS) {
+        val root = File(exportsDir(), SHARE_STAGING_DIR)
+        if (!root.exists()) return
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        root.listFiles()?.forEach { child ->
+            if (maxAgeMs <= 0L || child.lastModified() < cutoff) {
+                child.deleteRecursively()
+            }
+        }
     }
 
     fun createTempFile(prefix: String, ext: String): File {
@@ -125,61 +143,114 @@ class FileHelperService(private val context: Context) {
         } ?: throw IllegalStateException("Unable to write to chosen destination.")
     }
 
-    fun shareFile(file: File, mimeType: String, title: String = "Share via Paperly") {
-        val exportCopy = if (file.parentFile == exportsDir()) {
-            file
+    private fun stageForShare(
+        source: File,
+        exactDisplayName: String,
+        batchFolder: File
+    ): File {
+        if (!source.exists() || !source.isFile) {
+            throw IllegalStateException("File does not exist or cannot be read.")
+        }
+        val cleanName = resolveShareDisplayName(exactDisplayName, source)
+        val candidate = File(batchFolder, cleanName)
+        val target = if (!candidate.exists()) {
+            candidate
         } else {
-            File(exportsDir(), file.name).also { file.copyTo(it, overwrite = true) }
+            val uniqueSubdir = File(batchFolder, UUID.randomUUID().toString().take(6)).apply { mkdirs() }
+            File(uniqueSubdir, cleanName)
+        }
+        if (source.absolutePath != target.absolutePath) {
+            source.copyTo(target, overwrite = true)
+        }
+        return target
+    }
+
+    suspend fun shareFile(
+        file: File,
+        mimeType: String,
+        displayName: String = file.name,
+        title: String = "Share via Paperly",
+        onFallbackSaveCopy: (() -> Unit)? = null
+    ) {
+        val resolvedName = resolveShareDisplayName(displayName, file)
+        val stagedFile = withContext(Dispatchers.IO) {
+            cleanupShareStaging()
+            val batchDir = File(shareStagingRootDir(), UUID.randomUUID().toString().take(8)).apply { mkdirs() }
+            stageForShare(file, resolvedName, batchDir)
         }
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
-            exportCopy
+            stagedFile
         )
+        val effectiveMime = mimeType.ifBlank { mimeForExtension(resolvedName.substringAfterLast('.', "")) }
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
+            type = effectiveMime
             putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, resolvedName)
+            putExtra(Intent.EXTRA_TITLE, resolvedName)
+            clipData = ClipData.newUri(context.contentResolver, resolvedName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val chooser = Intent.createChooser(intent, title).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        try {
+            context.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            if (onFallbackSaveCopy != null) {
+                onFallbackSaveCopy()
+            } else {
+                throw IllegalStateException("No compatible sharing app found on this device.")
+            }
+        }
     }
 
-    suspend fun shareFiles(files: List<File>, title: String = "Share via Paperly") {
-        val validFiles = files.filter { it.exists() && it.isFile }
-        if (validFiles.isEmpty()) throw IllegalStateException("No readable files selected.")
-        if (validFiles.size == 1) {
-            val single = validFiles.first()
-            val mime = mimeForExtension(single.extension)
-            withContext(Dispatchers.IO) {
-                if (single.parentFile != exportsDir()) {
-                    single.copyTo(File(exportsDir(), single.name), overwrite = true)
-                }
-            }
-            shareFile(single, mime, title)
+    suspend fun shareFiles(
+        files: List<File>,
+        displayNames: List<String>? = null,
+        title: String = "Share via Paperly",
+        onFallbackSaveCopy: (() -> Unit)? = null
+    ) {
+        val validPairs = files.mapIndexedNotNull { idx, file ->
+            if (file.exists() && file.isFile) {
+                val explicit = displayNames?.getOrNull(idx)
+                file to resolveShareDisplayName(explicit, file)
+            } else null
+        }
+        if (validPairs.isEmpty()) throw IllegalStateException("No readable files selected.")
+        if (validPairs.size == 1) {
+            val (single, name) = validPairs.first()
+            val mime = mimeForExtension(name.substringAfterLast('.', single.extension))
+            shareFile(
+                file = single,
+                mimeType = mime,
+                displayName = name,
+                title = title,
+                onFallbackSaveCopy = onFallbackSaveCopy
+            )
             return
         }
 
-        val uris = withContext(Dispatchers.IO) {
-            validFiles.mapIndexed { idx, file ->
-                val target = if (file.parentFile == exportsDir()) {
-                    file
-                } else {
-                    val safeName = file.name.ifBlank { "document_$idx" }
-                    File(exportsDir(), safeName).also { file.copyTo(it, overwrite = true) }
-                }
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    target
-                )
+        val stagedFiles = withContext(Dispatchers.IO) {
+            cleanupShareStaging()
+            val batchDir = File(shareStagingRootDir(), UUID.randomUUID().toString().take(8)).apply { mkdirs() }
+            validPairs.map { (file, name) ->
+                stageForShare(file, name, batchDir)
             }
         }
+        val uris = stagedFiles.map { staged ->
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                staged
+            )
+        }
 
-        val distinctMimes = validFiles.map { mimeForExtension(it.extension) }.distinct()
+        val distinctMimes = validPairs.map { (file, name) ->
+            mimeForExtension(name.substringAfterLast('.', file.extension))
+        }.distinct()
         val commonMime = if (distinctMimes.size == 1) distinctMimes.first() else "*/*"
 
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -194,7 +265,15 @@ class FileHelperService(private val context: Context) {
         val chooser = Intent.createChooser(intent, title).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        try {
+            context.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            if (onFallbackSaveCopy != null) {
+                onFallbackSaveCopy()
+            } else {
+                throw IllegalStateException("No compatible sharing app found on this device.")
+            }
+        }
     }
 
     suspend fun deleteDeviceFile(file: File): Boolean = withContext(Dispatchers.IO) {
@@ -219,6 +298,9 @@ class FileHelperService(private val context: Context) {
     }
 
     companion object {
+        private const val SHARE_STAGING_DIR = "share_staging"
+        private const val DEFAULT_STAGING_MAX_AGE_MS = 15L * 60L * 1000L
+
         fun formatBytes(bytes: Long): String {
             if (bytes < 1024) return "$bytes B"
             val kb = bytes / 1024.0
@@ -236,15 +318,39 @@ class FileHelperService(private val context: Context) {
             return "${base}_${suffix}.$ext"
         }
 
+        fun replaceExtensionPreservingBase(originalName: String, newExt: String): String {
+            val cleanExt = newExt.trim().trimStart('.').ifBlank { "bin" }
+            val trimmed = originalName.trim().ifBlank { "document" }
+            val dotIdx = trimmed.lastIndexOf('.')
+            val base = if (dotIdx > 0) trimmed.substring(0, dotIdx) else trimmed
+            return "$base.$cleanExt"
+        }
+
+        fun resolveShareDisplayName(explicitName: String?, file: File): String {
+            val candidate = explicitName?.trim()?.takeIf { it.isNotEmpty() } ?: file.name.trim()
+            val singleSegment = candidate
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace(Regex("[\\u0000-\\u001F]"), "")
+                .trim()
+            if (singleSegment.isNotBlank() && singleSegment != "." && singleSegment != "..") {
+                return singleSegment
+            }
+            val fallbackExt = file.extension.trim().trimStart('.')
+            return if (fallbackExt.isNotBlank()) "document.$fallbackExt" else "document"
+        }
+
         fun mimeForExtension(ext: String): String = when (ext.lowercase(Locale.US).trimStart('.')) {
             "pdf" -> "application/pdf"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "ppt" -> "application/vnd.ms-powerpoint"
             "csv" -> "text/csv"
             "txt" -> "text/plain"
             "md" -> "text/markdown"
             "json" -> "application/json"
-            "html" -> "text/html"
+            "html", "htm" -> "text/html"
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"

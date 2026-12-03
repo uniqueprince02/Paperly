@@ -136,4 +136,114 @@ class DocxServiceTest {
         assertTrue(rendered.html.contains("<table"))
         assertTrue(rendered.html.contains("max-width:100%"))
     }
+
+    @Test
+    fun renderDocxToHtmlDocument_usesDesktopPageWidthAndCornerMarksInPortraitMode() = runBlocking {
+        val docxFile = tempFolder.newFile("single_page_program_list.docx")
+        val mediaOutDir = tempFolder.newFolder("media_single")
+        val service = DocxService()
+
+        val blocks = listOf(
+            RichBlock(type = RichBlockType.HEADING_1, text = "Department of Electrical and Electronics Engineering", alignment = BlockAlignment.CENTER),
+            RichBlock(type = RichBlockType.PARAGRAPH, text = "1. Write a python program for verification of Ohm's law")
+        )
+        service.writeDocx(blocks, docxFile)
+
+        val rendered = service.renderDocxToHtmlDocument(docxFile, mediaOutDir, fitLandscape = false)
+        assertEquals(1, rendered.pageCount)
+        assertTrue(rendered.html.contains("width:794px"))
+        assertTrue(rendered.html.contains("content=\"width=818"))
+        assertTrue(rendered.html.contains("crop-tl"))
+        assertTrue(rendered.html.contains("crop-br"))
+    }
+
+    @Test
+    fun renderDocxToHtmlDocument_splitsExplicitPageBreaksIntoSeparatePages() = runBlocking {
+        val docxFile = tempFolder.newFile("two_pages.docx")
+        val mediaOutDir = tempFolder.newFolder("media_two")
+
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p><w:r><w:t>Page One Content</w:t></w:r></w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p><w:r><w:t>Page Two Content</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        ZipOutputStream(FileOutputStream(docxFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write(documentXml.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val rendered = DocxService().renderDocxToHtmlDocument(docxFile, mediaOutDir, fitLandscape = false)
+        assertEquals(2, rendered.pageCount)
+        assertTrue(rendered.html.contains("Page One Content"))
+        assertTrue(rendered.html.contains("Page Two Content"))
+    }
+
+    @Test
+    fun writeAndReadDocx_preservesFontsColorsHighlightsAndEmbeddedImages() = runBlocking {
+        val pngFile = tempFolder.newFile("sig_sample.png").apply {
+            // Minimal valid 1x1 PNG header + data
+            writeBytes(
+                byteArrayOf(
+                    0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                    0x00, 0x00, 0x01, 0x90.toByte(), 0x00, 0x00, 0x00, 0x64,
+                    0x08, 0x06, 0x00, 0x00, 0x00
+                )
+            )
+        }
+        val outDocx = tempFolder.newFile("styled_with_sig.docx")
+        val mediaExtractDir = tempFolder.newFolder("extracted_media")
+        val service = DocxService()
+
+        val inputBlocks = listOf(
+            RichBlock(
+                type = RichBlockType.PARAGRAPH,
+                text = "Styled Serif Line",
+                fontFamilyName = "Serif",
+                fontSizeSp = 18,
+                textColorHex = "#1D4ED8",
+                highlightColorHex = "#FFF59D",
+                isBold = true
+            ),
+            RichBlock(
+                type = RichBlockType.IMAGE,
+                imagePath = pngFile.absolutePath,
+                imageWidthPercent = 45,
+                alignment = BlockAlignment.END,
+                isSignature = true
+            )
+        )
+
+        service.writeDocx(inputBlocks, outDocx)
+        val parsed = service.readDocx(outDocx, mediaExtractDir)
+
+        assertEquals(2, parsed.size)
+        val textBlock = parsed[0]
+        assertEquals("Styled Serif Line", textBlock.text)
+        assertEquals("Serif", textBlock.fontFamilyName)
+        assertEquals("#1D4ED8", textBlock.textColorHex)
+        assertEquals("#FFF59D", textBlock.highlightColorHex)
+        assertEquals(18, textBlock.fontSizeSp)
+
+        val sigBlock = parsed[1]
+        assertEquals(RichBlockType.IMAGE, sigBlock.type)
+        assertTrue(sigBlock.isSignature)
+        assertEquals(BlockAlignment.END, sigBlock.alignment)
+        assertTrue(sigBlock.imageWidthPercent in 40..50)
+        assertTrue(File(sigBlock.imagePath!!).exists())
+
+        val htmlOut = service.renderBlocksToHtmlDocument(parsed, fitLandscape = false)
+        assertTrue(htmlOut.html.contains("Georgia"))
+        assertTrue(htmlOut.html.contains("#1D4ED8"))
+        assertTrue(htmlOut.html.contains("#FFF59D"))
+        assertTrue(htmlOut.html.contains("<img"))
+    }
 }

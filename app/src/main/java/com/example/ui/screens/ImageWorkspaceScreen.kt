@@ -95,6 +95,7 @@ import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.ShareUnsavedChoiceSheet
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
@@ -120,7 +121,9 @@ fun ImageWorkspaceScreen(
     var isLoading by remember { mutableStateOf(true) }
     var ocrExtractedText by remember { mutableStateOf<String?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showShareChoiceSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    val hasImageEdits = config != ImageEditConfig() || session?.isDirty == true
 
     BackHandler(onBack = onNavigateBack)
 
@@ -200,6 +203,29 @@ fun ImageWorkspaceScreen(
         )
     }
 
+    if (showShareChoiceSheet && processedResult != null) {
+        val baseName = session?.fileName ?: "image.jpg"
+        val res = processedResult!!
+        ShareUnsavedChoiceSheet(
+            fileName = baseName,
+            onDismiss = { showShareChoiceSheet = false },
+            onShareOriginal = {
+                val orig = session?.originalFile ?: session?.workingFile
+                if (orig != null) {
+                    mainVm.shareFile(
+                        file = orig,
+                        ext = baseName.substringAfterLast('.', config.format.ext),
+                        exactFileName = baseName
+                    )
+                }
+            },
+            onShareEdited = {
+                val editedName = FileHelperService.replaceExtensionPreservingBase(baseName, config.format.ext)
+                mainVm.shareFile(res.outputFile, config.format.ext, exactFileName = editedName)
+            }
+        )
+    }
+
     if (showExportSheet && processedResult != null) {
         val baseName = session?.fileName ?: "image.jpg"
         val res = processedResult!!
@@ -213,7 +239,23 @@ fun ImageWorkspaceScreen(
                     config.format.mimeType
                 )
             },
-            onShare = { mainVm.shareFile(res.outputFile, config.format.ext) },
+            onShare = {
+                val orig = session?.workingFile
+                when {
+                    !hasImageEdits && orig != null -> {
+                        mainVm.shareFile(
+                            file = orig,
+                            ext = baseName.substringAfterLast('.', config.format.ext),
+                            exactFileName = baseName
+                        )
+                    }
+                    hasImageEdits && session?.sourceUri != null -> showShareChoiceSheet = true
+                    else -> {
+                        val editedName = FileHelperService.replaceExtensionPreservingBase(baseName, config.format.ext)
+                        mainVm.shareFile(res.outputFile, config.format.ext, exactFileName = editedName)
+                    }
+                }
+            },
             extraActions = listOf(
                 "Convert Image to PDF" to {
                     mainVm.runTask("Creating PDF", "Converting image...") {

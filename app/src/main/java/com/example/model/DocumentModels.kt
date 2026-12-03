@@ -59,6 +59,14 @@ enum class HomeDocViewMode(val label: String) {
 }
 
 @Serializable
+enum class HomeSortField(val label: String) {
+    DATE_MODIFIED("Date modified"),
+    NAME("Name"),
+    SIZE("Size"),
+    TYPE("Type")
+}
+
+@Serializable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = true,
@@ -66,8 +74,12 @@ data class AppSettings(
     val defaultOcrLanguage: OcrLanguage = OcrLanguage.ENGLISH,
     val defaultPageSize: PdfPageSize = PdfPageSize.A4,
     val homeDocViewMode: HomeDocViewMode = HomeDocViewMode.LIST,
+    val homeSortField: HomeSortField = HomeSortField.DATE_MODIFIED,
+    val homeSortAscending: Boolean = false,
     val askFileNameBeforeSaving: Boolean = true,
-    val watermarkScansAndCollages: Boolean = true
+    val watermarkScansAndCollages: Boolean = true,
+    val composerPositionStepPx: Int = 5,
+    val hasSeenPdfEditCoachMark: Boolean = false
 )
 
 @Serializable
@@ -101,7 +113,8 @@ data class ActiveDocumentSession(
     val docType: DocType,
     val sizeBytes: Long,
     val sourceUri: Uri? = null,
-    val isDirty: Boolean = false
+    val isDirty: Boolean = false,
+    val originalFile: File = workingFile
 )
 
 // --- PDF Models ---
@@ -110,6 +123,7 @@ enum class PdfWorkspaceTab(val label: String) {
     VIEW("View"),
     PAGES("Pages"),
     EDIT("Edit"),
+    ANNOTATE("Annotate"),
     FORMS("Forms"),
     TEXT("Text & OCR"),
     COMPRESS("Compress"),
@@ -147,6 +161,8 @@ sealed interface PdfAnnotation {
         val fontSizePt: Float = 14f,
         val isBold: Boolean = false,
         val isItalic: Boolean = false,
+        val rotationDeg: Float = 0f,
+        val opacity: Float = 1f,
         override val colorArgb: Int = 0xFF1F1A17.toInt()
     ) : PdfAnnotation
 
@@ -158,6 +174,8 @@ sealed interface PdfAnnotation {
         val normRight: Float,
         val normBottom: Float,
         val kind: MarkupKind,
+        val strokeWidthPt: Float = 2f,
+        val opacity: Float = 1f,
         override val colorArgb: Int
     ) : PdfAnnotation
 
@@ -166,6 +184,7 @@ sealed interface PdfAnnotation {
         override val pageIndex: Int,
         val points: List<Pair<Float, Float>>, // normalized 0..1
         val strokeWidthPt: Float = 2.5f,
+        val opacity: Float = 1f,
         override val colorArgb: Int = 0xFFC4501B.toInt()
     ) : PdfAnnotation
 
@@ -178,6 +197,7 @@ sealed interface PdfAnnotation {
         val normEndX: Float,
         val normEndY: Float,
         val strokeWidthPt: Float = 2f,
+        val opacity: Float = 1f,
         override val colorArgb: Int = 0xFFC4501B.toInt()
     ) : PdfAnnotation
 
@@ -190,6 +210,8 @@ sealed interface PdfAnnotation {
         val normHeight: Float,
         val bitmap: Bitmap,
         val isSignature: Boolean = false,
+        val rotationDeg: Float = 0f,
+        val opacity: Float = 1f,
         override val colorArgb: Int = 0xFF000000.toInt()
     ) : PdfAnnotation
 }
@@ -249,7 +271,7 @@ data class PdfMetadataInfo(
 // --- DOCX / Rich Text Models ---
 
 enum class BlockAlignment { START, CENTER, END }
-enum class RichBlockType { PARAGRAPH, HEADING_1, HEADING_2, HEADING_3, BULLET_ITEM, NUMBERED_ITEM, BLOCKQUOTE, HORIZONTAL_RULE, TABLE }
+enum class RichBlockType { PARAGRAPH, HEADING_1, HEADING_2, HEADING_3, BULLET_ITEM, NUMBERED_ITEM, BLOCKQUOTE, HORIZONTAL_RULE, TABLE, IMAGE }
 
 data class RichBlock(
     val id: String = UUID.randomUUID().toString(),
@@ -265,7 +287,11 @@ data class RichBlock(
     val highlightColorHex: String? = null,
     val alignment: BlockAlignment = BlockAlignment.START,
     val linkUrl: String? = null,
-    val tableRows: List<List<String>> = emptyList()
+    val tableRows: List<List<String>> = emptyList(),
+    val imagePath: String? = null,
+    val imageWidthPercent: Int = 85,
+    val imageRotationDeg: Int = 0,
+    val isSignature: Boolean = false
 )
 
 // --- Spreadsheet Models ---

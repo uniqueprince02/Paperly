@@ -28,6 +28,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
+enum class PdfAnnotAlign {
+    LEFT, CENTER_H, RIGHT, TOP, CENTER_V, BOTTOM
+}
+
 data class PdfUiState(
     val currentFile: File? = null,
     val fileName: String = "",
@@ -35,6 +39,7 @@ data class PdfUiState(
     val currentPage: Int = 0,
     val activeTab: PdfWorkspaceTab = PdfWorkspaceTab.VIEW,
     val continuousScroll: Boolean = true,
+    val horizontalPaging: Boolean = false,
     val fitWidth: Boolean = true,
     val darkReadingMode: Boolean = false,
     val zoomScale: Float = 1f,
@@ -48,7 +53,12 @@ data class PdfUiState(
     val selectedPages: Set<Int> = emptySet(),
     val pageRotations: Map<Int, Int> = emptyMap(),
     val activeEditTool: PdfEditTool = PdfEditTool.NONE,
+    val activeAnnotateTool: PdfEditTool = PdfEditTool.HIGHLIGHT,
+    val eraserActive: Boolean = false,
     val activeColorArgb: Int = 0xFFC4501B.toInt(),
+    val activeStrokeWidthPt: Float = 2.5f,
+    val activeOpacity: Float = 1f,
+    val selectedAnnotationId: String? = null,
     val annotations: List<PdfAnnotation> = emptyList(),
     val watermark: WatermarkConfig = WatermarkConfig(),
     val headerFooter: HeaderFooterConfig = HeaderFooterConfig(),
@@ -164,6 +174,14 @@ class PdfWorkspaceViewModel(
         _state.value = _state.value.copy(continuousScroll = !_state.value.continuousScroll)
     }
 
+    fun toggleHorizontalPaging() {
+        val nextHoriz = !_state.value.horizontalPaging
+        _state.value = _state.value.copy(
+            horizontalPaging = nextHoriz,
+            continuousScroll = if (nextHoriz) true else _state.value.continuousScroll
+        )
+    }
+
     fun toggleFitWidth() {
         _state.value = _state.value.copy(fitWidth = !_state.value.fitWidth)
     }
@@ -243,22 +261,191 @@ class PdfWorkspaceViewModel(
         }
     }
 
+    fun mergeAnotherPdf(otherFile: File, onMerged: (File) -> Unit, onError: (String) -> Unit) {
+        val src = _state.value.currentFile ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(isLoading = true)
+            try {
+                val out = fileHelper.createTempFile("merged_pages", "pdf")
+                pdfService.mergePdfs(listOf(src, otherFile), out)
+                onMerged(out)
+                loadPdf(out, _state.value.fileName)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(isLoading = false)
+                onError(e.message ?: "Failed to merge PDF.")
+            }
+        }
+    }
+
     // --- Annotations & Editing ---
     fun setEditTool(tool: PdfEditTool) {
-        _state.value = _state.value.copy(activeEditTool = tool)
+        _state.value = _state.value.copy(activeEditTool = tool, eraserActive = false)
+    }
+
+    fun setAnnotateTool(tool: PdfEditTool, eraser: Boolean = false) {
+        _state.value = _state.value.copy(activeAnnotateTool = tool, eraserActive = eraser)
     }
 
     fun setEditColor(argb: Int) {
         _state.value = _state.value.copy(activeColorArgb = argb)
     }
 
-    fun addAnnotation(annotation: PdfAnnotation) {
+    fun setStrokeWidthPt(widthPt: Float) {
+        _state.value = _state.value.copy(activeStrokeWidthPt = widthPt.coerceIn(1f, 18f))
+    }
+
+    fun setAnnotationOpacity(opacity: Float) {
+        _state.value = _state.value.copy(activeOpacity = opacity.coerceIn(0.15f, 1f))
+    }
+
+    fun selectAnnotation(id: String?) {
+        _state.value = _state.value.copy(selectedAnnotationId = id)
+    }
+
+    fun addAnnotation(annotation: PdfAnnotation, selectAfter: Boolean = false) {
         undoStack.addLast(_state.value.annotations)
         redoStack.clear()
         _state.value = _state.value.copy(
             annotations = _state.value.annotations + annotation,
+            selectedAnnotationId = if (selectAfter) annotation.id else _state.value.selectedAnnotationId,
             canUndo = undoStack.isNotEmpty(),
             canRedo = false
+        )
+    }
+
+    fun commitAnnotationSnapshot() {
+        undoStack.addLast(_state.value.annotations)
+        redoStack.clear()
+        _state.value = _state.value.copy(
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = false
+        )
+    }
+
+    fun updateAnnotationLive(id: String, transform: (PdfAnnotation) -> PdfAnnotation) {
+        _state.value = _state.value.copy(
+            annotations = _state.value.annotations.map { if (it.id == id) transform(it) else it }
+        )
+    }
+
+    fun updateAnnotationCommitted(id: String, transform: (PdfAnnotation) -> PdfAnnotation) {
+        undoStack.addLast(_state.value.annotations)
+        redoStack.clear()
+        _state.value = _state.value.copy(
+            annotations = _state.value.annotations.map { if (it.id == id) transform(it) else it },
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = false
+        )
+    }
+
+    fun nudgeSelectedAnnotation(dxNorm: Float, dyNorm: Float) {
+        val selId = _state.value.selectedAnnotationId ?: return
+        updateAnnotationCommitted(selId) { ann ->
+            when (ann) {
+                is PdfAnnotation.TextBox -> ann.copy(
+                    normX = (ann.normX + dxNorm).coerceIn(0.02f, 0.94f),
+                    normY = (ann.normY + dyNorm).coerceIn(0.03f, 0.97f)
+                )
+                is PdfAnnotation.BitmapStamp -> ann.copy(
+                    normX = (ann.normX + dxNorm).coerceIn(0f, (1f - ann.normWidth).coerceAtLeast(0f)),
+                    normY = (ann.normY + dyNorm).coerceIn(0f, (1f - ann.normHeight).coerceAtLeast(0f))
+                )
+                else -> ann
+            }
+        }
+    }
+
+    fun alignSelectedAnnotation(align: PdfAnnotAlign) {
+        val selId = _state.value.selectedAnnotationId ?: return
+        updateAnnotationCommitted(selId) { ann ->
+            when (ann) {
+                is PdfAnnotation.TextBox -> {
+                    val nx = when (align) {
+                        PdfAnnotAlign.LEFT -> 0.06f
+                        PdfAnnotAlign.CENTER_H -> 0.42f
+                        PdfAnnotAlign.RIGHT -> 0.78f
+                        else -> ann.normX
+                    }
+                    val ny = when (align) {
+                        PdfAnnotAlign.TOP -> 0.07f
+                        PdfAnnotAlign.CENTER_V -> 0.50f
+                        PdfAnnotAlign.BOTTOM -> 0.93f
+                        else -> ann.normY
+                    }
+                    ann.copy(normX = nx, normY = ny)
+                }
+                is PdfAnnotation.BitmapStamp -> {
+                    val nx = when (align) {
+                        PdfAnnotAlign.LEFT -> 0.04f
+                        PdfAnnotAlign.CENTER_H -> ((1f - ann.normWidth) / 2f).coerceIn(0f, 1f)
+                        PdfAnnotAlign.RIGHT -> (0.96f - ann.normWidth).coerceIn(0f, 1f)
+                        else -> ann.normX
+                    }
+                    val ny = when (align) {
+                        PdfAnnotAlign.TOP -> 0.04f
+                        PdfAnnotAlign.CENTER_V -> ((1f - ann.normHeight) / 2f).coerceIn(0f, 1f)
+                        PdfAnnotAlign.BOTTOM -> (0.96f - ann.normHeight).coerceIn(0f, 1f)
+                        else -> ann.normY
+                    }
+                    ann.copy(normX = nx, normY = ny)
+                }
+                else -> ann
+            }
+        }
+    }
+
+    fun deleteAnnotationById(id: String) {
+        val exists = _state.value.annotations.any { it.id == id }
+        if (!exists) return
+        undoStack.addLast(_state.value.annotations)
+        redoStack.clear()
+        _state.value = _state.value.copy(
+            annotations = _state.value.annotations.filterNot { it.id == id },
+            selectedAnnotationId = if (_state.value.selectedAnnotationId == id) null else _state.value.selectedAnnotationId,
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = false
+        )
+    }
+
+    fun eraseAnnotationAt(pageIndex: Int, normX: Float, normY: Float): Boolean {
+        val tol = 0.045f
+        val hit = _state.value.annotations.asReversed().firstOrNull { ann ->
+            if (ann.pageIndex != pageIndex) return@firstOrNull false
+            when (ann) {
+                is PdfAnnotation.MarkupRect -> {
+                    normX in (ann.normLeft - tol)..(ann.normRight + tol) &&
+                        normY in (ann.normTop - tol)..(ann.normBottom + tol)
+                }
+                is PdfAnnotation.Shape -> {
+                    val minX = minOf(ann.normStartX, ann.normEndX) - tol
+                    val maxX = maxOf(ann.normStartX, ann.normEndX) + tol
+                    val minY = minOf(ann.normStartY, ann.normEndY) - tol
+                    val maxY = maxOf(ann.normStartY, ann.normEndY) + tol
+                    normX in minX..maxX && normY in minY..maxY
+                }
+                is PdfAnnotation.FreehandPath -> {
+                    ann.points.any { (px, py) ->
+                        kotlin.math.abs(px - normX) <= tol && kotlin.math.abs(py - normY) <= tol
+                    }
+                }
+                is PdfAnnotation.TextBox -> {
+                    normX in (ann.normX - tol)..(ann.normX + 0.24f) &&
+                        normY in (ann.normY - tol)..(ann.normY + tol)
+                }
+                is PdfAnnotation.BitmapStamp -> {
+                    normX in (ann.normX - tol)..(ann.normX + ann.normWidth + tol) &&
+                        normY in (ann.normY - tol)..(ann.normY + ann.normHeight + tol)
+                }
+            }
+        } ?: return false
+        deleteAnnotationById(hit.id)
+        return true
+    }
+
+    fun clearAnnotationsForSave(keepEditableAnnotations: List<PdfAnnotation>) {
+        _state.value = _state.value.copy(
+            annotations = keepEditableAnnotations,
+            selectedAnnotationId = null
         )
     }
 
@@ -267,6 +454,7 @@ class PdfWorkspaceViewModel(
         redoStack.addLast(_state.value.annotations)
         _state.value = _state.value.copy(
             annotations = prev,
+            selectedAnnotationId = prev.find { it.id == _state.value.selectedAnnotationId }?.id,
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty()
         )
@@ -277,6 +465,7 @@ class PdfWorkspaceViewModel(
         undoStack.addLast(_state.value.annotations)
         _state.value = _state.value.copy(
             annotations = next,
+            selectedAnnotationId = next.find { it.id == _state.value.selectedAnnotationId }?.id,
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty()
         )
@@ -313,6 +502,42 @@ class PdfWorkspaceViewModel(
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isLoading = false)
                 onError(e.message ?: "Failed to apply edits.")
+            }
+        }
+    }
+
+    fun bakeEditsToTempCopy(onReady: (File) -> Unit, onError: (String) -> Unit) {
+        val src = _state.value.currentFile ?: return
+        val s = _state.value
+        val needsBake = s.annotations.isNotEmpty() ||
+            s.watermark.text.isNotBlank() ||
+            s.headerFooter.headerText.isNotBlank() ||
+            s.headerFooter.footerText.isNotBlank() ||
+            s.cropConfig.leftPercent > 0f ||
+            s.cropConfig.rightPercent > 0f ||
+            s.cropConfig.topPercent > 0f ||
+            s.cropConfig.bottomPercent > 0f
+        if (!needsBake) {
+            onReady(src)
+            return
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(isLoading = true)
+            try {
+                val out = fileHelper.createTempFile("share_edited", "pdf")
+                pdfService.bakeEditsAndSave(
+                    sourceFile = src,
+                    outputFile = out,
+                    annotations = s.annotations,
+                    watermark = s.watermark,
+                    headerFooter = s.headerFooter,
+                    cropConfig = s.cropConfig
+                )
+                _state.value = _state.value.copy(isLoading = false)
+                onReady(out)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(isLoading = false)
+                onError(e.message ?: "Failed to prepare edited PDF for sharing.")
             }
         }
     }

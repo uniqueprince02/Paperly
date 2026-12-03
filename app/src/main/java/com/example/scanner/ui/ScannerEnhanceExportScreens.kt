@@ -549,7 +549,7 @@ fun ScannerExportStepScreen(
     watermarkEnabled: Boolean,
     onToggleWatermark: (Boolean) -> Unit,
     onSaveToDevice: (File, String, String) -> Unit,
-    onShareFile: (File, String) -> Unit,
+    onShareFile: (File, String, String) -> Unit,
     onSendToPdfTool: (File, String, String) -> Unit,
     onSendToMergePdf: (File, String) -> Unit,
     onSendToImagesToPdf: (List<Pair<String, File>>) -> Unit,
@@ -784,7 +784,13 @@ fun ScannerExportStepScreen(
                                 Text("Save")
                             }
                             OutlinedButton(
-                                onClick = { onShareFile(result.file, result.file.extension.ifBlank { opts.format.ext }) },
+                                onClick = {
+                                    onShareFile(
+                                        result.file,
+                                        result.file.extension.ifBlank { opts.format.ext },
+                                        result.fileName
+                                    )
+                                },
                                 modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))

@@ -1,26 +1,35 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,14 +54,18 @@ import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatColorText
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.FormatQuote
@@ -66,15 +79,16 @@ import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Preview
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -104,12 +118,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -136,13 +153,14 @@ import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.ShareUnsavedChoiceSheet
+import com.example.ui.components.SignaturePadDialog
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.documentPageKeyShortcuts
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
-import com.example.ui.components.liquidGlassSurface
 import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -150,6 +168,7 @@ import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -190,19 +209,25 @@ fun DocxWorkspaceScreen(
     var currentWebScale by remember { mutableFloatStateOf(1f) }
     var webScrollY by remember { mutableIntStateOf(0) }
     var webContentHeightPx by remember { mutableIntStateOf(1) }
+    var webViewWidthPx by remember { mutableIntStateOf(1) }
     var webViewHeightPx by remember { mutableIntStateOf(1) }
     var openGoToDialog by remember { mutableStateOf(false) }
 
     // Edit mode zoom + tools
     var editZoomScale by remember { mutableFloatStateOf(1f) }
     var editPanOffset by remember { mutableStateOf(Offset.Zero) }
-    var pagePreviewMode by remember { mutableStateOf(false) }
+    var pagePreviewMode by remember { mutableStateOf(true) }
     var showFindReplace by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var caseSensitive by remember { mutableStateOf(false) }
     var showOutlineSheet by remember { mutableStateOf(false) }
+    var showStyleSheet by remember { mutableStateOf(false) }
+    var showSignatureDialog by remember { mutableStateOf(false) }
+    var replacingImageBlockIdx by remember { mutableStateOf<Int?>(null) }
+    var replacingSignatureBlockIdx by remember { mutableStateOf<Int?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showShareChoiceSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var linkPromptBlockIdx by remember { mutableStateOf<Int?>(null) }
@@ -211,6 +236,88 @@ fun DocxWorkspaceScreen(
     val scope = rememberCoroutineScope()
 
     val isImmersiveZoomed = if (isEditMode) editZoomScale > 1.05f else viewZoomScale > 1.05f
+
+    val editMediaDir = remember(session?.id) {
+        File(context.cacheDir, "docx_edit_media_${session?.id ?: "active"}").apply { mkdirs() }
+    }
+
+    fun copyPickedUriToEditMedia(uri: Uri): String? = runCatching {
+        editMediaDir.mkdirs()
+        val rawFile = File(editMediaDir, "picked_${System.currentTimeMillis()}.jpg")
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+            rawFile.outputStream().use { out -> inp.copyTo(out) }
+        }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(rawFile.absolutePath, boundsOpts)
+        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        if (maxDim > 1600) {
+            var sample = 1
+            while (maxDim / sample > 1600) sample *= 2
+            val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val scaled = BitmapFactory.decodeFile(rawFile.absolutePath, decOpts)
+            if (scaled != null) {
+                val outFile = File(editMediaDir, "img_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                }
+                scaled.recycle()
+                rawFile.delete()
+                return@runCatching outFile.absolutePath
+            }
+        }
+        rawFile.absolutePath
+    }.getOrNull()
+
+    fun saveSignatureBitmapToMedia(bmp: Bitmap): String? = runCatching {
+        editMediaDir.mkdirs()
+        val outFile = File(editMediaDir, "sig_${System.currentTimeMillis()}.png")
+        FileOutputStream(outFile).use { fos ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        outFile.absolutePath
+    }.getOrNull()
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri == null) {
+            replacingImageBlockIdx = null
+            return@rememberLauncherForActivityResult
+        }
+        val path = copyPickedUriToEditMedia(uri)
+        if (path != null) {
+            val replaceIdx = replacingImageBlockIdx
+            replacingImageBlockIdx = null
+            // Push undo before mutating blocks
+            undoStack.addLast(blocks.toList())
+            redoStack.clear()
+            isDirty = true
+            if (replaceIdx != null && replaceIdx in blocks.indices) {
+                blocks[replaceIdx] = blocks[replaceIdx].copy(
+                    imagePath = path,
+                    imageRotationDeg = 0,
+                    isSignature = false
+                )
+                activeBlockIdx = replaceIdx
+            } else {
+                val insertAt = (activeBlockIdx + 1).coerceIn(0, blocks.size)
+                blocks.add(
+                    insertAt,
+                    RichBlock(
+                        type = RichBlockType.IMAGE,
+                        imagePath = path,
+                        imageWidthPercent = 85,
+                        alignment = BlockAlignment.CENTER,
+                        isSignature = false
+                    )
+                )
+                activeBlockIdx = insertAt
+            }
+        } else {
+            replacingImageBlockIdx = null
+            mainVm.showToast("Could not load selected image")
+        }
+    }
 
     LaunchedEffect(session?.id) {
         val file = session?.workingFile ?: return@LaunchedEffect
@@ -223,7 +330,7 @@ fun DocxWorkspaceScreen(
         baselineScale = 0f
 
         runCatching {
-            val parsed = mainVm.docxService.readDocx(file)
+            val parsed = mainVm.docxService.readDocx(file, editMediaDir)
             val isBlank = parsed.size == 1 && parsed.first().text.isBlank() &&
                 (session?.fileName.orEmpty().startsWith("Untitled", ignoreCase = true) ||
                     session?.fileName.orEmpty().startsWith("New_", ignoreCase = true))
@@ -355,6 +462,97 @@ fun DocxWorkspaceScreen(
         )
     }
 
+    if (showSignatureDialog) {
+        SignaturePadDialog(
+            onDismiss = {
+                showSignatureDialog = false
+                replacingSignatureBlockIdx = null
+            },
+            onConfirmBitmap = { bmp ->
+                val path = saveSignatureBitmapToMedia(bmp)
+                bmp.recycle()
+                showSignatureDialog = false
+                if (path != null) {
+                    val replaceIdx = replacingSignatureBlockIdx
+                    replacingSignatureBlockIdx = null
+                    pushUndo()
+                    if (replaceIdx != null && replaceIdx in blocks.indices) {
+                        blocks[replaceIdx] = blocks[replaceIdx].copy(
+                            imagePath = path,
+                            imageRotationDeg = 0,
+                            isSignature = true
+                        )
+                        activeBlockIdx = replaceIdx
+                    } else {
+                        val insertAt = (activeBlockIdx + 1).coerceIn(0, blocks.size)
+                        blocks.add(
+                            insertAt,
+                            RichBlock(
+                                type = RichBlockType.IMAGE,
+                                imagePath = path,
+                                imageWidthPercent = 45,
+                                alignment = BlockAlignment.END,
+                                isSignature = true
+                            )
+                        )
+                        activeBlockIdx = insertAt
+                    }
+                } else {
+                    replacingSignatureBlockIdx = null
+                    mainVm.showToast("Could not save signature")
+                }
+            }
+        )
+    }
+
+    if (showStyleSheet) {
+        val activeBlock = blocks.getOrNull(activeBlockIdx)
+        DocxTypographyAndColorSheet(
+            block = activeBlock,
+            onDismiss = { showStyleSheet = false },
+            onSelectFont = { fontName ->
+                if (activeBlock != null) {
+                    pushUndo()
+                    blocks[activeBlockIdx] = activeBlock.copy(fontFamilyName = fontName)
+                }
+            },
+            onChangeFontSize = { newSize ->
+                if (activeBlock != null) {
+                    pushUndo()
+                    blocks[activeBlockIdx] = activeBlock.copy(fontSizeSp = newSize.coerceIn(10, 36))
+                }
+            },
+            onSelectTextColor = { hex ->
+                if (activeBlock != null) {
+                    pushUndo()
+                    blocks[activeBlockIdx] = activeBlock.copy(textColorHex = hex)
+                }
+            },
+            onSelectHighlight = { hex ->
+                if (activeBlock != null) {
+                    pushUndo()
+                    blocks[activeBlockIdx] = activeBlock.copy(highlightColorHex = hex)
+                }
+            },
+            onApplyToAllTextBlocks = {
+                if (activeBlock != null) {
+                    pushUndo()
+                    for (i in blocks.indices) {
+                        val b = blocks[i]
+                        if (b.type != RichBlockType.IMAGE && b.type != RichBlockType.HORIZONTAL_RULE && b.type != RichBlockType.TABLE) {
+                            blocks[i] = b.copy(
+                                fontFamilyName = activeBlock.fontFamilyName,
+                                textColorHex = activeBlock.textColorHex,
+                                highlightColorHex = activeBlock.highlightColorHex
+                            )
+                        }
+                    }
+                    mainVm.showToast("Applied font & color to all text")
+                }
+            }
+        )
+    }
+
     if (showOutlineSheet) {
         ModalBottomSheet(onDismissRequest = { showOutlineSheet = false }) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -393,17 +591,40 @@ fun DocxWorkspaceScreen(
         }
     }
 
-    val shareDocx: () -> Unit = {
-        val file = session?.workingFile
-        if (!isDirty && file != null) {
-            mainVm.shareFile(file, "docx")
-        } else {
-            mainVm.runTask("Preparing Share", "Packaging DOCX...") {
-                val out = mainVm.fileHelper.createTempFile("share", "docx")
-                mainVm.docxService.writeDocx(blocks.toList(), out)
-                mainVm.shareFile(out, "docx")
-            }
+    val shareOriginalDocx: () -> Unit = {
+        val targetName = session?.fileName ?: "document.docx"
+        val orig = session?.originalFile ?: session?.workingFile
+        if (orig != null) {
+            mainVm.shareFile(orig, "docx", exactFileName = targetName)
         }
+    }
+
+    val shareEditedDocx: () -> Unit = {
+        val targetName = session?.fileName ?: "document.docx"
+        mainVm.runTask("Preparing Share", "Packaging DOCX...") {
+            val out = mainVm.fileHelper.createTempFile("share", "docx")
+            mainVm.docxService.writeDocx(blocks.toList(), out)
+            mainVm.shareFile(out, "docx", exactFileName = targetName)
+        }
+    }
+
+    val shareDocx: () -> Unit = {
+        val targetName = session?.fileName ?: "document.docx"
+        val file = session?.workingFile
+        when {
+            !isDirty && file != null -> mainVm.shareFile(file, "docx", exactFileName = targetName)
+            isDirty && session?.sourceUri != null -> showShareChoiceSheet = true
+            else -> shareEditedDocx()
+        }
+    }
+
+    if (showShareChoiceSheet) {
+        ShareUnsavedChoiceSheet(
+            fileName = session?.fileName ?: "document.docx",
+            onDismiss = { showShareChoiceSheet = false },
+            onShareOriginal = shareOriginalDocx,
+            onShareEdited = shareEditedDocx
+        )
     }
 
     if (showExportSheet) {
@@ -575,20 +796,30 @@ fun DocxWorkspaceScreen(
                                 }
                             }
 
-                            val pageHeightPx = webViewHeightPx.coerceAtLeast(1)
-                            val webTotalPages = if (webContentHeightPx > pageHeightPx) {
-                                ((webContentHeightPx + pageHeightPx - 1) / pageHeightPx).coerceAtLeast(1)
+                            val doc = renderedHtml
+                            val aspectPageHeightPx = if (!fitLandscape && doc != null && webViewWidthPx > 0) {
+                                (webViewWidthPx * (doc.pageHeightPt / doc.pageWidthPt.coerceAtLeast(1f))).roundToInt().coerceAtLeast(1)
                             } else {
+                                webViewHeightPx.coerceAtLeast(1)
+                            }
+                            val declaredPageCount = (doc?.pageCount ?: 1).coerceAtLeast(1)
+                            val webTotalPages = if (!fitLandscape && declaredPageCount == 1 && webContentHeightPx <= (aspectPageHeightPx * 1.12f).roundToInt()) {
                                 1
+                            } else {
+                                maxOf(
+                                    declaredPageCount,
+                                    ((webContentHeightPx - 16).coerceAtLeast(1) + aspectPageHeightPx - 1) / aspectPageHeightPx
+                                ).coerceAtLeast(1)
                             }
                             val webCurrentPage = if (webTotalPages <= 1) {
                                 1
                             } else {
-                                ((webScrollY + pageHeightPx / 3) / pageHeightPx + 1).coerceIn(1, webTotalPages)
+                                ((webScrollY + aspectPageHeightPx / 3) / aspectPageHeightPx + 1).coerceIn(1, webTotalPages)
                             }
                             val jumpWebPageZeroBased: (Int) -> Unit = { idx ->
                                 val clamped = idx.coerceIn(0, (webTotalPages - 1).coerceAtLeast(0))
-                                val targetY = (clamped * pageHeightPx).coerceIn(0, (webContentHeightPx - pageHeightPx).coerceAtLeast(0))
+                                val maxScroll = (webContentHeightPx - webViewHeightPx.coerceAtLeast(1)).coerceAtLeast(0)
+                                val targetY = (clamped * aspectPageHeightPx).coerceIn(0, maxScroll)
                                 webViewRef?.scrollTo(0, targetY)
                                 webScrollY = targetY
                             }
@@ -604,7 +835,6 @@ fun DocxWorkspaceScreen(
                                         onOpenGoToDialog = { openGoToDialog = true }
                                     )
                             ) {
-                                val doc = renderedHtml
                                 if (doc != null) {
                                     DocxWebPageViewer(
                                         renderedHtml = doc,
@@ -618,9 +848,10 @@ fun DocxWorkspaceScreen(
                                             currentWebScale = cur
                                             viewZoomScale = ratio
                                         },
-                                        onScrollMetricsChanged = { sy, contentH, viewH ->
+                                        onScrollMetricsChanged = { sy, contentH, viewW, viewH ->
                                             webScrollY = sy
                                             webContentHeightPx = contentH
+                                            webViewWidthPx = viewW
                                             webViewHeightPx = viewH
                                         },
                                         modifier = Modifier.fillMaxSize()
@@ -687,7 +918,7 @@ fun DocxWorkspaceScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            if (!startedAsBlankDoc) {
+                                             if (!startedAsBlankDoc) {
                                                 FilterChip(
                                                     selected = false,
                                                     onClick = {
@@ -703,6 +934,75 @@ fun DocxWorkspaceScreen(
                                                 )
                                                 Spacer(Modifier.width(4.dp))
                                             }
+
+                                            // Font Family & Size selector chip
+                                            FilterChip(
+                                                selected = showStyleSheet,
+                                                onClick = { showStyleSheet = true },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                },
+                                                label = {
+                                                    Text("${cur?.fontFamilyName ?: "Sans"} ${cur?.fontSizeSp ?: 16}")
+                                                },
+                                                modifier = Modifier.testTag("docx_font_picker_chip")
+                                            )
+
+                                            Spacer(Modifier.width(2.dp))
+
+                                            // Color & Highlight button with live ink dot
+                                            val curColor = parseColorSafe(cur?.textColorHex, Color(0xFF1F1A17))
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = { showStyleSheet = true },
+                                                leadingIcon = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(14.dp)
+                                                            .clip(CircleShape)
+                                                            .background(curColor)
+                                                            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                                    )
+                                                },
+                                                label = { Text("Color") },
+                                                modifier = Modifier.testTag("docx_color_picker_chip")
+                                            )
+
+                                            Spacer(Modifier.width(2.dp))
+
+                                            // Insert Image via Photo Picker
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    replacingImageBlockIdx = null
+                                                    photoPickerLauncher.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                },
+                                                label = { Text("Image") },
+                                                modifier = Modifier.testTag("docx_insert_image_chip")
+                                            )
+
+                                            Spacer(Modifier.width(2.dp))
+
+                                            // Insert Signature via Signature Pad
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    replacingSignatureBlockIdx = null
+                                                    showSignatureDialog = true
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                },
+                                                label = { Text("Sign") },
+                                                modifier = Modifier.testTag("docx_insert_signature_chip")
+                                            )
+
+                                            Spacer(Modifier.width(4.dp))
 
                                             IconButton(onClick = {
                                                 if (cur != null) {
@@ -741,7 +1041,7 @@ fun DocxWorkspaceScreen(
                                                 FilterChip(
                                                     selected = cur?.type == type,
                                                     onClick = {
-                                                        if (cur != null) {
+                                                        if (cur != null && cur.type != RichBlockType.IMAGE) {
                                                             pushUndo()
                                                             val sp = when (type) {
                                                                 RichBlockType.HEADING_1 -> 24
@@ -757,15 +1057,15 @@ fun DocxWorkspaceScreen(
                                             }
 
                                             IconButton(onClick = {
-                                                if (cur != null) { pushUndo(); blocks[activeBlockIdx] = cur.copy(type = RichBlockType.BULLET_ITEM) }
+                                                if (cur != null && cur.type != RichBlockType.IMAGE) { pushUndo(); blocks[activeBlockIdx] = cur.copy(type = RichBlockType.BULLET_ITEM) }
                                             }) { Icon(Icons.AutoMirrored.Filled.FormatListBulleted, "Bullet List") }
 
                                             IconButton(onClick = {
-                                                if (cur != null) { pushUndo(); blocks[activeBlockIdx] = cur.copy(type = RichBlockType.NUMBERED_ITEM) }
+                                                if (cur != null && cur.type != RichBlockType.IMAGE) { pushUndo(); blocks[activeBlockIdx] = cur.copy(type = RichBlockType.NUMBERED_ITEM) }
                                             }) { Icon(Icons.Default.FormatListNumbered, "Numbered List") }
 
                                             IconButton(onClick = {
-                                                if (cur != null) { pushUndo(); blocks[activeBlockIdx] = cur.copy(type = RichBlockType.BLOCKQUOTE) }
+                                                if (cur != null && cur.type != RichBlockType.IMAGE) { pushUndo(); blocks[activeBlockIdx] = cur.copy(type = RichBlockType.BLOCKQUOTE) }
                                             }) { Icon(Icons.Default.FormatQuote, "Blockquote") }
 
                                             IconButton(onClick = {
@@ -802,7 +1102,7 @@ fun DocxWorkspaceScreen(
                                                 Icon(Icons.Default.ListAlt, "Outline")
                                             }
                                             IconButton(onClick = { pagePreviewMode = !pagePreviewMode }) {
-                                                Icon(Icons.Default.Preview, "Page Preview", tint = if (pagePreviewMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                                Icon(Icons.Default.Preview, "Margin Guides", tint = if (pagePreviewMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                                             }
                                         }
 
@@ -911,50 +1211,125 @@ fun DocxWorkspaceScreen(
                                         }
                                 ) {
                                     item {
-                                        Box(
+                                        Surface(
+                                            color = Color.White,
+                                            contentColor = Color(0xFF1F1A17),
+                                            shape = RoundedCornerShape(3.dp),
+                                            border = BorderStroke(1.dp, if (isDark) Color(0xFF424242) else Color(0xFFBDBDBD)),
+                                            shadowElevation = 6.dp,
                                             modifier = Modifier
                                                 .widthIn(max = 680.dp)
                                                 .fillMaxWidth()
-                                                .liquidGlassSurface(
-                                                    isDark = isDark,
-                                                    reduceTransparency = a11y.reduceTransparency,
-                                                    cornerRadius = 20.dp,
-                                                    elevation = if (pagePreviewMode) 8.dp else 4.dp
-                                                )
-                                                .padding(if (pagePreviewMode) 24.dp else 12.dp)
                                         ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                blocks.forEachIndexed { idx, block ->
-                                                    DocxBlockRow(
-                                                        index = idx,
-                                                        block = block,
-                                                        isActive = idx == activeBlockIdx,
-                                                        onSelect = { activeBlockIdx = idx },
-                                                        onChange = { updated ->
-                                                            isDirty = true
-                                                            blocks[idx] = updated
-                                                        },
-                                                        onDelete = {
-                                                            if (blocks.size > 1) {
-                                                                pushUndo()
-                                                                blocks.removeAt(idx)
-                                                                activeBlockIdx = (idx - 1).coerceAtLeast(0)
-                                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .drawBehind {
+                                                        if (pagePreviewMode) {
+                                                            val padPx = 22.dp.toPx()
+                                                            val armPx = 14.dp.toPx()
+                                                            val strokePx = 1.2.dp.toPx()
+                                                            val markColor = Color(0xFFC8C8C8)
+                                                            val r = size.width - padPx
+                                                            val b = size.height - padPx
+                                                            // Top-left L mark
+                                                            drawLine(markColor, Offset(padPx - armPx, padPx), Offset(padPx, padPx), strokePx)
+                                                            drawLine(markColor, Offset(padPx, padPx - armPx), Offset(padPx, padPx), strokePx)
+                                                            // Top-right L mark
+                                                            drawLine(markColor, Offset(r, padPx), Offset(r + armPx, padPx), strokePx)
+                                                            drawLine(markColor, Offset(r, padPx - armPx), Offset(r, padPx), strokePx)
+                                                            // Bottom-left L mark
+                                                            drawLine(markColor, Offset(padPx - armPx, b), Offset(padPx, b), strokePx)
+                                                            drawLine(markColor, Offset(padPx, b), Offset(padPx, b + armPx), strokePx)
+                                                            // Bottom-right L mark
+                                                            drawLine(markColor, Offset(r, b), Offset(r + armPx, b), strokePx)
+                                                            drawLine(markColor, Offset(r, b), Offset(r, b + armPx), strokePx)
                                                         }
-                                                    )
-                                                }
+                                                    }
+                                                    .padding(if (pagePreviewMode) 28.dp else 16.dp)
+                                            ) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    blocks.forEachIndexed { idx, block ->
+                                                        DocxBlockRow(
+                                                            index = idx,
+                                                            block = block,
+                                                            isActive = idx == activeBlockIdx,
+                                                            canDelete = blocks.size > 1,
+                                                            onSelect = { activeBlockIdx = idx },
+                                                            onChange = { updated ->
+                                                                isDirty = true
+                                                                blocks[idx] = updated
+                                                            },
+                                                            onChangeWithUndo = { updated ->
+                                                                pushUndo()
+                                                                blocks[idx] = updated
+                                                            },
+                                                            onReplaceImage = {
+                                                                if (block.isSignature) {
+                                                                    replacingSignatureBlockIdx = idx
+                                                                    showSignatureDialog = true
+                                                                } else {
+                                                                    replacingImageBlockIdx = idx
+                                                                    photoPickerLauncher.launch(
+                                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                                    )
+                                                                }
+                                                            },
+                                                            onDelete = {
+                                                                if (blocks.size > 1) {
+                                                                    pushUndo()
+                                                                    blocks.removeAt(idx)
+                                                                    activeBlockIdx = (idx - 1).coerceAtLeast(0)
+                                                                } else if (block.type == RichBlockType.IMAGE) {
+                                                                    pushUndo()
+                                                                    blocks[0] = RichBlock(text = "")
+                                                                }
+                                                            }
+                                                        )
+                                                    }
 
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        pushUndo()
-                                                        blocks.add(RichBlock(text = ""))
-                                                        activeBlockIdx = blocks.lastIndex
-                                                    },
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text("Add Paragraph")
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                pushUndo()
+                                                                blocks.add(RichBlock(text = ""))
+                                                                activeBlockIdx = blocks.lastIndex
+                                                            },
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("Text", maxLines = 1)
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                replacingImageBlockIdx = null
+                                                                photoPickerLauncher.launch(
+                                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                                )
+                                                            },
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("Image", maxLines = 1)
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                replacingSignatureBlockIdx = null
+                                                                showSignatureDialog = true
+                                                            },
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("Sign", maxLines = 1)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1203,7 +1578,7 @@ private fun DocxWebPageViewer(
     onWebViewReady: (WebView) -> Unit,
     onSearchMatchesUpdated: (activeOrdinal: Int, totalMatches: Int) -> Unit,
     onScaleRatioChanged: (ratio: Float, baseScale: Float, curScale: Float) -> Unit,
-    onScrollMetricsChanged: (scrollY: Int, contentHeightPx: Int, viewHeightPx: Int) -> Unit,
+    onScrollMetricsChanged: (scrollY: Int, contentHeightPx: Int, viewWidthPx: Int, viewHeightPx: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var baseScale by remember(renderedHtml.html, fitLandscape) { mutableFloatStateOf(0f) }
@@ -1212,7 +1587,12 @@ private fun DocxWebPageViewer(
     fun reportScrollMetrics(view: WebView) {
         @Suppress("DEPRECATION")
         val contentH = (view.contentHeight * view.scale).roundToInt().coerceAtLeast(view.height)
-        onScrollMetricsChanged(view.scrollY, contentH, view.height.coerceAtLeast(1))
+        onScrollMetricsChanged(
+            view.scrollY,
+            contentH,
+            view.width.coerceAtLeast(1),
+            view.height.coerceAtLeast(1)
+        )
     }
 
     AndroidView(
@@ -1287,12 +1667,15 @@ private fun DocxBlockRow(
     index: Int,
     block: RichBlock,
     isActive: Boolean,
+    canDelete: Boolean,
     onSelect: () -> Unit,
     onChange: (RichBlock) -> Unit,
+    onChangeWithUndo: (RichBlock) -> Unit,
+    onReplaceImage: () -> Unit,
     onDelete: () -> Unit
 ) {
     val bgModifier = if (isActive) {
-        Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f), MaterialTheme.shapes.small)
+        Modifier.background(Color(0xFFC4501B).copy(alpha = 0.08f), RoundedCornerShape(6.dp))
     } else Modifier
 
     Box(
@@ -1303,11 +1686,139 @@ private fun DocxBlockRow(
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         when (block.type) {
+            RichBlockType.IMAGE -> {
+                val decodedBmp = remember(block.imagePath) {
+                    val path = block.imagePath
+                    if (path.isNullOrBlank() || !File(path).exists()) null
+                    else runCatching {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(path, opts)
+                        var sample = 1
+                        val maxSide = maxOf(opts.outWidth, opts.outHeight)
+                        while (maxSide / sample > 1200) sample *= 2
+                        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+                    }.getOrNull()
+                }
+                val hAlign = when (block.alignment) {
+                    BlockAlignment.CENTER -> Alignment.CenterHorizontally
+                    BlockAlignment.END -> Alignment.End
+                    BlockAlignment.START -> Alignment.Start
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = hAlign,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(block.imageWidthPercent.coerceIn(20, 100) / 100f)
+                            .clip(RoundedCornerShape(4.dp))
+                            .then(
+                                if (isActive) Modifier.border(1.5.dp, Color(0xFFC4501B), RoundedCornerShape(4.dp))
+                                else Modifier
+                            )
+                            .clickable(onClick = onSelect)
+                    ) {
+                        if (decodedBmp != null) {
+                            Image(
+                                bitmap = decodedBmp.asImageBitmap(),
+                                contentDescription = if (block.isSignature) "Signature" else "Document image",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer { rotationZ = block.imageRotationDeg.toFloat() }
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(72.dp)
+                                    .background(Color(0xFFF3EFEA)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (block.isSignature) "Signature unavailable" else "Image unavailable",
+                                    color = Color(0xFF6B6560),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    if (isActive) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF7F4F0), RoundedCornerShape(8.dp))
+                                .border(1.dp, Color(0xFFE0D8CF), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (block.isSignature) "Signature" else "Image",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFC4501B),
+                                    modifier = Modifier.padding(end = 4.dp)
+                                )
+                                listOf(25, 50, 75, 100).forEach { pct ->
+                                    FilterChip(
+                                        selected = block.imageWidthPercent == pct,
+                                        onClick = { onChangeWithUndo(block.copy(imageWidthPercent = pct)) },
+                                        label = { Text("$pct%", color = Color(0xFF1F1A17)) }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = { onChangeWithUndo(block.copy(alignment = BlockAlignment.START)) }) {
+                                    Icon(Icons.AutoMirrored.Filled.FormatAlignLeft, contentDescription = "Align left", tint = Color(0xFF1F1A17))
+                                }
+                                IconButton(onClick = { onChangeWithUndo(block.copy(alignment = BlockAlignment.CENTER)) }) {
+                                    Icon(Icons.Default.FormatAlignCenter, contentDescription = "Align center", tint = Color(0xFF1F1A17))
+                                }
+                                IconButton(onClick = { onChangeWithUndo(block.copy(alignment = BlockAlignment.END)) }) {
+                                    Icon(Icons.AutoMirrored.Filled.FormatAlignRight, contentDescription = "Align right", tint = Color(0xFF1F1A17))
+                                }
+                                IconButton(onClick = {
+                                    onChangeWithUndo(block.copy(imageRotationDeg = (block.imageRotationDeg + 90) % 360))
+                                }) {
+                                    Icon(Icons.Default.RotateRight, contentDescription = "Rotate 90 degrees", tint = Color(0xFF1F1A17))
+                                }
+                                TextButton(onClick = onReplaceImage) {
+                                    Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF1F1A17))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Replace", color = Color(0xFF1F1A17))
+                                }
+                                TextButton(onClick = onDelete) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFDC2626))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Delete", color = Color(0xFFDC2626))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             RichBlockType.HORIZONTAL_RULE -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    HorizontalDivider(modifier = Modifier.weight(1f), thickness = 2.dp, color = MaterialTheme.colorScheme.primary)
-                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = "Remove rule", modifier = Modifier.size(16.dp))
+                    HorizontalDivider(modifier = Modifier.weight(1f), thickness = 2.dp, color = Color(0xFFC4501B))
+                    if (canDelete) {
+                        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove rule", modifier = Modifier.size(16.dp), tint = Color(0xFF6B6560))
+                        }
                     }
                 }
             }
@@ -1341,18 +1852,16 @@ private fun DocxBlockRow(
                         if (block.tableRows.size > 1) {
                             TextButton(onClick = { onChange(block.copy(tableRows = block.tableRows.dropLast(1))) }) { Text("- Row") }
                         }
+                        if (canDelete) {
+                            TextButton(onClick = onDelete) { Text("Delete", color = Color(0xFFDC2626)) }
+                        }
                     }
                 }
             }
             else -> {
-                val fontFam: FontFamily = when (block.type) {
-                    RichBlockType.HEADING_1, RichBlockType.HEADING_2, RichBlockType.HEADING_3 -> FrauncesFontFamily
-                    else -> when (block.fontFamilyName) {
-                        "Serif" -> FrauncesFontFamily
-                        "Mono" -> JetBrainsMonoFontFamily
-                        else -> PlusJakartaFontFamily
-                    }
-                }
+                val fontFam = docxEditorFontFamily(block.fontFamilyName)
+                val inkColor = parseColorSafe(block.textColorHex, Color(0xFF1F1A17))
+                val hlColor = block.highlightColorHex?.let { parseColorSafe(it, Color.Transparent) }
                 val textAlign = when (block.alignment) {
                     BlockAlignment.CENTER -> TextAlign.Center
                     BlockAlignment.END -> TextAlign.End
@@ -1366,45 +1875,240 @@ private fun DocxBlockRow(
                 }
                 Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth()) {
                     if (block.type == RichBlockType.BULLET_ITEM) {
-                        Text("• ", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 2.dp))
+                        Text("• ", color = inkColor, fontFamily = fontFam, fontSize = block.fontSizeSp.sp, modifier = Modifier.padding(top = 1.dp))
                     } else if (block.type == RichBlockType.NUMBERED_ITEM) {
-                        Text("${index + 1}. ", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 2.dp))
+                        Text("${index + 1}. ", color = inkColor, fontFamily = fontFam, fontSize = block.fontSizeSp.sp, modifier = Modifier.padding(top = 1.dp))
                     } else if (block.type == RichBlockType.BLOCKQUOTE) {
                         Box(
                             modifier = Modifier
                                 .width(4.dp)
                                 .height(26.dp)
-                                .background(MaterialTheme.colorScheme.primary)
+                                .background(Color(0xFFC4501B))
                         )
                         Spacer(Modifier.width(8.dp))
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
-                        BasicTextField(
-                            value = block.text,
-                            onValueChange = { onSelect(); onChange(block.copy(text = it)) },
-                            textStyle = TextStyle(
-                                fontFamily = fontFam,
-                                fontSize = block.fontSizeSp.sp,
-                                fontWeight = if (block.isBold || block.type == RichBlockType.HEADING_1 || block.type == RichBlockType.HEADING_2) FontWeight.Bold else FontWeight.Normal,
-                                fontStyle = if (block.isItalic || block.type == RichBlockType.BLOCKQUOTE) FontStyle.Italic else FontStyle.Normal,
-                                textDecoration = dec,
-                                textAlign = textAlign,
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (hlColor != null && hlColor != Color.Transparent) {
+                                        Modifier.background(hlColor, RoundedCornerShape(3.dp)).padding(horizontal = 4.dp, vertical = 2.dp)
+                                    } else Modifier
+                                )
+                        ) {
+                            BasicTextField(
+                                value = block.text,
+                                onValueChange = { onSelect(); onChange(block.copy(text = it)) },
+                                textStyle = TextStyle(
+                                    fontFamily = fontFam,
+                                    fontSize = block.fontSizeSp.sp,
+                                    fontWeight = if (block.isBold || block.type == RichBlockType.HEADING_1 || block.type == RichBlockType.HEADING_2) FontWeight.Bold else FontWeight.Normal,
+                                    fontStyle = if (block.isItalic || block.type == RichBlockType.BLOCKQUOTE) FontStyle.Italic else FontStyle.Normal,
+                                    textDecoration = dec,
+                                    textAlign = textAlign,
+                                    color = inkColor
+                                ),
+                                cursorBrush = SolidColor(Color(0xFFC4501B)),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         if (!block.linkUrl.isNullOrBlank()) {
                             Text(
                                 block.linkUrl,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = Color(0xFF1B5E9E)
                             )
+                        }
+                    }
+
+                    if (isActive && canDelete) {
+                        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete block", modifier = Modifier.size(16.dp), tint = Color(0xFF8C827A))
                         }
                     }
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun DocxTypographyAndColorSheet(
+    block: RichBlock?,
+    onDismiss: () -> Unit,
+    onSelectFont: (String) -> Unit,
+    onChangeFontSize: (Int) -> Unit,
+    onSelectTextColor: (String) -> Unit,
+    onSelectHighlight: (String?) -> Unit,
+    onApplyToAllTextBlocks: () -> Unit
+) {
+    val fonts = listOf("Sans", "Clean", "Serif", "Classic", "Mono", "Script")
+    val textColors = listOf(
+        "#1F1A17" to "Ink",
+        "#374151" to "Slate",
+        "#C4501B" to "Paperly",
+        "#1D4ED8" to "Navy",
+        "#0F766E" to "Teal",
+        "#15803D" to "Forest",
+        "#DC2626" to "Crimson",
+        "#7C3AED" to "Violet",
+        "#B45309" to "Amber",
+        "#6B7280" to "Gray"
+    )
+    val highlights = listOf<Pair<String?, String>>(
+        null to "None",
+        "#FFF59D" to "Yellow",
+        "#B9F6CA" to "Mint",
+        "#B2EBF2" to "Cyan",
+        "#FFCDD2" to "Rose",
+        "#E1BEE7" to "Lavender",
+        "#FFE0B2" to "Peach"
+    )
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Font, Size & Color", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
+
+            // Font Family chips
+            Text("Font Style", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                fonts.forEach { fontName ->
+                    val selected = (block?.fontFamilyName ?: "Sans") == fontName
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectFont(fontName) },
+                        label = {
+                            Text(
+                                text = fontName,
+                                fontFamily = docxEditorFontFamily(fontName),
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    )
+                }
+            }
+
+            // Font Size
+            val curSize = block?.fontSizeSp ?: 16
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Font Size: ${curSize}pt", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { onChangeFontSize(curSize - 2) }) { Text("A-") }
+                    OutlinedButton(onClick = { onChangeFontSize(curSize + 2) }) { Text("A+") }
+                }
+            }
+
+            // Text Color swatches
+            Text("Text Color", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                textColors.forEach { (hex, label) ->
+                    val swatchColor = parseColorSafe(hex, Color(0xFF1F1A17))
+                    val selected = (block?.textColorHex ?: "#1F1A17").equals(hex, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(
+                                width = if (selected) 3.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                shape = CircleShape
+                            )
+                            .clickable { onSelectTextColor(hex) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(Icons.Default.Check, contentDescription = "$label selected", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+
+            // Highlight Color swatches
+            Text("Highlight", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                highlights.forEach { (hex, label) ->
+                    val swatchColor = if (hex == null) Color.White else parseColorSafe(hex, Color.Yellow)
+                    val selected = block?.highlightColorHex?.equals(hex, ignoreCase = true) ?: (hex == null)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(
+                                width = if (selected) 3.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                shape = CircleShape
+                            )
+                            .clickable { onSelectHighlight(hex) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (hex == null) {
+                            Icon(Icons.Default.Close, contentDescription = "No highlight", tint = Color(0xFF6B6560), modifier = Modifier.size(18.dp))
+                        } else if (selected) {
+                            Icon(Icons.Default.Check, contentDescription = "$label highlight selected", tint = Color(0xFF1F1A17), modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onApplyToAllTextBlocks,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.FormatColorText, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Apply Font & Color to All Text")
+            }
+
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+private fun docxEditorFontFamily(fontFamilyName: String): FontFamily = when (fontFamilyName) {
+    "Serif" -> FrauncesFontFamily
+    "Classic" -> FontFamily.Serif
+    "Mono" -> JetBrainsMonoFontFamily
+    "Clean" -> FontFamily.SansSerif
+    "Script" -> FontFamily.Cursive
+    else -> PlusJakartaFontFamily
+}
+
+private fun parseColorSafe(hex: String?, fallback: Color): Color {
+    if (hex.isNullOrBlank()) return fallback
+    return runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
 }

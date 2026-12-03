@@ -51,6 +51,8 @@ import androidx.navigation.toRoute
 import com.example.model.DocType
 import com.example.composer.ui.PageComposerScreen
 import com.example.scanner.ui.DocumentScannerScreen
+import com.example.ui.components.FileOptionsHost
+import com.example.ui.components.FileOptionsTarget
 import com.example.ui.components.OnboardingTourDialog
 import com.example.ui.components.PaperlySplashScreen
 import com.example.ui.components.ProgressOverlayDialog
@@ -140,6 +142,8 @@ fun PaperlyRootApp(
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     var activeRenameTarget by remember { mutableStateOf<RenameTargetInfo?>(null) }
+    var activeOptionsTarget by remember { mutableStateOf<FileOptionsTarget?>(null) }
+    var activePdfTabCallback by remember { mutableStateOf<((com.example.model.PdfWorkspaceTab) -> Unit)?>(null) }
 
     val legacyStorageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -286,8 +290,11 @@ fun PaperlyRootApp(
                 actionLabel = event.actionLabel,
                 duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
             )
-            if (result == SnackbarResult.ActionPerformed && event.renameTarget != null) {
-                activeRenameTarget = event.renameTarget
+            if (result == SnackbarResult.ActionPerformed) {
+                when {
+                    event.renameTarget != null -> activeRenameTarget = event.renameTarget
+                    event.undoDeleteBatchId != null -> mainVm.undoDeleteBatch(event.undoDeleteBatchId)
+                }
             }
         }
     }
@@ -310,6 +317,9 @@ fun PaperlyRootApp(
                 }
                 is MainNavEvent.OpenTools -> {
                     navController.navigate(ToolsHubRoute(event.tool))
+                }
+                MainNavEvent.OpenPageComposer -> {
+                    navController.navigate(PageComposerRoute)
                 }
             }
         }
@@ -399,6 +409,8 @@ fun PaperlyRootApp(
                                 recentSizeBytes = item.sizeBytes
                             )
                         },
+                        onShareDeviceDocument = { doc -> mainVm.shareDeviceDocuments(listOf(doc)) },
+                        onShareRecentFile = { item -> mainVm.shareRecentFile(item) },
                         onShareSelectedDocuments = { mainVm.shareDeviceDocuments(it) },
                         onDeleteSelectedDocuments = { docs, onDone ->
                             mainVm.deleteDeviceDocuments(docs, onDone)
@@ -449,6 +461,38 @@ fun PaperlyRootApp(
                         },
                         onTogglePinTool = { id, title -> mainVm.togglePinnedQuickTool(id, title) },
                         onToggleDocViewMode = { mainVm.toggleHomeDocViewMode() },
+                        onChangeHomeSort = { field, asc -> mainVm.setHomeSort(field, asc) },
+                        onOpenDeviceFileOptions = { doc ->
+                            activePdfTabCallback = null
+                            activeOptionsTarget = FileOptionsTarget(
+                                displayName = doc.name,
+                                docType = doc.docType,
+                                filePath = doc.path,
+                                uriString = Uri.fromFile(java.io.File(doc.path)).toString(),
+                                sizeBytes = doc.sizeBytes,
+                                lastModifiedMs = doc.lastModifiedMs,
+                                deviceDoc = doc
+                            )
+                        },
+                        onOpenRecentFileOptions = { item ->
+                            activePdfTabCallback = null
+                            val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
+                            val path = if (parsed?.scheme == "file") parsed.path else null
+                            activeOptionsTarget = FileOptionsTarget(
+                                displayName = item.name,
+                                docType = item.docType,
+                                filePath = path,
+                                uriString = item.uriString.ifBlank { null },
+                                sizeBytes = item.sizeBytes,
+                                lastModifiedMs = item.lastOpenedMs,
+                                recentItem = item
+                            )
+                        },
+                        onMergeSelectedDocuments = { docs -> mainVm.openMergeWithDeviceDocs(docs) },
+                        onCompressSelectedDocuments = { docs -> mainVm.compressDeviceDocuments(docs) },
+                        onStarSelectedDocuments = { docs, starred ->
+                            mainVm.setDocumentsFavorite(docs.map { it.id }.toSet(), starred)
+                        },
                         showSettingsUpdateDot = showSettingsUpdateDot,
                         onOpenSettings = { navController.navigate(SettingsRoute) }
                     )
@@ -457,7 +501,11 @@ fun PaperlyRootApp(
                 composable<PdfWorkspaceRoute> {
                     PdfWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = { navController.popBackStack() },
+                        onOpenFileOptions = { target, tabSelect ->
+                            activePdfTabCallback = tabSelect
+                            activeOptionsTarget = target
+                        }
                     )
                 }
 
@@ -591,10 +639,27 @@ fun PaperlyRootApp(
                 )
             }
 
+            FileOptionsHost(
+                target = activeOptionsTarget,
+                favoriteDocIds = favoriteDocIds,
+                mainVm = mainVm,
+                isDark = isDark,
+                reduceTransparency = a11y.reduceTransparency,
+                reduceMotion = a11y.reduceMotion,
+                onDismissSheet = { activeOptionsTarget = null },
+                onRequestRename = { activeRenameTarget = it },
+                onActivePdfTabRequest = activePdfTabCallback,
+                onDeletedActiveFile = { navController.popBackStack() }
+            )
+
             activeRenameTarget?.let { renameTarget ->
+                val existingNames = remember(renameTarget, recentFiles, deviceDocuments) {
+                    mainVm.existingNamesForRename(renameTarget)
+                }
                 RenameDocumentDialog(
                     currentFullName = renameTarget.currentName,
                     title = "Rename file",
+                    existingNames = existingNames,
                     onConfirm = { newName ->
                         mainVm.renameDocument(renameTarget, newName)
                         activeRenameTarget = null

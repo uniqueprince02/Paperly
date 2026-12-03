@@ -137,4 +137,35 @@ object FileNamingEngine {
         }
         return "$baseOnly.$cleanExt"
     }
+
+    fun validateRenameWithClash(
+        rawBaseInput: String,
+        extension: String,
+        existingNamesInFolder: Iterable<String>,
+        currentFullName: String
+    ): FileNameValidationResult {
+        val baseCheck = validateFileBaseName(rawBaseInput)
+        if (!baseCheck.isValid) return baseCheck
+        val cleanExt = extension.trim().trimStart('.')
+        val proposedFull = if (cleanExt.isNotBlank()) {
+            fullNameWithExtension(baseCheck.sanitized, cleanExt)
+        } else {
+            baseCheck.sanitized
+        }
+        if (proposedFull.equals(currentFullName.trim(), ignoreCase = true)) {
+            return baseCheck
+        }
+        val clashes = existingNamesInFolder.any { existing ->
+            existing.trim().equals(proposedFull, ignoreCase = true)
+        }
+        return if (clashes) {
+            FileNameValidationResult(
+                isValid = false,
+                sanitized = baseCheck.sanitized,
+                errorMessage = "A file named \"$proposedFull\" already exists in this folder."
+            )
+        } else {
+            baseCheck
+        }
+    }
 }

@@ -37,15 +37,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CallMerge
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
@@ -65,12 +69,10 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.NoteAdd
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -116,11 +118,13 @@ import com.example.model.DocType
 import com.example.model.DocumentFilterCategory
 import com.example.model.DocumentPageCountState
 import com.example.model.HomeDocViewMode
+import com.example.model.HomeSortField
 import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
 import com.example.service.FileHelperService
 import com.example.ui.components.DocumentTypeIcon
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.FileDeleteConfirmDialog
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.PaperlyLogo
 import com.example.ui.components.PaperlyWordmark
@@ -166,27 +170,44 @@ fun HomeScreen(
     onOpenPinnedTool: (String) -> Unit = {},
     onTogglePinTool: (String, String) -> Unit = { _, _ -> },
     onToggleDocViewMode: () -> Unit = {},
+    onChangeHomeSort: (HomeSortField, Boolean) -> Unit = { _, _ -> },
     showSettingsUpdateDot: Boolean = false,
     docPageCounts: Map<String, DocumentPageCountState> = emptyMap(),
+    onOpenDeviceFileOptions: (DeviceDocumentItem) -> Unit = {},
+    onOpenRecentFileOptions: (RecentFileItem) -> Unit = {},
+    onMergeSelectedDocuments: (List<DeviceDocumentItem>) -> Unit = {},
+    onCompressSelectedDocuments: (List<DeviceDocumentItem>) -> Unit = {},
+    onStarSelectedDocuments: (List<DeviceDocumentItem>, Boolean) -> Unit = { _, _ -> },
     onRenameDeviceDocument: (DeviceDocumentItem) -> Unit = {},
     onRenameRecentFile: (RecentFileItem) -> Unit = {},
+    onShareDeviceDocument: (DeviceDocumentItem) -> Unit = {},
+    onShareRecentFile: (RecentFileItem) -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    var explicitSelectionMode by remember { mutableStateOf(false) }
     var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var showPermanentDeleteDialog by remember { mutableStateOf(false) }
 
     val availableIds = remember(deviceDocuments) { deviceDocuments.map { it.id }.toSet() }
     val activeSelectedIds = remember(selectedDocIds, availableIds) { selectedDocIds.intersect(availableIds) }
-    val isSelectionMode = activeSelectedIds.isNotEmpty()
+    val isSelectionMode = explicitSelectionMode || activeSelectedIds.isNotEmpty()
     val selectedDocs = remember(deviceDocuments, activeSelectedIds) {
         deviceDocuments.filter { it.id in activeSelectedIds }
     }
 
-    val filteredDocs = remember(deviceDocuments, favoriteDocIds, docFilterCategory, docSearchQuery) {
-        deviceDocuments.filter { doc ->
+    val filteredDocs = remember(
+        deviceDocuments,
+        favoriteDocIds,
+        docFilterCategory,
+        docSearchQuery,
+        settings.homeSortField,
+        settings.homeSortAscending
+    ) {
+        val base = deviceDocuments.filter { doc ->
             val matchesCat = when (docFilterCategory) {
                 DocumentFilterCategory.ALL -> true
                 DocumentFilterCategory.STARRED -> doc.id in favoriteDocIds
@@ -201,12 +222,24 @@ fun HomeScreen(
                 doc.folderName.contains(docSearchQuery, ignoreCase = true)
             matchesCat && matchesQuery
         }
+        val asc = settings.homeSortAscending
+        when (settings.homeSortField) {
+            HomeSortField.DATE_MODIFIED -> if (asc) base.sortedBy { it.lastModifiedMs } else base.sortedByDescending { it.lastModifiedMs }
+            HomeSortField.NAME -> if (asc) base.sortedBy { it.name.lowercase() } else base.sortedByDescending { it.name.lowercase() }
+            HomeSortField.SIZE -> if (asc) base.sortedBy { it.sizeBytes } else base.sortedByDescending { it.sizeBytes }
+            HomeSortField.TYPE -> if (asc) {
+                base.sortedWith(compareBy<DeviceDocumentItem> { it.docType.label }.thenBy { it.name.lowercase() })
+            } else {
+                base.sortedWith(compareByDescending<DeviceDocumentItem> { it.docType.label }.thenBy { it.name.lowercase() })
+            }
+        }
     }
 
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
 
     BackHandler(enabled = isSelectionMode) {
+        explicitSelectionMode = false
         selectedDocIds = emptySet()
     }
 
@@ -220,22 +253,43 @@ fun HomeScreen(
         contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             if (isSelectionMode) {
+                val allSelectedStarred = selectedDocs.isNotEmpty() && selectedDocs.all { it.id in favoriteDocIds }
                 SelectionActionBottomBar(
                     selectedCount = selectedDocs.size,
                     allFilteredSelected = filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds },
+                    canMergePdfs = selectedDocs.count { it.docType == DocType.PDF } >= 2,
+                    canCompress = selectedDocs.any { it.docType == DocType.PDF || it.docType == DocType.IMAGE },
+                    allSelectedStarred = allSelectedStarred,
                     isDark = isDark,
                     reduceTransparency = a11y.reduceTransparency,
                     onToggleSelectAll = {
-                        selectedDocIds = if (filteredDocs.all { it.id in activeSelectedIds }) {
+                        selectedDocIds = if (filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds }) {
                             emptySet()
                         } else {
                             filteredDocs.map { it.id }.toSet()
                         }
                     },
-                    onClearSelection = { selectedDocIds = emptySet() },
+                    onClearSelection = {
+                        explicitSelectionMode = false
+                        selectedDocIds = emptySet()
+                    },
                     onShareSelected = {
                         onShareSelectedDocuments(selectedDocs)
+                        explicitSelectionMode = false
                         selectedDocIds = emptySet()
+                    },
+                    onMergeSelected = {
+                        onMergeSelectedDocuments(selectedDocs)
+                        explicitSelectionMode = false
+                        selectedDocIds = emptySet()
+                    },
+                    onCompressSelected = {
+                        onCompressSelectedDocuments(selectedDocs)
+                        explicitSelectionMode = false
+                        selectedDocIds = emptySet()
+                    },
+                    onStarSelected = {
+                        onStarSelectedDocuments(selectedDocs, !allSelectedStarred)
                     },
                     onDeleteSelected = { showPermanentDeleteDialog = true }
                 )
@@ -422,6 +476,78 @@ fun HomeScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (storagePermissionGranted) {
+                                Box {
+                                    IconButton(
+                                        onClick = { showSortMenu = true },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("home_sort_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Sort,
+                                            contentDescription = "Sort documents (${settings.homeSortField.label})",
+                                            tint = MaterialTheme.colorScheme.onBackground
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showSortMenu,
+                                        onDismissRequest = { showSortMenu = false }
+                                    ) {
+                                        HomeSortField.entries.forEach { field ->
+                                            val isSelectedField = settings.homeSortField == field
+                                            DropdownMenuItem(
+                                                text = { Text(field.label) },
+                                                leadingIcon = {
+                                                    if (isSelectedField) {
+                                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showSortMenu = false
+                                                    val defaultAsc = if (field == settings.homeSortField) {
+                                                        !settings.homeSortAscending
+                                                    } else {
+                                                        field == HomeSortField.NAME || field == HomeSortField.TYPE
+                                                    }
+                                                    onChangeHomeSort(field, defaultAsc)
+                                                }
+                                            )
+                                        }
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text(if (settings.homeSortAscending) "Order: Ascending" else "Order: Descending") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (settings.homeSortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                showSortMenu = false
+                                                onChangeHomeSort(settings.homeSortField, !settings.homeSortAscending)
+                                            }
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            explicitSelectionMode = false
+                                            selectedDocIds = emptySet()
+                                        } else {
+                                            explicitSelectionMode = true
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_multiselect_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSelectionMode) Icons.Default.CheckBox else Icons.Outlined.CheckBox,
+                                        contentDescription = if (isSelectionMode) "Exit multi-select" else "Select multiple files",
+                                        tint = if (isSelectionMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
                                 IconButton(
                                     onClick = onToggleDocViewMode,
                                     modifier = Modifier
@@ -597,14 +723,18 @@ fun HomeScreen(
                                         },
                                         onLongClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            selectedDocIds = if (isSelected) {
-                                                selectedDocIds - doc.id
+                                            if (isSelectionMode) {
+                                                selectedDocIds = if (isSelected) {
+                                                    selectedDocIds - doc.id
+                                                } else {
+                                                    selectedDocIds + doc.id
+                                                }
                                             } else {
-                                                selectedDocIds + doc.id
+                                                onOpenDeviceFileOptions(doc)
                                             }
                                         },
                                         onToggleFavorite = { onToggleFavoriteDocument(doc) },
-                                        onRenameClick = { onRenameDeviceDocument(doc) },
+                                        onMoreClick = { onOpenDeviceFileOptions(doc) },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -638,14 +768,18 @@ fun HomeScreen(
                                 },
                                 onLongClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    selectedDocIds = if (isSelected) {
-                                        selectedDocIds - doc.id
+                                    if (isSelectionMode) {
+                                        selectedDocIds = if (isSelected) {
+                                            selectedDocIds - doc.id
+                                        } else {
+                                            selectedDocIds + doc.id
+                                        }
                                     } else {
-                                        selectedDocIds + doc.id
+                                        onOpenDeviceFileOptions(doc)
                                     }
                                 },
                                 onToggleFavorite = { onToggleFavoriteDocument(doc) },
-                                onRenameClick = { onRenameDeviceDocument(doc) }
+                                onMoreClick = { onOpenDeviceFileOptions(doc) }
                             )
                         }
                     }
@@ -703,7 +837,11 @@ fun HomeScreen(
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
                             onClick = { onOpenRecent(item) },
-                            onRenameClick = { onRenameRecentFile(item) }
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onOpenRecentFileOptions(item)
+                            },
+                            onMoreClick = { onOpenRecentFileOptions(item) }
                         )
                     }
                 }
@@ -721,7 +859,7 @@ fun HomeScreen(
                             )
                     ) {
                         Text(
-                            text = "100% on-device processing • Zero cloud uploads • Hold any document to multi-select, share, or delete",
+                            text = "100% on-device processing • Zero cloud uploads • Hold any file for options or use the checkbox to multi-select",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
@@ -771,46 +909,17 @@ fun HomeScreen(
     }
 
     if (showPermanentDeleteDialog && selectedDocs.isNotEmpty()) {
-        val previewNames = selectedDocs.take(3).joinToString("\n") { "• ${it.name}" }
-        val extraCount = (selectedDocs.size - 3).coerceAtLeast(0)
-        AlertDialog(
-            onDismissRequest = { showPermanentDeleteDialog = false },
-            title = {
-                Text(
-                    if (selectedDocs.size == 1) "Delete document permanently?"
-                    else "Delete ${selectedDocs.size} documents permanently?"
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("This will permanently remove the selected file(s) from your device storage. This action cannot be undone.")
-                    Text(
-                        text = if (extraCount > 0) "$previewNames\n…and $extraCount more" else previewNames,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+        FileDeleteConfirmDialog(
+            fileNames = selectedDocs.map { it.name },
+            onConfirmDelete = {
+                val toDelete = selectedDocs
+                showPermanentDeleteDialog = false
+                onDeleteSelectedDocuments(toDelete) {
+                    explicitSelectionMode = false
+                    selectedDocIds = emptySet()
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val toDelete = selectedDocs
-                        showPermanentDeleteDialog = false
-                        onDeleteSelectedDocuments(toDelete) {
-                            selectedDocIds = emptySet()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("confirm_permanent_delete_ok_button")
-                ) {
-                    Text("OK")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPermanentDeleteDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { showPermanentDeleteDialog = false }
         )
     }
 }
@@ -819,11 +928,17 @@ fun HomeScreen(
 private fun SelectionActionBottomBar(
     selectedCount: Int,
     allFilteredSelected: Boolean,
+    canMergePdfs: Boolean,
+    canCompress: Boolean,
+    allSelectedStarred: Boolean,
     isDark: Boolean,
     reduceTransparency: Boolean,
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onShareSelected: () -> Unit,
+    onMergeSelected: () -> Unit,
+    onCompressSelected: () -> Unit,
+    onStarSelected: () -> Unit,
     onDeleteSelected: () -> Unit
 ) {
     Surface(
@@ -836,7 +951,7 @@ private fun SelectionActionBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -846,9 +961,11 @@ private fun SelectionActionBottomBar(
                 ) {
                     IconButton(
                         onClick = onClearSelection,
-                        modifier = Modifier.minimumInteractiveComponentSize()
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_selection_close_button")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                        Icon(Icons.Default.Close, contentDescription = "Close multi-select")
                     }
                     Text(
                         text = "$selectedCount selected",
@@ -857,44 +974,93 @@ private fun SelectionActionBottomBar(
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                TextButton(
+                    onClick = onToggleSelectAll,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_select_all_button")
                 ) {
-                    IconButton(
-                        onClick = onToggleSelectAll,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            Icons.Default.SelectAll,
-                            contentDescription = if (allFilteredSelected) "Deselect all" else "Select all",
-                            tint = if (allFilteredSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = onShareSelected,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_share_selected_button")
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share")
-                    }
-                    Button(
-                        onClick = onDeleteSelected,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_delete_selected_button")
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Delete")
-                    }
+                    Icon(
+                        Icons.Default.SelectAll,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (allFilteredSelected) "Deselect all" else "Select all")
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = onShareSelected,
+                    enabled = selectedCount > 0,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_share_selected_button")
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Share")
+                }
+                OutlinedButton(
+                    onClick = onMergeSelected,
+                    enabled = canMergePdfs,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_merge_selected_button")
+                ) {
+                    Icon(Icons.Default.CallMerge, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Merge")
+                }
+                OutlinedButton(
+                    onClick = onCompressSelected,
+                    enabled = canCompress,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_compress_selected_button")
+                ) {
+                    Icon(Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Compress")
+                }
+                OutlinedButton(
+                    onClick = onStarSelected,
+                    enabled = selectedCount > 0,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_star_selected_button")
+                ) {
+                    Icon(
+                        if (allSelectedStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (allSelectedStarred) "Unstar" else "Star")
+                }
+                Button(
+                    onClick = onDeleteSelected,
+                    enabled = selectedCount > 0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_delete_selected_button")
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Delete")
                 }
             }
         }
@@ -1169,6 +1335,7 @@ private fun formatPageCountSuffix(pageCountState: DocumentPageCountState?): Stri
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentFileCard(
     item: RecentFileItem,
@@ -1176,9 +1343,9 @@ private fun RecentFileCard(
     isDark: Boolean,
     reduceTransparency: Boolean,
     onClick: () -> Unit,
-    onRenameClick: () -> Unit
+    onLongClick: () -> Unit,
+    onMoreClick: () -> Unit
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
     val countSuffix = formatPageCountSuffix(pageCountState)
 
     Box(
@@ -1190,7 +1357,10 @@ private fun RecentFileCard(
                 cornerRadius = 18.dp,
                 elevation = 4.dp
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .minimumInteractiveComponentSize()
     ) {
         Row(
@@ -1221,32 +1391,17 @@ private fun RecentFileCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("recent_more_${item.name}")
-                ) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        contentDescription = "More options for ${item.name}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onRenameClick()
-                        }
-                    )
-                }
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("recent_more_${item.name}")
+            ) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "More options for ${item.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -1265,10 +1420,9 @@ private fun DeviceDocumentCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onRenameClick: () -> Unit
+    onMoreClick: () -> Unit
 ) {
     val selectedTint = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else null
-    var menuExpanded by remember { mutableStateOf(false) }
     val countSuffix = formatPageCountSuffix(pageCountState)
 
     Box(
@@ -1342,32 +1496,17 @@ private fun DeviceDocumentCard(
                     tint = if (isFavorite) Color(0xFFE09112) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("doc_more_${doc.name}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "More options for ${doc.name}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onRenameClick()
-                        }
-                    )
-                }
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("doc_more_${doc.name}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "More options for ${doc.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -1386,11 +1525,10 @@ private fun DeviceDocumentGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onRenameClick: () -> Unit,
+    onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val selectedTint = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else null
-    var menuExpanded by remember { mutableStateOf(false) }
     val countSuffix = formatPageCountSuffix(pageCountState)
 
     Box(
@@ -1453,33 +1591,18 @@ private fun DeviceDocumentGridCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    Box {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .testTag("doc_grid_more_${doc.name}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = "More options for ${doc.name}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Rename") },
-                                leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onRenameClick()
-                                }
-                            )
-                        }
+                    IconButton(
+                        onClick = onMoreClick,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("doc_grid_more_${doc.name}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "More options for ${doc.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

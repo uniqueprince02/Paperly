@@ -35,8 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
@@ -415,6 +417,60 @@ fun ExportBottomSheet(
                 )
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ShareUnsavedChoiceSheet(
+    fileName: String,
+    onDismiss: () -> Unit,
+    onShareOriginal: () -> Unit,
+    onShareEdited: () -> Unit
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val a11y = rememberGlassAccessibilityPrefs()
+    val sheetContainer = glassBarContainerColor(isDark = isDark, reduceTransparency = a11y.reduceTransparency)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetContainer
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Share \"$fileName\"", style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                "You have unsaved edits in this document. Choose which version to share with its original filename:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(2.dp))
+            ListItem(
+                headlineContent = { Text("Share original file") },
+                supportingContent = { Text("Send untouched original ($fileName)") },
+                leadingContent = { Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                modifier = Modifier
+                    .liquidGlassSurface(isDark = isDark, reduceTransparency = a11y.reduceTransparency, cornerRadius = 16.dp, elevation = 2.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("share_choice_original")
+                    .clickable { onDismiss(); onShareOriginal() }
+            )
+            ListItem(
+                headlineContent = { Text("Share edited version") },
+                supportingContent = { Text("Include your current edits ($fileName)") },
+                leadingContent = { Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                modifier = Modifier
+                    .liquidGlassSurface(isDark = isDark, reduceTransparency = a11y.reduceTransparency, cornerRadius = 16.dp, elevation = 2.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("share_choice_edited")
+                    .clickable { onDismiss(); onShareEdited() }
+            )
+            Spacer(Modifier.height(14.dp))
         }
     }
 }

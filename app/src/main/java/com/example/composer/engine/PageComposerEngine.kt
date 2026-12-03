@@ -5,22 +5,34 @@ import com.example.composer.model.ComposerCropPreset
 import com.example.composer.model.ComposerCropRect
 import com.example.composer.model.ComposerImageObject
 import com.example.composer.model.ComposerPage
+import com.example.composer.model.EdgeHitFlags
 import com.example.composer.model.GroupAlignType
+import com.example.composer.model.ObjectVisualBoundsMm
 import com.example.composer.model.PageComposerConstants
+import com.example.composer.model.RelativeAlignMode
+import com.example.composer.model.RelativeExtraAction
 import com.example.composer.model.ResizeHandle
 import com.example.composer.model.SnapGuideKind
 import com.example.composer.model.SnapGuideLine
 import com.example.composer.model.SnapGuideOrientation
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 data class SnapMoveResult(
     val xMm: Float,
     val yMm: Float,
     val guides: List<SnapGuideLine>
+)
+
+data class NudgePxResult(
+    val updatedObjects: List<ComposerImageObject>,
+    val edgeHits: EdgeHitFlags,
+    val movedAny: Boolean
 )
 
 data class AxisSnapCandidate(
@@ -41,6 +53,56 @@ object PageComposerEngine {
 
     fun mmToPx(mm: Float, dpi: Float = PageComposerConstants.EXPORT_DPI): Int {
         return ((mm / PageComposerConstants.MM_PER_INCH) * dpi).roundToInt().coerceAtLeast(1)
+    }
+
+    fun canvasPxToMm(px: Float, dpi: Float = PageComposerConstants.EXPORT_DPI): Float {
+        return (px * PageComposerConstants.MM_PER_INCH) / dpi
+    }
+
+    fun mmToCanvasPx(mm: Float, dpi: Float = PageComposerConstants.EXPORT_DPI): Float {
+        return (mm * dpi) / PageComposerConstants.MM_PER_INCH
+    }
+
+    /**
+     * Computes axis-aligned visual bounding box in mm including rotation and optional stroke width.
+     */
+    fun computeRotatedStrokeBoundsMm(obj: ComposerImageObject): ObjectVisualBoundsMm {
+        val hw = obj.widthMm / 2f
+        val hh = obj.heightMm / 2f
+        val rad = Math.toRadians(obj.rotationDegrees.toDouble())
+        val cosA = abs(cos(rad)).toFloat()
+        val sinA = abs(sin(rad)).toFloat()
+        val strokePadMm = if (obj.stroke.enabled && obj.stroke.widthPt > 0.05f && obj.stroke.opacity > 0.01f) {
+            ((obj.stroke.widthPt * PageComposerConstants.MM_PER_INCH) / 72f) * 0.5f
+        } else {
+            0f
+        }
+        val halfBoxW = hw * cosA + hh * sinA + strokePadMm
+        val halfBoxH = hw * sinA + hh * cosA + strokePadMm
+        val cx = obj.centerXMm
+        val cy = obj.centerYMm
+        return ObjectVisualBoundsMm(
+            left = cx - halfBoxW,
+            top = cy - halfBoxH,
+            right = cx + halfBoxW,
+            bottom = cy + halfBoxH
+        )
+    }
+
+    fun computeGroupVisualBoundsMm(objects: List<ComposerImageObject>): ObjectVisualBoundsMm {
+        if (objects.isEmpty()) return ObjectVisualBoundsMm(0f, 0f, 0f, 0f)
+        var minL = Float.POSITIVE_INFINITY
+        var minT = Float.POSITIVE_INFINITY
+        var maxR = Float.NEGATIVE_INFINITY
+        var maxB = Float.NEGATIVE_INFINITY
+        for (obj in objects) {
+            val b = computeRotatedStrokeBoundsMm(obj)
+            if (b.left < minL) minL = b.left
+            if (b.top < minT) minT = b.top
+            if (b.right > maxR) maxR = b.right
+            if (b.bottom > maxB) maxB = b.bottom
+        }
+        return ObjectVisualBoundsMm(minL, minT, maxR, maxB)
     }
 
     fun computeEffectiveDpi(obj: ComposerImageObject): Int {
@@ -651,24 +713,254 @@ object PageComposerEngine {
         pageHeightMm: Float,
         marginMm: Float
     ): List<ComposerImageObject> {
-        if (selected.isEmpty()) return emptyList()
-        val refLeft = if (selected.size == 1) marginMm else selected.minOf { it.xMm }
-        val refRight = if (selected.size == 1) pageWidthMm - marginMm else selected.maxOf { it.rightMm }
-        val refTop = if (selected.size == 1) marginMm else selected.minOf { it.yMm }
-        val refBottom = if (selected.size == 1) pageHeightMm - marginMm else selected.maxOf { it.bottomMm }
-        val refCenterX = (refLeft + refRight) / 2f
-        val refCenterY = (refTop + refBottom) / 2f
+        return alignObjectsRelative(
+            selected = selected,
+            alignType = alignType,
+            mode = if (selected.size == 1) RelativeAlignMode.TO_PAGE else RelativeAlignMode.TO_SELECTION,
+            toMargins = selected.size == 1,
+            pageWidthMm = pageWidthMm,
+            pageHeightMm = pageHeightMm,
+            marginMm = marginMm
+        )
+    }
 
-        return selected.map { o ->
-            when (alignType) {
-                GroupAlignType.LEFT -> o.copy(xMm = refLeft)
-                GroupAlignType.CENTER_H -> o.copy(xMm = refCenterX - o.widthMm / 2f)
-                GroupAlignType.RIGHT -> o.copy(xMm = refRight - o.widthMm)
-                GroupAlignType.TOP -> o.copy(yMm = refTop)
-                GroupAlignType.CENTER_V -> o.copy(yMm = refCenterY - o.heightMm / 2f)
-                GroupAlignType.BOTTOM -> o.copy(yMm = refBottom - o.heightMm)
+    fun nudgeObjectsExactPx(
+        selected: List<ComposerImageObject>,
+        dxPx: Int,
+        dyPx: Int,
+        pageWidthMm: Float,
+        pageHeightMm: Float,
+        allowOverflow: Boolean
+    ): NudgePxResult {
+        val movable = selected.filter { it.isVisible && !it.isLocked }
+        if (movable.isEmpty() || (dxPx == 0 && dyPx == 0)) {
+            return NudgePxResult(selected, EdgeHitFlags(), movedAny = false)
+        }
+        val reqDxMm = canvasPxToMm(dxPx.toFloat())
+        val reqDyMm = canvasPxToMm(dyPx.toFloat())
+
+        val groupBounds = computeGroupVisualBoundsMm(movable)
+        val newGroupLeft = groupBounds.left + reqDxMm
+        val newGroupRight = groupBounds.right + reqDxMm
+        val newGroupTop = groupBounds.top + reqDyMm
+        val newGroupBottom = groupBounds.bottom + reqDyMm
+
+        val minAllowedLeft: Float
+        val maxAllowedRight: Float
+        val minAllowedTop: Float
+        val maxAllowedBottom: Float
+        if (!allowOverflow) {
+            minAllowedLeft = 0f
+            maxAllowedRight = pageWidthMm
+            minAllowedTop = 0f
+            maxAllowedBottom = pageHeightMm
+        } else {
+            val keep = PageComposerConstants.MIN_SIZE_MM
+            minAllowedLeft = -groupBounds.width + keep
+            maxAllowedRight = pageWidthMm + groupBounds.width - keep
+            minAllowedTop = -groupBounds.height + keep
+            maxAllowedBottom = pageHeightMm + groupBounds.height - keep
+        }
+
+        var actualDxMm = reqDxMm
+        var actualDyMm = reqDyMm
+        var hitLeft = false
+        var hitRight = false
+        var hitTop = false
+        var hitBottom = false
+
+        if (reqDxMm < 0f && newGroupLeft <= minAllowedLeft + 0.0001f) {
+            actualDxMm = min(0f, minAllowedLeft - groupBounds.left)
+            if (!allowOverflow) hitLeft = true
+        } else if (reqDxMm > 0f && newGroupRight >= maxAllowedRight - 0.0001f) {
+            actualDxMm = max(0f, maxAllowedRight - groupBounds.right)
+            if (!allowOverflow) hitRight = true
+        }
+
+        if (reqDyMm < 0f && newGroupTop <= minAllowedTop + 0.0001f) {
+            actualDyMm = min(0f, minAllowedTop - groupBounds.top)
+            if (!allowOverflow) hitTop = true
+        } else if (reqDyMm > 0f && newGroupBottom >= maxAllowedBottom - 0.0001f) {
+            actualDyMm = max(0f, maxAllowedBottom - groupBounds.bottom)
+            if (!allowOverflow) hitBottom = true
+        }
+
+        val movedIds = movable.map { it.id }.toSet()
+        val updated = selected.map { obj ->
+            if (obj.id in movedIds) {
+                obj.copy(xMm = obj.xMm + actualDxMm, yMm = obj.yMm + actualDyMm)
+            } else {
+                obj
             }
         }
+        val moved = abs(actualDxMm) > 0.0001f || abs(actualDyMm) > 0.0001f
+        return NudgePxResult(
+            updatedObjects = updated,
+            edgeHits = EdgeHitFlags(left = hitLeft, top = hitTop, right = hitRight, bottom = hitBottom),
+            movedAny = moved
+        )
+    }
+
+    fun alignObjectsRelative(
+        selected: List<ComposerImageObject>,
+        alignType: GroupAlignType,
+        mode: RelativeAlignMode,
+        toMargins: Boolean,
+        pageWidthMm: Float,
+        pageHeightMm: Float,
+        marginMm: Float
+    ): List<ComposerImageObject> {
+        val eligible = selected.filter { it.isVisible && !it.isLocked }
+        if (eligible.isEmpty()) return selected
+
+        val useSelectionBounds = mode == RelativeAlignMode.TO_SELECTION && eligible.size >= 2
+        val refBounds = if (useSelectionBounds) {
+            computeGroupVisualBoundsMm(eligible)
+        } else {
+            val inset = if (toMargins) marginMm else 0f
+            ObjectVisualBoundsMm(
+                left = inset,
+                top = inset,
+                right = (pageWidthMm - inset).coerceAtLeast(inset + 1f),
+                bottom = (pageHeightMm - inset).coerceAtLeast(inset + 1f)
+            )
+        }
+
+        val eligibleById = eligible.associate { obj ->
+            val vb = computeRotatedStrokeBoundsMm(obj)
+            val dx = when (alignType) {
+                GroupAlignType.LEFT -> refBounds.left - vb.left
+                GroupAlignType.CENTER_H -> refBounds.centerX - vb.centerX
+                GroupAlignType.RIGHT -> refBounds.right - vb.right
+                GroupAlignType.TOP, GroupAlignType.CENTER_V, GroupAlignType.BOTTOM -> 0f
+            }
+            val dy = when (alignType) {
+                GroupAlignType.TOP -> refBounds.top - vb.top
+                GroupAlignType.CENTER_V -> refBounds.centerY - vb.centerY
+                GroupAlignType.BOTTOM -> refBounds.bottom - vb.bottom
+                GroupAlignType.LEFT, GroupAlignType.CENTER_H, GroupAlignType.RIGHT -> 0f
+            }
+            obj.id to obj.copy(xMm = obj.xMm + dx, yMm = obj.yMm + dy)
+        }
+        return selected.map { eligibleById[it.id] ?: it }
+    }
+
+    fun applyRelativeExtraAction(
+        selected: List<ComposerImageObject>,
+        primaryId: String?,
+        action: RelativeExtraAction,
+        mode: RelativeAlignMode,
+        toMargins: Boolean,
+        pageWidthMm: Float,
+        pageHeightMm: Float,
+        marginMm: Float,
+        allowOverflow: Boolean
+    ): List<ComposerImageObject> {
+        val eligible = selected.filter { it.isVisible && !it.isLocked }
+        if (eligible.isEmpty()) return selected
+
+        val byId: Map<String, ComposerImageObject> = when (action) {
+            RelativeExtraAction.CENTER_BOTH -> {
+                val inset = if (toMargins) marginMm else 0f
+                val targetCx = pageWidthMm / 2f
+                val targetCy = pageHeightMm / 2f
+                if (mode == RelativeAlignMode.TO_SELECTION && eligible.size >= 2) {
+                    val group = computeGroupVisualBoundsMm(eligible)
+                    val dx = targetCx - group.centerX
+                    val dy = targetCy - group.centerY
+                    eligible.associate { obj -> obj.id to obj.copy(xMm = obj.xMm + dx, yMm = obj.yMm + dy) }
+                } else {
+                    eligible.associate { obj ->
+                        val vb = computeRotatedStrokeBoundsMm(obj)
+                        val dx = targetCx - vb.centerX
+                        val dy = targetCy - vb.centerY
+                        val candidate = obj.copy(xMm = obj.xMm + dx, yMm = obj.yMm + dy)
+                        if (!toMargins || allowOverflow) {
+                            obj.id to candidate
+                        } else {
+                            // Ensure inside margins only if smaller than inner box
+                            val maxW = pageWidthMm - inset * 2f
+                            val maxH = pageHeightMm - inset * 2f
+                            if (vb.width <= maxW && vb.height <= maxH) {
+                                obj.id to candidate
+                            } else {
+                                obj.id to candidate
+                            }
+                        }
+                    }
+                }
+            }
+
+            RelativeExtraAction.DISTRIBUTE_H -> {
+                if (eligible.size < 3) return selected
+                val sorted = eligible.sortedBy { computeRotatedStrokeBoundsMm(it).centerX }
+                val boundsList = sorted.map { computeRotatedStrokeBoundsMm(it) }
+                val firstLeft = boundsList.first().left
+                val lastRight = boundsList.last().right
+                val totalSpan = lastRight - firstLeft
+                val totalWidths = boundsList.sumOf { it.width.toDouble() }.toFloat()
+                val gap = (totalSpan - totalWidths) / (sorted.size - 1)
+                var cursorLeft = firstLeft
+                sorted.mapIndexed { idx, obj ->
+                    val vb = boundsList[idx]
+                    val targetLeft = if (idx == 0) {
+                        firstLeft
+                    } else if (idx == sorted.lastIndex) {
+                        lastRight - vb.width
+                    } else {
+                        cursorLeft
+                    }
+                    val dx = targetLeft - vb.left
+                    cursorLeft = targetLeft + vb.width + gap
+                    obj.id to obj.copy(xMm = obj.xMm + dx)
+                }.toMap()
+            }
+
+            RelativeExtraAction.DISTRIBUTE_V -> {
+                if (eligible.size < 3) return selected
+                val sorted = eligible.sortedBy { computeRotatedStrokeBoundsMm(it).centerY }
+                val boundsList = sorted.map { computeRotatedStrokeBoundsMm(it) }
+                val firstTop = boundsList.first().top
+                val lastBottom = boundsList.last().bottom
+                val totalSpan = lastBottom - firstTop
+                val totalHeights = boundsList.sumOf { it.height.toDouble() }.toFloat()
+                val gap = (totalSpan - totalHeights) / (sorted.size - 1)
+                var cursorTop = firstTop
+                sorted.mapIndexed { idx, obj ->
+                    val vb = boundsList[idx]
+                    val targetTop = if (idx == 0) {
+                        firstTop
+                    } else if (idx == sorted.lastIndex) {
+                        lastBottom - vb.height
+                    } else {
+                        cursorTop
+                    }
+                    val dy = targetTop - vb.top
+                    cursorTop = targetTop + vb.height + gap
+                    obj.id to obj.copy(yMm = obj.yMm + dy)
+                }.toMap()
+            }
+
+            RelativeExtraAction.SAME_SIZE -> {
+                if (eligible.size < 2) return selected
+                val ref = eligible.find { it.id == primaryId } ?: eligible.last()
+                val targetW = ref.widthMm
+                val targetH = ref.heightMm
+                eligible.associate { obj ->
+                    val (nx, ny) = clampPositionToPage(
+                        xMm = obj.centerXMm - targetW / 2f,
+                        yMm = obj.centerYMm - targetH / 2f,
+                        widthMm = targetW,
+                        heightMm = targetH,
+                        pageWidthMm = pageWidthMm,
+                        pageHeightMm = pageHeightMm,
+                        allowOverflow = allowOverflow
+                    )
+                    obj.id to obj.copy(xMm = nx, yMm = ny, widthMm = targetW, heightMm = targetH)
+                }
+            }
+        }
+        return selected.map { byId[it.id] ?: it }
     }
 
     fun createDefaultPlacedObject(

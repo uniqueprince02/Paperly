@@ -192,13 +192,24 @@ fun PptxWorkspaceScreen(
                 }
             },
             onShare = {
-                mainVm.runTask("Preparing Share", "Rendering slides PDF...") {
-                    val pdf = mainVm.fileHelper.createTempFile("slides_share", "pdf")
-                    mainVm.pptxService.exportToPdf(slides, pdf)
-                    mainVm.shareFile(pdf, "pdf")
+                val orig = session?.originalFile ?: session?.workingFile
+                if (orig != null) {
+                    mainVm.shareFile(
+                        file = orig,
+                        ext = baseName.substringAfterLast('.', "pptx"),
+                        exactFileName = baseName
+                    )
                 }
             },
             extraActions = listOf(
+                "Share Slides as PDF" to {
+                    mainVm.runTask("Preparing Share", "Rendering slides PDF...") {
+                        val pdf = mainVm.fileHelper.createTempFile("slides_share", "pdf")
+                        mainVm.pptxService.exportToPdf(slides, pdf)
+                        val pdfShareName = FileHelperService.replaceExtensionPreservingBase(baseName, "pdf")
+                        mainVm.shareFile(pdf, "pdf", exactFileName = pdfShareName)
+                    }
+                },
                 "Export Slide Images (.zip)" to {
                     mainVm.runTask("Rendering Slides", "Exporting PNG slides to ZIP...") {
                         val reserved = mainVm.reservePaperlyName("zip")

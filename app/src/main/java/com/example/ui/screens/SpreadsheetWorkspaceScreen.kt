@@ -89,6 +89,7 @@ import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.ShareUnsavedChoiceSheet
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.glassBarContainerColor
@@ -126,6 +127,7 @@ fun SpreadsheetWorkspaceScreen(
     var filterQuery by remember { mutableStateOf("") }
     var sortAsc by remember { mutableStateOf(true) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showShareChoiceSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
 
@@ -199,21 +201,52 @@ fun SpreadsheetWorkspaceScreen(
         }
     }
 
-    val shareWorkbook: () -> Unit = {
+    val shareOriginalWorkbook: () -> Unit = {
+        val origName = session?.fileName ?: if (session?.docType == DocType.CSV) "sheet.csv" else "sheet.xlsx"
+        val orig = session?.originalFile ?: session?.workingFile
+        if (orig != null) {
+            mainVm.shareFile(orig, origName.substringAfterLast('.', "xlsx"), exactFileName = origName)
+        }
+    }
+
+    val shareEditedWorkbook: () -> Unit = {
         if (wb != null) {
             val isCsv = session?.docType == DocType.CSV
+            val origName = session?.fileName ?: if (isCsv) "sheet.csv" else "sheet.xlsx"
             mainVm.runTask("Preparing Share", if (isCsv) "Writing CSV..." else "Writing XLSX...") {
                 if (isCsv && activeSheet != null) {
                     val out = mainVm.fileHelper.createTempFile("share", "csv")
                     out.writeText(mainVm.spreadsheetService.exportToCsv(activeSheet, wb.delimiter))
-                    mainVm.shareFile(out, "csv")
+                    mainVm.shareFile(out, "csv", exactFileName = origName)
                 } else {
                     val out = mainVm.fileHelper.createTempFile("share", "xlsx")
                     mainVm.spreadsheetService.writeXlsx(wb, out)
-                    mainVm.shareFile(out, "xlsx")
+                    mainVm.shareFile(out, "xlsx", exactFileName = origName)
                 }
             }
         }
+    }
+
+    val shareWorkbook: () -> Unit = {
+        val origName = session?.fileName ?: if (session?.docType == DocType.CSV) "sheet.csv" else "sheet.xlsx"
+        val working = session?.workingFile
+        when {
+            !isDirty && working != null -> {
+                mainVm.shareFile(working, origName.substringAfterLast('.', "xlsx"), exactFileName = origName)
+            }
+            isDirty && session?.sourceUri != null -> showShareChoiceSheet = true
+            else -> shareEditedWorkbook()
+        }
+    }
+
+    if (showShareChoiceSheet) {
+        val origName = session?.fileName ?: if (session?.docType == DocType.CSV) "sheet.csv" else "sheet.xlsx"
+        ShareUnsavedChoiceSheet(
+            fileName = origName,
+            onDismiss = { showShareChoiceSheet = false },
+            onShareOriginal = shareOriginalWorkbook,
+            onShareEdited = shareEditedWorkbook
+        )
     }
 
     if (showExportSheet && wb != null && activeSheet != null) {

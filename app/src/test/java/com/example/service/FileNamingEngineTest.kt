@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class FileNamingEngineTest {
 
@@ -77,5 +78,70 @@ class FileNamingEngineTest {
         assertEquals("Paperly9.pdf", FileNamingEngine.fullNameWithExtension("Paperly9", "pdf"))
         assertEquals("Paperly9.pdf", FileNamingEngine.fullNameWithExtension("Paperly9.pdf", ".pdf"))
         assertEquals("Notes.txt", FileNamingEngine.fullNameWithExtension("Notes", "txt"))
+    }
+
+    @Test
+    fun resolveShareDisplayName_preservesOriginalSpacesCaseAndUnicode() {
+        val tempWorking = File("/tmp/a1b2c3d4_ecactivity2.pdf")
+        assertEquals(
+            "ecactivity2.pdf",
+            FileHelperService.resolveShareDisplayName("ecactivity2.pdf", tempWorking)
+        )
+        assertEquals(
+            "list of python programs.docx",
+            FileHelperService.resolveShareDisplayName(
+                "list of python programs.docx",
+                File("/tmp/12345678_list_of_python_programs.docx")
+            )
+        )
+        assertEquals(
+            "Résumé — Café 2026 (Final).pptx",
+            FileHelperService.resolveShareDisplayName(
+                "Résumé — Café 2026 (Final).pptx",
+                File("/tmp/99999999_slide.pptx")
+            )
+        )
+        assertFalse(
+            FileHelperService.resolveShareDisplayName("ecactivity2.pdf", tempWorking).startsWith("Paperly")
+        )
+    }
+
+    @Test
+    fun resolveShareDisplayName_sanitizesPathSeparatorsAndFallsBackCleanly() {
+        val fallbackFile = File("/tmp/My Report Q4.xlsx")
+        assertEquals(
+            "Quarterly Budget 2026.xlsx",
+            FileHelperService.resolveShareDisplayName("folder/sub/Quarterly Budget 2026.xlsx", fallbackFile)
+        )
+        assertEquals(
+            "My Report Q4.xlsx",
+            FileHelperService.resolveShareDisplayName("   ", fallbackFile)
+        )
+        assertEquals(
+            "document.pdf",
+            FileHelperService.resolveShareDisplayName("..", File("/tmp/..pdf"))
+        )
+    }
+
+    @Test
+    fun replaceExtensionPreservingBase_keepsOriginalNameAcrossFormats() {
+        assertEquals("Photo 01.png", FileHelperService.replaceExtensionPreservingBase("Photo 01.jpg", "png"))
+        assertEquals("Lecture Slides.pdf", FileHelperService.replaceExtensionPreservingBase("Lecture Slides.pptx", ".pdf"))
+        assertEquals("Notes.pdf", FileHelperService.replaceExtensionPreservingBase("Notes", "pdf"))
+    }
+
+    @Test
+    fun mimeForExtension_supportsPptPptxAndCommonDocuments() {
+        assertEquals("application/vnd.ms-powerpoint", FileHelperService.mimeForExtension("ppt"))
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            FileHelperService.mimeForExtension("PPTX")
+        )
+        assertEquals("application/pdf", FileHelperService.mimeForExtension("pdf"))
+        assertEquals("text/html", FileHelperService.mimeForExtension("htm"))
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            FileHelperService.mimeForExtension("docx")
+        )
     }
 }

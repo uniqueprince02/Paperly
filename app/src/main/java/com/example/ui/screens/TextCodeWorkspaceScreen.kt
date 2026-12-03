@@ -120,6 +120,7 @@ import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.ShareUnsavedChoiceSheet
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.documentPageKeyShortcuts
@@ -167,6 +168,7 @@ fun TextCodeWorkspaceScreen(
     var caseSensitive by remember { mutableStateOf(false) }
     var jsonStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showShareChoiceSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var openGoToDialog by remember { mutableStateOf(false) }
@@ -252,10 +254,35 @@ fun TextCodeWorkspaceScreen(
         }
     }
 
-    val shareTextFile: () -> Unit = {
+    val shareOriginalText: () -> Unit = {
+        val orig = session?.originalFile ?: session?.workingFile
+        if (orig != null) {
+            mainVm.shareFile(orig, ext, exactFileName = baseName)
+        }
+    }
+
+    val shareEditedText: () -> Unit = {
         val out = mainVm.fileHelper.createTempFile("share", ext)
         out.writeText(content)
-        mainVm.shareFile(out, ext)
+        mainVm.shareFile(out, ext, exactFileName = baseName)
+    }
+
+    val shareTextFile: () -> Unit = {
+        val working = session?.workingFile
+        when {
+            !isDirty && working != null -> mainVm.shareFile(working, ext, exactFileName = baseName)
+            isDirty && session?.sourceUri != null -> showShareChoiceSheet = true
+            else -> shareEditedText()
+        }
+    }
+
+    if (showShareChoiceSheet) {
+        ShareUnsavedChoiceSheet(
+            fileName = baseName,
+            onDismiss = { showShareChoiceSheet = false },
+            onShareOriginal = shareOriginalText,
+            onShareEdited = shareEditedText
+        )
     }
 
     if (showUnsavedDialog) {

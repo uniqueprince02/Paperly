@@ -158,6 +158,17 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setFavoriteDocs(docIds: Set<String>, starred: Boolean) {
+        if (docIds.isEmpty()) return
+        context.paperlyDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_DOC_IDS]?.let {
+                runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
+            } ?: emptySet()
+            val updated = if (starred) current + docIds else current - docIds
+            prefs[Keys.FAVORITE_DOC_IDS] = json.encodeToString(updated)
+        }
+    }
+
     suspend fun commitSavedFileNumber(usedNumber: Int): Int {
         var updatedValue = usedNumber
         context.paperlyDataStore.edit { prefs ->

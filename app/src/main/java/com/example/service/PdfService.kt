@@ -37,6 +37,7 @@ import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
@@ -353,10 +354,13 @@ class PdfService(private val ocrService: OcrService) {
                                     val r = Color.red(ann.colorArgb)
                                     val g = Color.green(ann.colorArgb)
                                     val b = Color.blue(ann.colorArgb)
+                                    val alpha = ann.opacity.coerceIn(0.1f, 1f)
 
                                     when (ann.kind) {
                                         MarkupKind.HIGHLIGHT -> {
-                                            val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.35f }
+                                            val gs = PDExtendedGraphicsState().apply {
+                                                nonStrokingAlphaConstant = minOf(0.45f, alpha)
+                                            }
                                             cs.saveGraphicsState()
                                             cs.setGraphicsStateParameters(gs)
                                             cs.setNonStrokingColor(r, g, b)
@@ -365,24 +369,36 @@ class PdfService(private val ocrService: OcrService) {
                                             cs.restoreGraphicsState()
                                         }
                                         MarkupKind.WHITEOUT -> {
+                                            val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = alpha }
+                                            cs.saveGraphicsState()
+                                            cs.setGraphicsStateParameters(gs)
                                             cs.setNonStrokingColor(255, 255, 255)
                                             cs.addRect(x, yBot, w, h)
                                             cs.fill()
+                                            cs.restoreGraphicsState()
                                         }
                                         MarkupKind.UNDERLINE -> {
+                                            val gs = PDExtendedGraphicsState().apply { strokingAlphaConstant = alpha }
+                                            cs.saveGraphicsState()
+                                            cs.setGraphicsStateParameters(gs)
                                             cs.setStrokingColor(r, g, b)
-                                            cs.setLineWidth(1.8f)
+                                            cs.setLineWidth(ann.strokeWidthPt.coerceIn(1f, 12f))
                                             cs.moveTo(x, yBot)
                                             cs.lineTo(x + w, yBot)
                                             cs.stroke()
+                                            cs.restoreGraphicsState()
                                         }
                                         MarkupKind.STRIKE -> {
+                                            val gs = PDExtendedGraphicsState().apply { strokingAlphaConstant = alpha }
+                                            cs.saveGraphicsState()
+                                            cs.setGraphicsStateParameters(gs)
                                             cs.setStrokingColor(r, g, b)
-                                            cs.setLineWidth(1.8f)
+                                            cs.setLineWidth(ann.strokeWidthPt.coerceIn(1f, 12f))
                                             val midY = yBot + h / 2f
                                             cs.moveTo(x, midY)
                                             cs.lineTo(x + w, midY)
                                             cs.stroke()
+                                            cs.restoreGraphicsState()
                                         }
                                     }
                                 }
@@ -395,23 +411,39 @@ class PdfService(private val ocrService: OcrService) {
                                         ann.isItalic -> PDType1Font.HELVETICA_OBLIQUE
                                         else -> PDType1Font.HELVETICA
                                     }
+                                    val gs = PDExtendedGraphicsState().apply {
+                                        nonStrokingAlphaConstant = ann.opacity.coerceIn(0.1f, 1f)
+                                    }
+                                    cs.saveGraphicsState()
+                                    cs.setGraphicsStateParameters(gs)
                                     cs.beginText()
                                     cs.setFont(font, ann.fontSizePt)
                                     cs.setNonStrokingColor(Color.red(ann.colorArgb), Color.green(ann.colorArgb), Color.blue(ann.colorArgb))
-                                    cs.newLineAtOffset(x, y)
+                                    if (ann.rotationDeg != 0f) {
+                                        cs.setTextMatrix(Matrix.getRotateInstance(Math.toRadians(-ann.rotationDeg.toDouble()), x, y))
+                                    } else {
+                                        cs.newLineAtOffset(x, y)
+                                    }
                                     cs.showText(sanitizePdfText(ann.text))
                                     cs.endText()
+                                    cs.restoreGraphicsState()
                                 }
                                 is PdfAnnotation.FreehandPath -> {
                                     if (ann.points.size >= 2) {
+                                        val gs = PDExtendedGraphicsState().apply {
+                                            strokingAlphaConstant = ann.opacity.coerceIn(0.1f, 1f)
+                                        }
+                                        cs.saveGraphicsState()
+                                        cs.setGraphicsStateParameters(gs)
                                         cs.setStrokingColor(Color.red(ann.colorArgb), Color.green(ann.colorArgb), Color.blue(ann.colorArgb))
-                                        cs.setLineWidth(ann.strokeWidthPt)
+                                        cs.setLineWidth(ann.strokeWidthPt.coerceIn(1f, 16f))
                                         val first = ann.points.first()
                                         cs.moveTo(box.lowerLeftX + first.first * pageW, box.upperRightY - first.second * pageH)
                                         for (pt in ann.points.drop(1)) {
                                             cs.lineTo(box.lowerLeftX + pt.first * pageW, box.upperRightY - pt.second * pageH)
                                         }
                                         cs.stroke()
+                                        cs.restoreGraphicsState()
                                     }
                                 }
                                 is PdfAnnotation.Shape -> {
@@ -419,8 +451,13 @@ class PdfService(private val ocrService: OcrService) {
                                     val y1 = box.upperRightY - ann.normStartY * pageH
                                     val x2 = box.lowerLeftX + ann.normEndX * pageW
                                     val y2 = box.upperRightY - ann.normEndY * pageH
+                                    val gs = PDExtendedGraphicsState().apply {
+                                        strokingAlphaConstant = ann.opacity.coerceIn(0.1f, 1f)
+                                    }
+                                    cs.saveGraphicsState()
+                                    cs.setGraphicsStateParameters(gs)
                                     cs.setStrokingColor(Color.red(ann.colorArgb), Color.green(ann.colorArgb), Color.blue(ann.colorArgb))
-                                    cs.setLineWidth(ann.strokeWidthPt)
+                                    cs.setLineWidth(ann.strokeWidthPt.coerceIn(1f, 16f))
                                     when (ann.kind) {
                                         ShapeKind.RECTANGLE -> {
                                             cs.addRect(minOf(x1, x2), minOf(y1, y2), kotlin.math.abs(x2 - x1), kotlin.math.abs(y2 - y1))
@@ -458,6 +495,7 @@ class PdfService(private val ocrService: OcrService) {
                                             cs.stroke()
                                         }
                                     }
+                                    cs.restoreGraphicsState()
                                 }
                                 is PdfAnnotation.BitmapStamp -> {
                                     val x = box.lowerLeftX + ann.normX * pageW
@@ -465,7 +503,21 @@ class PdfService(private val ocrService: OcrService) {
                                     val h = ann.normHeight * pageH
                                     val y = box.upperRightY - ann.normY * pageH - h
                                     val pdImg = LosslessFactory.createFromImage(doc, ann.bitmap)
-                                    cs.drawImage(pdImg, x, y, w, h)
+                                    val gs = PDExtendedGraphicsState().apply {
+                                        nonStrokingAlphaConstant = ann.opacity.coerceIn(0.1f, 1f)
+                                    }
+                                    cs.saveGraphicsState()
+                                    cs.setGraphicsStateParameters(gs)
+                                    if (ann.rotationDeg != 0f) {
+                                        val cx = x + w / 2f
+                                        val cy = y + h / 2f
+                                        cs.transform(Matrix.getTranslateInstance(cx, cy))
+                                        cs.transform(Matrix.getRotateInstance(Math.toRadians(-ann.rotationDeg.toDouble()), 0f, 0f))
+                                        cs.drawImage(pdImg, -w / 2f, -h / 2f, w, h)
+                                    } else {
+                                        cs.drawImage(pdImg, x, y, w, h)
+                                    }
+                                    cs.restoreGraphicsState()
                                 }
                             }
                         }
@@ -961,55 +1013,119 @@ class PdfService(private val ocrService: OcrService) {
         }
     }
 
+    data class PdfExtractedLine(
+        val text: String,
+        val fontSizePt: Float,
+        val yPos: Float = 0f
+    )
+
     suspend fun extractPdfToRichBlocks(
         pdfFile: File,
+        imageOutputDir: File? = null,
         onProgress: (page: Int, total: Int) -> Unit = { _, _ -> }
     ): List<RichBlock> = withContext(Dispatchers.IO) {
-        val pages = extractTextPerPage(pdfFile, onProgress)
         val blocks = mutableListOf<RichBlock>()
-        pages.forEachIndexed { pageIdx, rawText ->
-            if (pageIdx > 0) {
-                blocks.add(RichBlock(type = RichBlockType.HORIZONTAL_RULE))
-            }
-            if (pages.size > 1) {
-                blocks.add(
-                    RichBlock(
-                        type = RichBlockType.HEADING_2,
-                        text = "Page ${pageIdx + 1}",
-                        isBold = true,
-                        fontSizeSp = 20
+        PDDocument.load(pdfFile).use { doc ->
+            val total = doc.numberOfPages.coerceAtLeast(1)
+            for (pageNum in 1..doc.numberOfPages) {
+                coroutineContext.ensureActive()
+                onProgress(pageNum, total)
+
+                val glyphLines = mutableListOf<MutableList<TextPosition>>()
+                val stripper = object : PDFTextStripper() {
+                    override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
+                        if (textPositions.isNullOrEmpty()) return
+                        for (tp in textPositions) {
+                            val existingLine = glyphLines.lastOrNull()
+                            val lastTp = existingLine?.lastOrNull()
+                            if (existingLine != null && lastTp != null &&
+                                kotlin.math.abs(lastTp.yDirAdj - tp.yDirAdj) <= 4.5f
+                            ) {
+                                existingLine.add(tp)
+                            } else {
+                                glyphLines.add(mutableListOf(tp))
+                            }
+                        }
+                    }
+                }.apply {
+                    sortByPosition = true
+                    startPage = pageNum
+                    endPage = pageNum
+                }
+                val plainFallback = stripper.getText(doc)
+
+                val extractedLines = if (glyphLines.isNotEmpty()) {
+                    glyphLines.mapNotNull { tps ->
+                        val sorted = tps.sortedBy { it.xDirAdj }
+                        val sb = StringBuilder()
+                        var prevEnd = sorted.first().xDirAdj
+                        var maxFont = 0f
+                        for (tp in sorted) {
+                            val gap = tp.xDirAdj - prevEnd
+                            if (sb.isNotEmpty() && gap > maxOf(tp.widthOfSpace * 0.45f, 2.5f) && !sb.endsWith(' ')) {
+                                sb.append(' ')
+                            }
+                            sb.append(tp.unicode.orEmpty())
+                            prevEnd = tp.xDirAdj + tp.widthDirAdj
+                            val fSize = tp.fontSizeInPt.takeIf { it > 0f } ?: tp.heightDir
+                            if (fSize > maxFont) maxFont = fSize
+                        }
+                        val lineText = sb.toString().trim()
+                        if (lineText.isEmpty()) null
+                        else PdfExtractedLine(
+                            text = lineText,
+                            fontSizePt = maxFont.takeIf { it > 0f } ?: 11f,
+                            yPos = sorted.first().yDirAdj
+                        )
+                    }
+                } else {
+                    plainFallback.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .map { PdfExtractedLine(text = it, fontSizePt = 11f) }
+                }
+
+                // Extract embedded page images cleanly if an output directory was provided
+                val extractedImagePaths = mutableListOf<String>()
+                if (imageOutputDir != null) {
+                    runCatching {
+                        imageOutputDir.mkdirs()
+                        val page = doc.getPage(pageNum - 1)
+                        val resources = page.resources
+                        var imgCounter = 0
+                        resources?.xObjectNames?.forEach { name ->
+                            if (imgCounter >= 8) return@forEach
+                            val xObj = runCatching { resources.getXObject(name) }.getOrNull()
+                            if (xObj is PDImageXObject) {
+                                val bmp = runCatching { xObj.image }.getOrNull()
+                                if (bmp != null) {
+                                    try {
+                                        if (bmp.width >= 24 && bmp.height >= 24) {
+                                            imgCounter++
+                                            val imgFile = File(imageOutputDir, "pdf_p${pageNum}_img${imgCounter}.png")
+                                            FileOutputStream(imgFile).use { fos ->
+                                                bmp.compress(Bitmap.CompressFormat.PNG, 92, fos)
+                                            }
+                                            extractedImagePaths.add(imgFile.absolutePath)
+                                        }
+                                    } finally {
+                                        if (!bmp.isRecycled) bmp.recycle()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                blocks.addAll(
+                    mapExtractedLinesToRichBlocks(
+                        lines = extractedLines,
+                        pageIndex = pageNum - 1,
+                        totalPages = total,
+                        imagePaths = extractedImagePaths
                     )
                 )
             }
-            val lines = rawText.lines()
-            val paraBuf = StringBuilder()
-            fun flushPara() {
-                val p = paraBuf.toString().trim()
-                if (p.isNotEmpty()) {
-                    val isBullet = p.startsWith("•") || p.startsWith("- ") || p.startsWith("* ")
-                    if (isBullet) {
-                        blocks.add(
-                            RichBlock(
-                                type = RichBlockType.BULLET_ITEM,
-                                text = p.removePrefix("•").removePrefix("- ").removePrefix("* ").trim()
-                            )
-                        )
-                    } else {
-                        blocks.add(RichBlock(type = RichBlockType.PARAGRAPH, text = p))
-                    }
-                }
-                paraBuf.clear()
-            }
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) {
-                    flushPara()
-                } else {
-                    if (paraBuf.isNotEmpty()) paraBuf.append(" ")
-                    paraBuf.append(trimmed)
-                }
-            }
-            flushPara()
         }
         if (blocks.isEmpty()) {
             blocks.add(RichBlock(text = "(No extractable text found in PDF)"))
@@ -1017,9 +1133,203 @@ class PdfService(private val ocrService: OcrService) {
         blocks
     }
 
+    suspend fun textToPdf(
+        text: String,
+        title: String,
+        outputFile: File
+    ): File = withContext(Dispatchers.IO) {
+        PDDocument().use { doc ->
+            val pageW = PDRectangle.A4.width
+            val pageH = PDRectangle.A4.height
+            val margin = 44f
+            val bodySize = 11f
+            val lineHeight = 15.5f
+            val maxChars = 76
+
+            val wrappedLines = mutableListOf<String>()
+            for (rawLine in text.replace("\r\n", "\n").split('\n')) {
+                val clean = sanitizePdfText(rawLine)
+                if (clean.length <= maxChars) {
+                    wrappedLines.add(clean)
+                } else {
+                    var remaining = clean
+                    while (remaining.length > maxChars) {
+                        val splitAt = remaining.lastIndexOf(' ', maxChars).let { if (it > 20) it else maxChars }
+                        wrappedLines.add(remaining.substring(0, splitAt).trimEnd())
+                        remaining = remaining.substring(splitAt).trimStart()
+                    }
+                    if (remaining.isNotEmpty()) wrappedLines.add(remaining)
+                }
+            }
+            if (wrappedLines.isEmpty()) wrappedLines.add("")
+
+            var lineIdx = 0
+            var pageIdx = 0
+            while (lineIdx < wrappedLines.size) {
+                coroutineContext.ensureActive()
+                val page = PDPage(PDRectangle.A4)
+                doc.addPage(page)
+                PDPageContentStream(doc, page).use { cs ->
+                    var y = pageH - margin
+                    if (pageIdx == 0 && title.isNotBlank()) {
+                        cs.beginText()
+                        cs.setFont(PDType1Font.HELVETICA_BOLD, 14f)
+                        cs.setNonStrokingColor(31, 26, 23)
+                        cs.newLineAtOffset(margin, y)
+                        cs.showText(sanitizePdfText(title.take(72)))
+                        cs.endText()
+                        y -= 24f
+                    }
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, bodySize)
+                    cs.setNonStrokingColor(31, 26, 23)
+                    cs.newLineAtOffset(margin, y)
+                    while (lineIdx < wrappedLines.size && y >= margin) {
+                        cs.showText(wrappedLines[lineIdx])
+                        cs.newLineAtOffset(0f, -lineHeight)
+                        y -= lineHeight
+                        lineIdx++
+                    }
+                    cs.endText()
+                }
+                pageIdx++
+            }
+            doc.save(outputFile)
+        }
+        outputFile
+    }
+
     private fun sanitizePdfText(text: String): String {
         return text.map { ch ->
             if (ch.code in 32..126) ch else ' '
         }.joinToString("")
+    }
+
+    companion object {
+        private val NUMBERED_ITEM_REGEX = Regex("^(\\d+[.)]|[a-zA-Z][)])\\s+(.+)$")
+
+        /**
+         * Pure-Kotlin mapper converting extracted PDF lines + font sizes + images into RichBlocks
+         * (H1/H2 headings, bullet/numbered lists, wrapped paragraphs, and images).
+         */
+        fun mapExtractedLinesToRichBlocks(
+            lines: List<PdfExtractedLine>,
+            pageIndex: Int,
+            totalPages: Int,
+            imagePaths: List<String> = emptyList()
+        ): List<RichBlock> {
+            val blocks = mutableListOf<RichBlock>()
+            if (pageIndex > 0) {
+                blocks.add(RichBlock(type = RichBlockType.HORIZONTAL_RULE))
+            }
+            if (totalPages > 1) {
+                blocks.add(
+                    RichBlock(
+                        type = RichBlockType.HEADING_2,
+                        text = "Page ${pageIndex + 1}",
+                        isBold = true,
+                        fontSizeSp = 18
+                    )
+                )
+            }
+
+            val bodyFontPt = lines
+                .map { it.fontSizePt }
+                .filter { it in 7f..16f }
+                .sorted()
+                .let { sorted -> if (sorted.isEmpty()) 11f else sorted[sorted.size / 2] }
+
+            val paraBuf = StringBuilder()
+            fun flushPara() {
+                val text = paraBuf.toString().trim()
+                if (text.isNotEmpty()) {
+                    blocks.add(RichBlock(type = RichBlockType.PARAGRAPH, text = text))
+                }
+                paraBuf.clear()
+            }
+
+            var prevY: Float? = null
+            for (line in lines) {
+                val trimmed = line.text.trim()
+                if (trimmed.isEmpty()) {
+                    flushPara()
+                    prevY = null
+                    continue
+                }
+
+                val largeYGap = prevY != null && kotlin.math.abs(line.yPos - prevY) > (bodyFontPt * 1.9f)
+                prevY = line.yPos
+
+                val isBullet = trimmed.startsWith("•") || trimmed.startsWith("- ") ||
+                    trimmed.startsWith("* ") || trimmed.startsWith("▪ ") || trimmed.startsWith("◦ ")
+                val numberedMatch = NUMBERED_ITEM_REGEX.matchEntire(trimmed)
+                val isHeading1 = !isBullet && numberedMatch == null && trimmed.length <= 100 &&
+                    (line.fontSizePt >= bodyFontPt * 1.45f || line.fontSizePt >= 19f)
+                val isHeading2 = !isHeading1 && !isBullet && numberedMatch == null && trimmed.length <= 110 &&
+                    (line.fontSizePt >= bodyFontPt * 1.2f || line.fontSizePt >= 14.5f)
+
+                when {
+                    isHeading1 -> {
+                        flushPara()
+                        blocks.add(
+                            RichBlock(
+                                type = RichBlockType.HEADING_1,
+                                text = trimmed,
+                                isBold = true,
+                                fontSizeSp = 22
+                            )
+                        )
+                    }
+                    isHeading2 -> {
+                        flushPara()
+                        blocks.add(
+                            RichBlock(
+                                type = RichBlockType.HEADING_2,
+                                text = trimmed,
+                                isBold = true,
+                                fontSizeSp = 18
+                            )
+                        )
+                    }
+                    isBullet -> {
+                        flushPara()
+                        val itemText = trimmed
+                            .removePrefix("•")
+                            .removePrefix("- ")
+                            .removePrefix("* ")
+                            .removePrefix("▪ ")
+                            .removePrefix("◦ ")
+                            .trim()
+                        blocks.add(RichBlock(type = RichBlockType.BULLET_ITEM, text = itemText))
+                    }
+                    numberedMatch != null -> {
+                        flushPara()
+                        blocks.add(
+                            RichBlock(
+                                type = RichBlockType.NUMBERED_ITEM,
+                                text = numberedMatch.groupValues[2].trim()
+                            )
+                        )
+                    }
+                    else -> {
+                        if (largeYGap) flushPara()
+                        if (paraBuf.isNotEmpty()) paraBuf.append(' ')
+                        paraBuf.append(trimmed)
+                    }
+                }
+            }
+            flushPara()
+
+            imagePaths.forEach { path ->
+                blocks.add(
+                    RichBlock(
+                        type = RichBlockType.IMAGE,
+                        imagePath = path,
+                        imageWidthPercent = 85
+                    )
+                )
+            }
+            return blocks
+        }
     }
 }

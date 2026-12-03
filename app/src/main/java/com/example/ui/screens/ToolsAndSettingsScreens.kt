@@ -555,7 +555,7 @@ private fun MergePdfToolPane(mainVm: MainViewModel, isDark: Boolean, reduceTrans
                         IconButton(onClick = { mainVm.requestSaveAs(file, name, "application/pdf") }) {
                             Icon(Icons.Default.Download, contentDescription = "Save merged PDF")
                         }
-                        IconButton(onClick = { mainVm.shareFile(file, "pdf") }) {
+                        IconButton(onClick = { mainVm.shareFile(file, "pdf", exactFileName = name) }) {
                             Icon(Icons.Default.Share, contentDescription = "Share merged PDF")
                         }
                     }
@@ -688,7 +688,7 @@ private fun ImagesToPdfToolPane(
                         IconButton(onClick = { mainVm.requestSaveAs(file, name, "application/pdf") }) {
                             Icon(Icons.Default.Download, contentDescription = "Save PDF")
                         }
-                        IconButton(onClick = { mainVm.shareFile(file, "pdf") }) {
+                        IconButton(onClick = { mainVm.shareFile(file, "pdf", exactFileName = name) }) {
                             Icon(Icons.Default.Share, contentDescription = "Share PDF")
                         }
                     }
@@ -792,7 +792,7 @@ private fun BatchQueueToolPane(mainVm: MainViewModel, isDark: Boolean, reduceTra
                         IconButton(onClick = { mainVm.requestSaveAs(f, name, mime) }) {
                             Icon(Icons.Default.Download, contentDescription = "Save batch output")
                         }
-                        IconButton(onClick = { mainVm.shareFile(f, name.substringAfterLast('.')) }) {
+                        IconButton(onClick = { mainVm.shareFile(f, name.substringAfterLast('.'), exactFileName = name) }) {
                             Icon(Icons.Default.Share, contentDescription = "Share batch output")
                         }
                     }
@@ -1076,7 +1076,7 @@ private fun UniversalConvertPane(
                             Text("Save As")
                         }
                         IconButton(
-                            onClick = { mainVm.shareFile(item.file, item.name.substringAfterLast('.')) },
+                            onClick = { mainVm.shareFile(item.file, item.name.substringAfterLast('.'), exactFileName = item.name) },
                             modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
                             Icon(Icons.Default.Share, contentDescription = "Share converted file")

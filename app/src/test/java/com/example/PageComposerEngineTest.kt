@@ -5,7 +5,11 @@ import com.example.composer.model.AutoStackLayout
 import com.example.composer.model.ComposerCropPreset
 import com.example.composer.model.ComposerCropRect
 import com.example.composer.model.ComposerImageObject
+import com.example.composer.model.ComposerStroke
+import com.example.composer.model.GroupAlignType
 import com.example.composer.model.PageComposerConstants
+import com.example.composer.model.RelativeAlignMode
+import com.example.composer.model.RelativeExtraAction
 import com.example.composer.model.ResizeHandle
 import com.example.composer.model.SnapGuideKind
 import com.example.composer.model.SnapGuideOrientation
@@ -193,5 +197,155 @@ class PageComposerEngineTest {
                 assertTrue(img.bottomMm <= PageComposerConstants.A4_HEIGHT_MM - 9.9f)
             }
         }
+    }
+
+    @Test
+    fun positionNudgeExactPx_converts9PxTo076Mm_andStopsAtPageEdges() {
+        val mmFor9Px = PageComposerEngine.canvasPxToMm(9f)
+        assertEquals(0.762f, mmFor9Px, 0.005f)
+
+        val obj = sampleObj(xMm = 10f, yMm = 20f, wMm = 80f, hMm = 60f)
+        val moved = PageComposerEngine.nudgeObjectsExactPx(
+            selected = listOf(obj),
+            dxPx = 9,
+            dyPx = -9,
+            pageWidthMm = 210f,
+            pageHeightMm = 297f,
+            allowOverflow = false
+        )
+        assertTrue(moved.movedAny)
+        assertFalse(moved.edgeHits.any)
+        assertEquals(10f + mmFor9Px, moved.updatedObjects.first().xMm, 0.002f)
+        assertEquals(20f - mmFor9Px, moved.updatedObjects.first().yMm, 0.002f)
+
+        val atLeftEdge = sampleObj(xMm = 0.2f, yMm = 20f, wMm = 80f, hMm = 60f)
+        val hitLeft = PageComposerEngine.nudgeObjectsExactPx(
+            selected = listOf(atLeftEdge),
+            dxPx = -9,
+            dyPx = 0,
+            pageWidthMm = 210f,
+            pageHeightMm = 297f,
+            allowOverflow = false
+        )
+        assertTrue(hitLeft.edgeHits.left)
+        assertEquals(0f, hitLeft.updatedObjects.first().xMm, 0.002f)
+    }
+
+    @Test
+    fun relativeAlign_accountsForRotationAndStroke_andIgnoresLockedOrHidden() {
+        val rotatedStroked = sampleObj(id = "rot", xMm = 50f, yMm = 50f, wMm = 40f, hMm = 20f)
+            .copy(
+                rotationDegrees = 90f,
+                stroke = ComposerStroke(enabled = true, widthPt = 6f)
+            )
+        val locked = sampleObj(id = "lock", xMm = 70f, yMm = 70f, wMm = 30f, hMm = 30f)
+            .copy(isLocked = true)
+        val hidden = sampleObj(id = "hid", xMm = 80f, yMm = 80f, wMm = 30f, hMm = 30f)
+            .copy(isVisible = false)
+
+        val aligned = PageComposerEngine.alignObjectsRelative(
+            selected = listOf(rotatedStroked, locked, hidden),
+            alignType = GroupAlignType.LEFT,
+            mode = RelativeAlignMode.TO_PAGE,
+            toMargins = false,
+            pageWidthMm = 210f,
+            pageHeightMm = 297f,
+            marginMm = 10f
+        )
+
+        val newRotBounds = PageComposerEngine.computeRotatedStrokeBoundsMm(aligned[0])
+        assertEquals(0f, newRotBounds.left, 0.01f)
+        // Locked & hidden items remain untouched
+        assertEquals(70f, aligned[1].xMm, 0.001f)
+        assertEquals(80f, aligned[2].xMm, 0.001f)
+    }
+
+    @Test
+    fun relativeExtra_distributesHorizontallyWithEqualGaps_andMatchesSameSize() {
+        val a = sampleObj(id = "a", xMm = 10f, yMm = 40f, wMm = 20f, hMm = 20f)
+        val b = sampleObj(id = "b", xMm = 50f, yMm = 40f, wMm = 30f, hMm = 25f)
+        val c = sampleObj(id = "c", xMm = 170f, yMm = 40f, wMm = 20f, hMm = 40f)
+
+        val dist = PageComposerEngine.applyRelativeExtraAction(
+            selected = listOf(a, b, c),
+            primaryId = "c",
+            action = RelativeExtraAction.DISTRIBUTE_H,
+            mode = RelativeAlignMode.TO_SELECTION,
+            toMargins = false,
+            pageWidthMm = 210f,
+            pageHeightMm = 297f,
+            marginMm = 10f,
+            allowOverflow = false
+        )
+        val gap1 = dist[1].xMm - dist[0].rightMm
+        val gap2 = dist[2].xMm - dist[1].rightMm
+        assertEquals(gap1, gap2, 0.02f)
+
+        val sized = PageComposerEngine.applyRelativeExtraAction(
+            selected = listOf(a, b, c),
+            primaryId = "c",
+            action = RelativeExtraAction.SAME_SIZE,
+            mode = RelativeAlignMode.TO_SELECTION,
+            toMargins = false,
+            pageWidthMm = 210f,
+            pageHeightMm = 297f,
+            marginMm = 10f,
+            allowOverflow = false
+        )
+        sized.forEach { obj ->
+            assertEquals(20f, obj.widthMm, 0.01f)
+            assertEquals(40f, obj.heightMm, 0.01f)
+        }
+    }
+
+    @Test
+    fun dragFrameBudget_twelveImagesSnapMove_staysWellBelow16MsPerFrame() {
+        val images = (1..12).map { i ->
+            sampleObj(
+                id = "img_$i",
+                xMm = ((i - 1) % 3) * 62f + 10f,
+                yMm = ((i - 1) / 3) * 68f + 10f,
+                wMm = 54f,
+                hMm = 60f
+            )
+        }
+        val moving = images.first()
+        val others = images.drop(1)
+
+        // Warmup
+        repeat(20) { step ->
+            PageComposerEngine.computeSnapMove(
+                movingBoundsXMm = 10f + step,
+                movingBoundsYMm = 10f + step,
+                movingWidthMm = moving.widthMm,
+                movingHeightMm = moving.heightMm,
+                otherObjects = others,
+                pageWidthMm = 210f,
+                pageHeightMm = 297f,
+                marginMm = 10f,
+                snapEnabled = true,
+                allowOverflow = false
+            )
+        }
+
+        val frames = 120
+        val startNs = System.nanoTime()
+        for (i in 0 until frames) {
+            PageComposerEngine.computeSnapMove(
+                movingBoundsXMm = 15f + (i % 80),
+                movingBoundsYMm = 18f + (i % 120),
+                movingWidthMm = moving.widthMm,
+                movingHeightMm = moving.heightMm,
+                otherObjects = others,
+                pageWidthMm = 210f,
+                pageHeightMm = 297f,
+                marginMm = 10f,
+                snapEnabled = true,
+                allowOverflow = false
+            )
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        val avgFrameMs = elapsedMs / frames
+        assertTrue("Expected < 2ms per drag snap calculation across 12 images, got $avgFrameMs ms", avgFrameMs < 2.0)
     }
 }

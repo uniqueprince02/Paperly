@@ -120,7 +120,8 @@ object PageComposerExportEngine {
         obj: ComposerImageObject,
         bitmap: Bitmap,
         pxPerMm: Float,
-        dpi: Float
+        dpi: Float,
+        suppressShadow: Boolean = false
     ) {
         if (!obj.isVisible) return
 
@@ -155,8 +156,8 @@ object PageComposerExportEngine {
         canvas.translate(cx, cy)
         canvas.rotate(obj.rotationDegrees)
 
-        // 1. Optional drop shadow under the clipped silhouette
-        if (obj.stroke.shadowEnabled) {
+        // 1. Optional drop shadow under the clipped silhouette (skipped during active pointer drag for 60fps fluidity)
+        if (!suppressShadow && obj.stroke.shadowEnabled) {
             val shadowBlurPx = (obj.stroke.shadowBlurPt * ptToPx).coerceAtLeast(1f)
             val offX = obj.stroke.shadowOffsetXPt * ptToPx
             val offY = obj.stroke.shadowOffsetYPt * ptToPx

@@ -1,13 +1,15 @@
 package com.example.service
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.util.Xml
 import com.example.model.BlockAlignment
 import com.example.model.RichBlock
 import com.example.model.RichBlockType
@@ -15,209 +17,388 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
 import org.w3c.dom.Node
-import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.roundToInt
 
 data class DocxRenderedHtml(
     val html: String,
     val baseUrl: String?,
-    val pageWidthPt: Float = 595f
+    val pageWidthPt: Float = 595f,
+    val pageHeightPt: Float = 842f,
+    val pageCount: Int = 1
 )
 
 class DocxService {
 
-    suspend fun readDocx(file: File): List<RichBlock> = withContext(Dispatchers.IO) {
-        var documentXml: ByteArray? = null
+    suspend fun readDocx(file: File, mediaDir: File? = null): List<RichBlock> = withContext(Dispatchers.IO) {
+        val entries = mutableMapOf<String, ByteArray>()
         ZipInputStream(FileInputStream(file)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                if (entry.name == "word/document.xml") {
-                    documentXml = zis.readBytes()
-                    break
+                if (!entry.isDirectory) {
+                    entries[entry.name] = zis.readBytes()
                 }
                 entry = zis.nextEntry
             }
         }
-        val xmlBytes = documentXml ?: throw IllegalStateException("Invalid DOCX: missing word/document.xml")
-        parseDocumentXml(xmlBytes)
-    }
+        val xmlBytes = entries["word/document.xml"]
+            ?: throw IllegalStateException("Invalid DOCX: missing word/document.xml")
 
-    private fun parseDocumentXml(xmlBytes: ByteArray): List<RichBlock> {
-        val blocks = mutableListOf<RichBlock>()
-        val parser = Xml.newPullParser().apply {
-            setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-            setInput(xmlBytes.inputStream(), "UTF-8")
+        val hasMedia = entries.keys.any { it.startsWith("word/media/", ignoreCase = true) }
+        val resolvedMediaDir = if (hasMedia) {
+            (mediaDir ?: File(
+                System.getProperty("java.io.tmpdir") ?: ".",
+                "paperly_docx_media_${file.nameWithoutExtension}_${file.length()}"
+            )).also { dir ->
+                dir.mkdirs()
+                for ((name, bytes) in entries) {
+                    if (name.startsWith("word/media/", ignoreCase = true)) {
+                        val relPath = name.removePrefix("word/")
+                        val outFile = File(dir, relPath)
+                        outFile.parentFile?.mkdirs()
+                        outFile.writeBytes(bytes)
+                    }
+                }
+            }
+        } else {
+            null
         }
 
-        var inParagraph = false
-        var inRun = false
-        var inTable = false
-        var inTableRow = false
-        var inTableCell = false
+        val relsMap = parseRelationships(entries["word/_rels/document.xml.rels"])
+        val stylesMap = parseStyles(entries["word/styles.xml"])
+        val numberingMap = parseNumbering(entries["word/numbering.xml"])
+        parseDocumentXmlDom(xmlBytes, relsMap, stylesMap, numberingMap, resolvedMediaDir)
+    }
 
-        var pStyle = ""
-        var pAlign = BlockAlignment.START
-        var hasNumPr = false
-        val pText = StringBuilder()
-        var pBold = false
-        var pItalic = false
-        var pUnderline = false
-        var pStrike = false
-        var pColorHex = "#1F1A17"
+    private fun parseDocumentXmlDom(
+        xmlBytes: ByteArray,
+        relsMap: Map<String, DocxRel>,
+        stylesMap: Map<String, DocxStyleDef>,
+        numberingMap: DocxNumberingDef,
+        mediaDir: File?
+    ): List<RichBlock> {
+        val doc = parseDom(xmlBytes)
+        val body = findFirstChild(doc.documentElement, "w:body")
+            ?: return listOf(RichBlock(text = ""))
 
-        val currentTableRows = mutableListOf<MutableList<String>>()
-        var currentRow = mutableListOf<String>()
-        val currentCellText = StringBuilder()
+        val sectPr = findLastChild(body, "w:sectPr")
+        val pgSzEl = sectPr?.let { findFirstChild(it, "w:pgSz") }
+        val pgMarEl = sectPr?.let { findFirstChild(it, "w:pgMar") }
+        val pageWidthPt = (pgSzEl?.getAttribute("w:w")?.toFloatOrNull()?.div(20f) ?: 595f).coerceIn(360f, 1100f)
+        val marginLeftPt = (pgMarEl?.getAttribute("w:left")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
+        val marginRightPt = (pgMarEl?.getAttribute("w:right")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
+        val printableWidthPt = (pageWidthPt - marginLeftPt - marginRightPt).coerceAtLeast(240f)
 
-        var eventType = parser.eventType
-        while (eventType != XmlPullParser.END_DOCUMENT) {
-            val tag = parser.name ?: ""
-            when (eventType) {
-                XmlPullParser.START_TAG -> {
-                    when (tag) {
-                        "w:tbl" -> {
-                            inTable = true
-                            currentTableRows.clear()
+        val ctx = DocxHtmlRenderContext(relsMap = relsMap, stylesMap = stylesMap, numberingMap = numberingMap)
+        val blocks = mutableListOf<RichBlock>()
+
+        fun extractTableRows(tbl: Element): List<List<String>> {
+            val rows = mutableListOf<List<String>>()
+            for (tr in findDirectChildren(tbl, "w:tr")) {
+                val row = mutableListOf<String>()
+                for (tc in findDirectChildren(tr, "w:tc")) {
+                    val cellText = findDirectChildren(tc, "w:p").joinToString(" ") { pEl ->
+                        collectParagraphText(pEl).trim()
+                    }.trim()
+                    row.add(cellText)
+                }
+                if (row.isNotEmpty()) rows.add(row)
+            }
+            return rows
+        }
+
+        fun visitBodyNode(container: Element) {
+            val children = container.childNodes
+            for (i in 0 until children.length) {
+                val el = children.item(i) as? Element ?: continue
+                when (el.tagName) {
+                    "w:tbl" -> {
+                        val rows = extractTableRows(el)
+                        if (rows.isNotEmpty()) {
+                            blocks.add(RichBlock(type = RichBlockType.TABLE, tableRows = rows))
                         }
-                        "w:tr" -> if (inTable) {
-                            inTableRow = true
-                            currentRow = mutableListOf()
-                        }
-                        "w:tc" -> if (inTableRow) {
-                            inTableCell = true
-                            currentCellText.clear()
-                        }
-                        "w:p" -> {
-                            inParagraph = true
-                            pStyle = ""
-                            pAlign = BlockAlignment.START
-                            hasNumPr = false
-                            pText.clear()
-                            pBold = false
-                            pItalic = false
-                            pUnderline = false
-                            pStrike = false
-                            pColorHex = "#1F1A17"
-                        }
-                        "w:pStyle" -> if (inParagraph) {
-                            pStyle = parser.getAttributeValue(null, "w:val").orEmpty()
-                        }
-                        "w:jc" -> if (inParagraph) {
-                            val v = parser.getAttributeValue(null, "w:val").orEmpty()
-                            pAlign = when (v) {
+                    }
+                    "w:sdt" -> {
+                        findFirstChild(el, "w:sdtContent")?.let { visitBodyNode(it) }
+                    }
+                    "mc:AlternateContent" -> {
+                        val choice = findFirstChild(el, "mc:Choice") ?: findFirstChild(el, "mc:Fallback")
+                        if (choice != null) visitBodyNode(choice)
+                    }
+                    "w:p" -> {
+                        val pPr = findFirstChild(el, "w:pPr")
+                        val pStyle = pPr?.let { findFirstChild(it, "w:pStyle") }?.getAttribute("w:val").orEmpty()
+                        val baseStyle = ctx.resolveStyle(pStyle.ifBlank { null })
+                        val align = when (pPr?.let { findFirstChild(it, "w:jc") }?.getAttribute("w:val")?.lowercase()) {
+                            "center" -> BlockAlignment.CENTER
+                            "right", "end" -> BlockAlignment.END
+                            else -> when (baseStyle.align) {
                                 "center" -> BlockAlignment.CENTER
-                                "right", "end" -> BlockAlignment.END
+                                "right" -> BlockAlignment.END
                                 else -> BlockAlignment.START
                             }
                         }
-                        "w:numPr" -> if (inParagraph) hasNumPr = true
-                        "w:r" -> if (inParagraph) inRun = true
-                        "w:b" -> if (inRun) pBold = true
-                        "w:i" -> if (inRun) pItalic = true
-                        "w:u" -> if (inRun) pUnderline = true
-                        "w:strike" -> if (inRun) pStrike = true
-                        "w:color" -> if (inRun) {
-                            val hex = parser.getAttributeValue(null, "w:val").orEmpty()
-                            if (hex.length == 6 && hex != "auto") pColorHex = "#$hex"
-                        }
-                        "w:t" -> if (inRun) {
-                            val textVal = parser.nextText()
-                            if (inTableCell) {
-                                currentCellText.append(textVal)
-                            } else {
-                                pText.append(textVal)
-                            }
-                        }
-                        "w:br" -> if (inRun) {
-                            if (inTableCell) currentCellText.append("\n") else pText.append("\n")
-                        }
-                        "w:tab" -> if (inRun) {
-                            if (inTableCell) currentCellText.append(" ") else pText.append("    ")
-                        }
-                    }
-                }
-                XmlPullParser.END_TAG -> {
-                    when (tag) {
-                        "w:r" -> inRun = false
-                        "w:p" -> {
-                            if (inTableCell) {
-                                if (currentCellText.isNotEmpty()) currentCellText.append(" ")
-                            } else if (inParagraph) {
-                                val type = when {
-                                    pStyle.contains("Heading1", true) || pStyle == "Title" -> RichBlockType.HEADING_1
-                                    pStyle.contains("Heading2", true) -> RichBlockType.HEADING_2
-                                    pStyle.contains("Heading3", true) -> RichBlockType.HEADING_3
-                                    pStyle.contains("Quote", true) -> RichBlockType.BLOCKQUOTE
-                                    hasNumPr -> RichBlockType.BULLET_ITEM
-                                    else -> RichBlockType.PARAGRAPH
+                        val numPr = pPr?.let { findFirstChild(it, "w:numPr") }
+                        val numId = numPr?.let { findFirstChild(it, "w:numId") }?.getAttribute("w:val")
+                        val ilvl = numPr?.let { findFirstChild(it, "w:ilvl") }?.getAttribute("w:val")?.toIntOrNull() ?: 0
+                        val hasNumPr = !numId.isNullOrBlank() && numId != "0"
+                        val isBulletList = hasNumPr && numberingMap.isBullet(numId!!, ilvl)
+                        val hasBottomBorder = pPr?.let { findFirstChild(it, "w:pBdr") }?.let { findFirstChild(it, "w:bottom") } != null
+
+                        val textSb = StringBuilder()
+                        var pBold = baseStyle.bold ?: false
+                        var pItalic = baseStyle.italic ?: false
+                        var pUnderline = baseStyle.underline ?: false
+                        var pStrike = false
+                        var pColorHex = baseStyle.colorHex ?: "#1F1A17"
+                        var pFontFamily = mapCssFontToFamilyName(baseStyle.fontFamilyCss)
+                        var pFontSizeSp = baseStyle.fontSizePt?.roundToInt() ?: 16
+                        var pHighlightHex: String? = null
+                        var pLinkUrl: String? = null
+                        val extractedImages = mutableListOf<RichBlock>()
+
+                        fun processRunElement(r: Element) {
+                            val rPr = findFirstChild(r, "w:rPr")
+                            rPr?.let { rp ->
+                                findFirstChild(rp, "w:b")?.let { b ->
+                                    val v = b.getAttribute("w:val")
+                                    if (v != "0" && !v.equals("false", true)) pBold = true
                                 }
-                                val fontSp = when (type) {
-                                    RichBlockType.HEADING_1 -> 24
-                                    RichBlockType.HEADING_2 -> 20
-                                    RichBlockType.HEADING_3 -> 18
-                                    else -> 16
+                                findFirstChild(rp, "w:i")?.let { itEl ->
+                                    val v = itEl.getAttribute("w:val")
+                                    if (v != "0" && !v.equals("false", true)) pItalic = true
                                 }
-                                blocks.add(
-                                    RichBlock(
-                                        type = type,
-                                        text = pText.toString(),
-                                        isBold = pBold || type == RichBlockType.HEADING_1 || type == RichBlockType.HEADING_2,
-                                        isItalic = pItalic || type == RichBlockType.BLOCKQUOTE,
-                                        isUnderline = pUnderline,
-                                        isStrikethrough = pStrike,
-                                        fontSizeSp = fontSp,
-                                        textColorHex = pColorHex,
-                                        alignment = pAlign
-                                    )
-                                )
+                                findFirstChild(rp, "w:u")?.let { u ->
+                                    val v = u.getAttribute("w:val")
+                                    if (v.isNotBlank() && v != "none") pUnderline = true
+                                }
+                                findFirstChild(rp, "w:strike")?.let { st ->
+                                    val v = st.getAttribute("w:val")
+                                    if (v != "0" && !v.equals("false", true)) pStrike = true
+                                }
+                                findFirstChild(rp, "w:color")?.getAttribute("w:val")?.let(::normalizeHexColor)?.let {
+                                    pColorHex = it
+                                }
+                                findFirstChild(rp, "w:sz")?.getAttribute("w:val")?.toFloatOrNull()?.div(2f)?.roundToInt()?.let {
+                                    pFontSizeSp = it.coerceIn(10, 36)
+                                }
+                                findFirstChild(rp, "w:rFonts")?.let { rf ->
+                                    val ascii = rf.getAttribute("w:ascii").ifBlank { rf.getAttribute("w:hAnsi") }
+                                    if (ascii.isNotBlank()) pFontFamily = mapWordFontToFamilyName(ascii)
+                                }
+                                val hl = findFirstChild(rp, "w:highlight")?.getAttribute("w:val")?.let(::highlightNameToHex)
+                                    ?: findFirstChild(rp, "w:shd")?.getAttribute("w:fill")?.let(::normalizeHexColor)
+                                if (hl != null) pHighlightHex = hl
                             }
-                            inParagraph = false
-                        }
-                        "w:tc" -> {
-                            if (inTableCell) {
-                                currentRow.add(currentCellText.toString().trim())
+
+                            val rChildren = r.childNodes
+                            for (j in 0 until rChildren.length) {
+                                val rc = rChildren.item(j) as? Element ?: continue
+                                when (rc.tagName) {
+                                    "w:t", "w:delText" -> textSb.append(rc.textContent.orEmpty())
+                                    "w:br" -> if (rc.getAttribute("w:type") != "page") textSb.append("\n")
+                                    "w:tab" -> textSb.append("    ")
+                                    "w:drawing", "mc:AlternateContent" -> {
+                                        val drawing = if (rc.tagName == "w:drawing") rc else {
+                                            (findFirstChild(rc, "mc:Choice") ?: findFirstChild(rc, "mc:Fallback"))
+                                                ?.let { findFirstDescendant(it, "w:drawing") }
+                                        }
+                                        val blip = drawing?.let { findFirstDescendant(it, "a:blip") }
+                                        val rId = blip?.getAttribute("r:embed")?.ifBlank { blip.getAttribute("r:link") }
+                                        val rel = rId?.let { relsMap[it] }
+                                        if (rel != null && !rel.isExternal && mediaDir != null) {
+                                            val imgFile = File(mediaDir, rel.target)
+                                            if (imgFile.exists()) {
+                                                val cxPt = findFirstDescendant(drawing, "wp:extent")
+                                                    ?.getAttribute("cx")?.toDoubleOrNull()?.div(12700.0)?.toFloat()
+                                                val widthPct = if (cxPt != null && cxPt > 0f) {
+                                                    ((cxPt / printableWidthPt) * 100f).roundToInt().coerceIn(20, 100)
+                                                } else 85
+                                                val descr = findFirstDescendant(drawing, "wp:docPr")?.getAttribute("descr").orEmpty()
+                                                val isSig = descr.equals("Signature", ignoreCase = true)
+                                                extractedImages.add(
+                                                    RichBlock(
+                                                        type = RichBlockType.IMAGE,
+                                                        text = descr,
+                                                        alignment = align,
+                                                        imagePath = imgFile.absolutePath,
+                                                        imageWidthPercent = widthPct,
+                                                        isSignature = isSig
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    "w:pict" -> {
+                                        val imageData = findFirstDescendant(rc, "v:imagedata")
+                                        val rId = imageData?.getAttribute("r:id")?.ifBlank { imageData.getAttribute("o:relid") }
+                                        val rel = rId?.let { relsMap[it] }
+                                        if (rel != null && !rel.isExternal && mediaDir != null) {
+                                            val imgFile = File(mediaDir, rel.target)
+                                            if (imgFile.exists()) {
+                                                extractedImages.add(
+                                                    RichBlock(
+                                                        type = RichBlockType.IMAGE,
+                                                        alignment = align,
+                                                        imagePath = imgFile.absolutePath,
+                                                        imageWidthPercent = 85
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            inTableCell = false
                         }
-                        "w:tr" -> {
-                            if (inTableRow && currentRow.isNotEmpty()) {
-                                currentTableRows.add(currentRow)
+
+                        val pChildren = el.childNodes
+                        for (j in 0 until pChildren.length) {
+                            val pc = pChildren.item(j) as? Element ?: continue
+                            when (pc.tagName) {
+                                "w:r" -> processRunElement(pc)
+                                "w:hyperlink" -> {
+                                    val rId = pc.getAttribute("r:id")
+                                    val rel = relsMap[rId]
+                                    if (rel != null && rel.isExternal) pLinkUrl = rel.target
+                                    for (k in 0 until pc.childNodes.length) {
+                                        val hr = pc.childNodes.item(k) as? Element ?: continue
+                                        if (hr.tagName == "w:r") processRunElement(hr)
+                                    }
+                                }
+                                "w:sdt" -> {
+                                    findFirstChild(pc, "w:sdtContent")?.let { sdt ->
+                                        for (k in 0 until sdt.childNodes.length) {
+                                            val sr = sdt.childNodes.item(k) as? Element ?: continue
+                                            if (sr.tagName == "w:r") processRunElement(sr)
+                                        }
+                                    }
+                                }
                             }
-                            inTableRow = false
                         }
-                        "w:tbl" -> {
-                            if (inTable && currentTableRows.isNotEmpty()) {
-                                blocks.add(
-                                    RichBlock(
-                                        type = RichBlockType.TABLE,
-                                        tableRows = currentTableRows.map { it.toList() }
-                                    )
-                                )
-                            }
-                            inTable = false
+
+                        blocks.addAll(extractedImages)
+
+                        val rawText = textSb.toString()
+                        if (rawText.isEmpty() && extractedImages.isNotEmpty()) {
+                            continue
                         }
+                        if (rawText.isBlank() && hasBottomBorder) {
+                            blocks.add(RichBlock(type = RichBlockType.HORIZONTAL_RULE))
+                            continue
+                        }
+
+                        val type = when {
+                            pStyle.contains("Heading1", true) || pStyle == "Title" -> RichBlockType.HEADING_1
+                            pStyle.contains("Heading2", true) -> RichBlockType.HEADING_2
+                            pStyle.contains("Heading3", true) -> RichBlockType.HEADING_3
+                            pStyle.contains("Quote", true) -> RichBlockType.BLOCKQUOTE
+                            hasNumPr && isBulletList -> RichBlockType.BULLET_ITEM
+                            hasNumPr && !isBulletList -> RichBlockType.NUMBERED_ITEM
+                            else -> RichBlockType.PARAGRAPH
+                        }
+                        val defaultFontSp = when (type) {
+                            RichBlockType.HEADING_1 -> 24
+                            RichBlockType.HEADING_2 -> 20
+                            RichBlockType.HEADING_3 -> 18
+                            else -> pFontSizeSp
+                        }
+                        blocks.add(
+                            RichBlock(
+                                type = type,
+                                text = rawText,
+                                isBold = pBold || type == RichBlockType.HEADING_1 || type == RichBlockType.HEADING_2,
+                                isItalic = pItalic || type == RichBlockType.BLOCKQUOTE,
+                                isUnderline = pUnderline,
+                                isStrikethrough = pStrike,
+                                fontSizeSp = defaultFontSp,
+                                fontFamilyName = pFontFamily,
+                                textColorHex = pColorHex,
+                                highlightColorHex = pHighlightHex,
+                                alignment = align,
+                                linkUrl = pLinkUrl
+                            )
+                        )
                     }
                 }
             }
-            eventType = parser.next()
         }
 
+        visitBodyNode(body)
         return if (blocks.isEmpty()) listOf(RichBlock(text = "")) else blocks
     }
 
+    private fun collectParagraphText(p: Element): String {
+        val sb = StringBuilder()
+        val nodes = p.getElementsByTagName("w:t")
+        for (i in 0 until nodes.length) {
+            sb.append(nodes.item(i)?.textContent.orEmpty())
+        }
+        return sb.toString()
+    }
+
     suspend fun writeDocx(blocks: List<RichBlock>, outputFile: File): File = withContext(Dispatchers.IO) {
+        data class EmbeddedMedia(
+            val rId: String,
+            val entryName: String,
+            val targetRel: String,
+            val bytes: ByteArray,
+            val cxEmu: Long,
+            val cyEmu: Long,
+            val docPrId: Int,
+            val descr: String
+        )
+
+        val mediaItems = mutableListOf<EmbeddedMedia>()
+        val blockToMedia = mutableMapOf<Int, EmbeddedMedia>()
+        var imgCounter = 1
+        // A4 printable width = (595 - 144) = 451pt = 5,727,700 EMU
+        val maxPrintableEmu = 5_727_700L
+
+        for ((idx, block) in blocks.withIndex()) {
+            if (block.type == RichBlockType.IMAGE && !block.imagePath.isNullOrBlank()) {
+                val imgFile = File(block.imagePath)
+                if (imgFile.exists() && imgFile.length() > 0L) {
+                    val prepared = prepareImageBytesAndSize(imgFile, block.imageRotationDeg)
+                    val ext = prepared.ext
+                    val rId = "rIdImg$imgCounter"
+                    val entryName = "word/media/image_$imgCounter.$ext"
+                    val targetRel = "media/image_$imgCounter.$ext"
+                    val cx = (maxPrintableEmu * block.imageWidthPercent.coerceIn(15, 100)) / 100L
+                    val aspect = (prepared.heightPx.toDouble() / prepared.widthPx.coerceAtLeast(1)).coerceIn(0.18, 2.5)
+                    val cy = (cx * aspect).toLong().coerceAtLeast(300_000L)
+                    val media = EmbeddedMedia(
+                        rId = rId,
+                        entryName = entryName,
+                        targetRel = targetRel,
+                        bytes = prepared.bytes,
+                        cxEmu = cx,
+                        cyEmu = cy,
+                        docPrId = imgCounter,
+                        descr = if (block.isSignature) "Signature" else "Image"
+                    )
+                    mediaItems.add(media)
+                    blockToMedia[idx] = media
+                    imgCounter++
+                }
+            }
+        }
+
         ZipOutputStream(FileOutputStream(outputFile)).use { zos ->
-            fun putXml(path: String, content: String) {
+            fun putEntry(path: String, bytes: ByteArray) {
                 zos.putNextEntry(ZipEntry(path))
-                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.write(bytes)
                 zos.closeEntry()
             }
+
+            fun putXml(path: String, content: String) = putEntry(path, content.toByteArray(Charsets.UTF_8))
 
             putXml(
                 "[Content_Types].xml",
@@ -225,6 +406,10 @@ class DocxService {
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
+  <Default Extension="jpeg" ContentType="image/jpeg"/>
+  <Default Extension="webp" ContentType="image/webp"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>"""
             )
@@ -237,9 +422,44 @@ class DocxService {
 </Relationships>"""
             )
 
+            if (mediaItems.isNotEmpty()) {
+                val relsXml = buildString {
+                    append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+                    append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+                    for (m in mediaItems) {
+                        append("""<Relationship Id="${m.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${m.targetRel}"/>""")
+                    }
+                    append("</Relationships>")
+                }
+                putXml("word/_rels/document.xml.rels", relsXml)
+                for (m in mediaItems) {
+                    putEntry(m.entryName, m.bytes)
+                }
+            }
+
             val bodyXml = buildString {
-                for (block in blocks) {
-                    if (block.type == RichBlockType.TABLE) {
+                for ((idx, block) in blocks.withIndex()) {
+                    val alignXml = when (block.alignment) {
+                        BlockAlignment.CENTER -> "<w:jc w:val=\"center\"/>"
+                        BlockAlignment.END -> "<w:jc w:val=\"right\"/>"
+                        BlockAlignment.START -> ""
+                    }
+                    if (block.type == RichBlockType.IMAGE) {
+                        val media = blockToMedia[idx]
+                        if (media != null) {
+                            append("<w:p><w:pPr>$alignXml</w:pPr><w:r><w:drawing>")
+                            append("<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">")
+                            append("<wp:extent cx=\"${media.cxEmu}\" cy=\"${media.cyEmu}\"/>")
+                            append("<wp:docPr id=\"${media.docPrId}\" name=\"Picture ${media.docPrId}\" descr=\"${escapeXml(media.descr)}\"/>")
+                            append("<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">")
+                            append("<pic:pic>")
+                            append("<pic:nvPicPr><pic:cNvPr id=\"${media.docPrId}\" name=\"${escapeXml(media.targetRel)}\"/><pic:cNvPicPr/></pic:nvPicPr>")
+                            append("<pic:blipFill><a:blip r:embed=\"${media.rId}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>")
+                            append("<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${media.cxEmu}\" cy=\"${media.cyEmu}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>")
+                            append("</pic:pic></a:graphicData></a:graphic>")
+                            append("</wp:inline></w:drawing></w:r></w:p>")
+                        }
+                    } else if (block.type == RichBlockType.TABLE) {
                         append("<w:tbl><w:tblPr><w:tblBorders>")
                         append("<w:top w:val=\"single\" w:sz=\"4\" w:color=\"CCCCCC\"/>")
                         append("<w:bottom w:val=\"single\" w:sz=\"4\" w:color=\"CCCCCC\"/>")
@@ -259,11 +479,6 @@ class DocxService {
                     } else if (block.type == RichBlockType.HORIZONTAL_RULE) {
                         append("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:color=\"C4501B\"/></w:pBdr></w:pPr></w:p>")
                     } else {
-                        val alignXml = when (block.alignment) {
-                            BlockAlignment.CENTER -> "<w:jc w:val=\"center\"/>"
-                            BlockAlignment.END -> "<w:jc w:val=\"right\"/>"
-                            BlockAlignment.START -> ""
-                        }
                         val styleXml = when (block.type) {
                             RichBlockType.HEADING_1 -> "<w:pStyle w:val=\"Heading1\"/>"
                             RichBlockType.HEADING_2 -> "<w:pStyle w:val=\"Heading2\"/>"
@@ -273,18 +488,24 @@ class DocxService {
                         }
                         val prefix = when (block.type) {
                             RichBlockType.BULLET_ITEM -> "• "
-                            RichBlockType.NUMBERED_ITEM -> "1. "
+                            RichBlockType.NUMBERED_ITEM -> "${idx + 1}. "
                             else -> ""
                         }
                         val cleanColor = block.textColorHex.removePrefix("#").takeIf { it.length == 6 } ?: "1F1A17"
+                        val cleanHighlight = block.highlightColorHex?.removePrefix("#")?.takeIf { it.length == 6 }
+                        val wordFont = familyNameToWordFont(block.fontFamilyName)
                         val szHalfPt = (block.fontSizeSp * 2).coerceIn(16, 96)
                         val rPr = buildString {
+                            append("<w:rFonts w:ascii=\"$wordFont\" w:hAnsi=\"$wordFont\" w:cs=\"$wordFont\"/>")
                             if (block.isBold || block.type == RichBlockType.HEADING_1 || block.type == RichBlockType.HEADING_2) append("<w:b/>")
                             if (block.isItalic || block.type == RichBlockType.BLOCKQUOTE) append("<w:i/>")
                             if (block.isUnderline) append("<w:u w:val=\"single\"/>")
                             if (block.isStrikethrough) append("<w:strike/>")
                             append("<w:color w:val=\"$cleanColor\"/>")
                             append("<w:sz w:val=\"$szHalfPt\"/>")
+                            if (cleanHighlight != null) {
+                                append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"$cleanHighlight\"/>")
+                            }
                         }
                         append("<w:p><w:pPr>$styleXml$alignXml</w:pPr>")
                         append("<w:r><w:rPr>$rPr</w:rPr><w:t xml:space=\"preserve\">${escapeXml(prefix + block.text)}</w:t></w:r>")
@@ -299,10 +520,10 @@ class DocxService {
             putXml(
                 "word/document.xml",
                 """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
   <w:body>
     $bodyXml
-    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr>
   </w:body>
 </w:document>"""
             )
@@ -332,6 +553,28 @@ class DocxService {
 
         for ((index, block) in blocks.withIndex()) {
             when (block.type) {
+                RichBlockType.IMAGE -> {
+                    val imgFile = block.imagePath?.let { File(it) }?.takeIf { it.exists() }
+                    if (imgFile != null) {
+                        val rawBmp = BitmapFactory.decodeFile(imgFile.absolutePath)
+                        if (rawBmp != null) {
+                            val bmp = rotateBitmapIfNeeded(rawBmp, block.imageRotationDeg)
+                            val targetW = (contentWidth * (block.imageWidthPercent.coerceIn(20, 100) / 100f))
+                            val targetH = (targetW * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))).coerceIn(24f, 480f)
+                            ensureSpace(targetH + 12f)
+                            val startX = when (block.alignment) {
+                                BlockAlignment.CENTER -> margin + (contentWidth - targetW) / 2f
+                                BlockAlignment.END -> margin + (contentWidth - targetW)
+                                BlockAlignment.START -> margin.toFloat()
+                            }
+                            val dest = android.graphics.RectF(startX, y, startX + targetW, y + targetH)
+                            page.canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+                            if (bmp !== rawBmp) bmp.recycle()
+                            rawBmp.recycle()
+                            y += targetH + 12f
+                        }
+                    }
+                }
                 RichBlockType.HORIZONTAL_RULE -> {
                     ensureSpace(20f)
                     val linePaint = Paint().apply {
@@ -380,9 +623,9 @@ class DocxService {
                     }
                     val tp = TextPaint().apply {
                         isAntiAlias = true
-                        textSize = block.fontSizeSp.toFloat().coerceIn(11f, 28f)
+                        textSize = block.fontSizeSp.toFloat().coerceIn(10f, 34f)
                         color = runCatching { Color.parseColor(block.textColorHex) }.getOrDefault(Color.parseColor("#1F1A17"))
-                        typeface = Typeface.create(Typeface.SERIF, styleFlags)
+                        typeface = Typeface.create(familyNameToTypeface(block.fontFamilyName), styleFlags)
                         isUnderlineText = block.isUnderline
                         isStrikeThruText = block.isStrikethrough
                     }
@@ -403,6 +646,12 @@ class DocxService {
                     ensureSpace(staticLayout.height.toFloat() + 8f)
                     page.canvas.save()
                     page.canvas.translate((margin + indent).toFloat(), y)
+                    block.highlightColorHex?.let { hlHex ->
+                        runCatching { Color.parseColor(hlHex) }.getOrNull()?.let { hlColor ->
+                            val hlPaint = Paint().apply { color = hlColor }
+                            page.canvas.drawRect(-2f, 0f, (contentWidth - indent + 2).toFloat(), staticLayout.height.toFloat(), hlPaint)
+                        }
+                    }
                     if (block.type == RichBlockType.BLOCKQUOTE) {
                         val bar = Paint().apply { color = Color.parseColor("#C4501B"); strokeWidth = 3f }
                         page.canvas.drawLine(-12f, 2f, -12f, staticLayout.height.toFloat(), bar)
@@ -427,14 +676,22 @@ class DocxService {
         append("table{border-collapse:collapse;width:100%;margin:16px 0;}td{border:1px solid #ddd;padding:8px;}")
         append("</style></head><body>\n")
         for ((idx, b) in blocks.withIndex()) {
+            val fontCss = familyNameToCssFont(b.fontFamilyName)
+            val colorCss = b.textColorHex.takeIf { it.startsWith("#") && it.length == 7 } ?: "#1F1A17"
+            val hlCss = b.highlightColorHex?.let { "background-color:$it;padding:2px 4px;" }.orEmpty()
+            val pStyle = "font-family:$fontCss;color:$colorCss;font-size:${b.fontSizeSp}px;$hlCss"
             when (b.type) {
-                RichBlockType.HEADING_1 -> append("<h1>${escapeHtml(b.text)}</h1>\n")
-                RichBlockType.HEADING_2 -> append("<h2>${escapeHtml(b.text)}</h2>\n")
-                RichBlockType.HEADING_3 -> append("<h3>${escapeHtml(b.text)}</h3>\n")
-                RichBlockType.BLOCKQUOTE -> append("<blockquote>${escapeHtml(b.text)}</blockquote>\n")
+                RichBlockType.IMAGE -> if (!b.imagePath.isNullOrBlank()) {
+                    val rot = if (b.imageRotationDeg % 360 != 0) "transform:rotate(${b.imageRotationDeg}deg);" else ""
+                    append("<div style=\"margin:12px 0;\"><img src=\"file://${escapeHtml(b.imagePath)}\" style=\"width:${b.imageWidthPercent}%;height:auto;$rot\" alt=\"Document image\"/></div>\n")
+                }
+                RichBlockType.HEADING_1 -> append("<h1 style=\"$pStyle\">${escapeHtml(b.text)}</h1>\n")
+                RichBlockType.HEADING_2 -> append("<h2 style=\"$pStyle\">${escapeHtml(b.text)}</h2>\n")
+                RichBlockType.HEADING_3 -> append("<h3 style=\"$pStyle\">${escapeHtml(b.text)}</h3>\n")
+                RichBlockType.BLOCKQUOTE -> append("<blockquote style=\"$pStyle\">${escapeHtml(b.text)}</blockquote>\n")
                 RichBlockType.HORIZONTAL_RULE -> append("<hr/>\n")
-                RichBlockType.BULLET_ITEM -> append("<ul><li>${escapeHtml(b.text)}</li></ul>\n")
-                RichBlockType.NUMBERED_ITEM -> append("<ol start=\"${idx + 1}\"><li>${escapeHtml(b.text)}</li></ol>\n")
+                RichBlockType.BULLET_ITEM -> append("<ul style=\"$pStyle\"><li>${escapeHtml(b.text)}</li></ul>\n")
+                RichBlockType.NUMBERED_ITEM -> append("<ol style=\"$pStyle\" start=\"${idx + 1}\"><li>${escapeHtml(b.text)}</li></ol>\n")
                 RichBlockType.TABLE -> {
                     append("<table>")
                     for (row in b.tableRows) {
@@ -451,7 +708,7 @@ class DocxService {
                     if (b.isUnderline) content = "<u>$content</u>"
                     if (b.isStrikethrough) content = "<s>$content</s>"
                     if (!b.linkUrl.isNullOrBlank()) content += " <a href=\"${escapeHtml(b.linkUrl)}\">${escapeHtml(b.linkUrl)}</a>"
-                    append("<p>$content</p>\n")
+                    append("<p style=\"$pStyle\">$content</p>\n")
                 }
             }
         }
@@ -461,6 +718,7 @@ class DocxService {
     fun exportToMarkdown(blocks: List<RichBlock>): String = buildString {
         blocks.forEachIndexed { idx, b ->
             when (b.type) {
+                RichBlockType.IMAGE -> append(if (b.isSignature) "[Signature]\n\n" else "[Image]\n\n")
                 RichBlockType.HEADING_1 -> append("# ${b.text}\n\n")
                 RichBlockType.HEADING_2 -> append("## ${b.text}\n\n")
                 RichBlockType.HEADING_3 -> append("### ${b.text}\n\n")
@@ -489,6 +747,7 @@ class DocxService {
 
     fun exportToPlainText(blocks: List<RichBlock>): String = blocks.joinToString("\n\n") { b ->
         when (b.type) {
+            RichBlockType.IMAGE -> if (b.isSignature) "[Signature]" else "[Image]"
             RichBlockType.HORIZONTAL_RULE -> "--------"
             RichBlockType.TABLE -> b.tableRows.joinToString("\n") { it.joinToString("\t") }
             RichBlockType.BULLET_ITEM -> "• ${b.text}"
@@ -515,7 +774,6 @@ class DocxService {
         val docXml = entries["word/document.xml"]
             ?: throw IllegalStateException("Invalid DOCX: missing word/document.xml")
 
-        // Extract media files cleanly for WebView file:// access
         if (mediaDir.exists()) mediaDir.deleteRecursively()
         mediaDir.mkdirs()
         for ((name, bytes) in entries) {
@@ -533,17 +791,18 @@ class DocxService {
 
         val doc = parseDom(docXml)
         val body = findFirstChild(doc.documentElement, "w:body")
-            ?: return@withContext renderBlocksToHtmlDocument(readDocx(file))
+            ?: return@withContext renderBlocksToHtmlDocument(readDocx(file, mediaDir), fitLandscape)
 
         val sectPr = findLastChild(body, "w:sectPr")
         val pgSzEl = sectPr?.let { findFirstChild(it, "w:pgSz") }
         val pgMarEl = sectPr?.let { findFirstChild(it, "w:pgMar") }
 
-        val pageWidthPt = (pgSzEl?.getAttribute("w:w")?.toFloatOrNull()?.div(20f) ?: 595f).coerceIn(360f, 1100f)
-        val marginTopPt = (pgMarEl?.getAttribute("w:top")?.toFloatOrNull()?.div(20f) ?: 28f).coerceIn(0f, 96f)
-        val marginRightPt = (pgMarEl?.getAttribute("w:right")?.toFloatOrNull()?.div(20f) ?: 28f).coerceIn(0f, 96f)
-        val marginBottomPt = (pgMarEl?.getAttribute("w:bottom")?.toFloatOrNull()?.div(20f) ?: 28f).coerceIn(0f, 96f)
-        val marginLeftPt = (pgMarEl?.getAttribute("w:left")?.toFloatOrNull()?.div(20f) ?: 28f).coerceIn(0f, 96f)
+        val pageWidthPt = (pgSzEl?.getAttribute("w:w")?.toFloatOrNull()?.div(20f) ?: 595f).coerceIn(360f, 1200f)
+        val pageHeightPt = (pgSzEl?.getAttribute("w:h")?.toFloatOrNull()?.div(20f) ?: 842f).coerceIn(400f, 1600f)
+        val marginTopPt = (pgMarEl?.getAttribute("w:top")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
+        val marginRightPt = (pgMarEl?.getAttribute("w:right")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
+        val marginBottomPt = (pgMarEl?.getAttribute("w:bottom")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
+        val marginLeftPt = (pgMarEl?.getAttribute("w:left")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
 
         val ctx = DocxHtmlRenderContext(
             relsMap = relsMap,
@@ -551,37 +810,27 @@ class DocxService {
             numberingMap = numberingMap
         )
 
-        val renderedBody = renderContainerChildren(body, ctx)
-        val pageMaxWidthPx = if (fitLandscape) "100%" else "${(pageWidthPt * 1.333f).toInt()}px"
-
-        val html = buildString {
-            append("<!DOCTYPE html><html><head><meta charset=\"UTF-8\">")
-            append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes\"/>")
-            append("<style>")
-            append("*{box-sizing:border-box;}")
-            append("html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,sans-serif;-webkit-text-size-adjust:100%;}")
-            append(".page-wrap{padding:12px 6px 24px 6px;display:flex;justify-content:center;}")
-            append(".docx-page{width:100%;max-width:$pageMaxWidthPx;background:#FFFFFF;color:#1F1A17;")
-            append("padding:${marginTopPt}pt ${marginRightPt}pt ${marginBottomPt}pt ${marginLeftPt}pt;")
-            append("border-radius:4px;box-shadow:0 6px 24px rgba(0,0,0,0.22);overflow-wrap:anywhere;}")
-            append("p{margin:0 0 4pt 0;line-height:1.35;font-size:${ctx.defaultFontPt}pt;color:${ctx.defaultColorHex};}")
-            append("table{border-collapse:collapse;width:100%;table-layout:fixed;margin:0;}")
-            append("td{vertical-align:top;overflow-wrap:anywhere;word-break:break-word;}")
-            append(".li-row{display:flex;align-items:flex-start;margin:0 0 2.5pt 0;line-height:1.35;}")
-            append(".li-marker{flex:0 0 auto;min-width:13pt;display:inline-block;}")
-            append(".li-body{flex:1 1 auto;min-width:0;}")
-            append("a{color:#1B5E9E;text-decoration:underline;}")
-            append("img{max-width:100%;height:auto;vertical-align:middle;}")
-            append("</style></head><body>")
-            append("<div class=\"page-wrap\"><div class=\"docx-page\">")
-            append(renderedBody)
-            append("</div></div></body></html>")
-        }
+        val pageBodies = renderBodyPages(body, ctx)
+        val html = buildPagedDocumentHtml(
+            pageBodies = pageBodies,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            marginTopPt = marginTopPt,
+            marginRightPt = marginRightPt,
+            marginBottomPt = marginBottomPt,
+            marginLeftPt = marginLeftPt,
+            defaultFontPt = ctx.defaultFontPt,
+            defaultColorHex = ctx.defaultColorHex,
+            defaultFontFamilyCss = ctx.defaultFontCss,
+            fitLandscape = fitLandscape
+        )
 
         DocxRenderedHtml(
             html = html,
             baseUrl = "file://${mediaDir.absolutePath}/",
-            pageWidthPt = pageWidthPt
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            pageCount = pageBodies.size.coerceAtLeast(1)
         )
     }
 
@@ -589,7 +838,7 @@ class DocxService {
         blocks: List<RichBlock>,
         fitLandscape: Boolean = false
     ): DocxRenderedHtml {
-        val maxW = if (fitLandscape) "100%" else "794px"
+        var hasLocalImages = false
         val bodyHtml = buildString {
             for ((idx, b) in blocks.withIndex()) {
                 val align = when (b.alignment) {
@@ -598,23 +847,37 @@ class DocxService {
                     BlockAlignment.START -> "left"
                 }
                 val color = b.textColorHex.takeIf { it.startsWith("#") && it.length == 7 } ?: "#1F1A17"
+                val fontCss = familyNameToCssFont(b.fontFamilyName)
                 val dec = buildList {
                     if (b.isUnderline) add("underline")
                     if (b.isStrikethrough) add("line-through")
                 }.joinToString(" ").ifEmpty { "none" }
-                val style = "text-align:$align;color:$color;font-size:${b.fontSizeSp}px;" +
+                val hlStyle = b.highlightColorHex?.takeIf { it.startsWith("#") && it.length == 7 }
+                    ?.let { "background-color:$it;padding:1pt 4pt;border-radius:3pt;" }.orEmpty()
+                val style = "text-align:$align;color:$color;font-family:$fontCss;font-size:${b.fontSizeSp}px;" +
                     (if (b.isBold) "font-weight:700;" else "") +
                     (if (b.isItalic) "font-style:italic;" else "") +
-                    "text-decoration:$dec;"
+                    "text-decoration:$dec;$hlStyle"
 
                 when (b.type) {
-                    RichBlockType.HEADING_1 -> append("<h1 style=\"margin:8pt 0 6pt 0;font-size:22pt;border-bottom:1.2px solid #222;padding-bottom:3pt;text-align:$align;\">${escapeHtml(b.text)}</h1>")
-                    RichBlockType.HEADING_2 -> append("<h2 style=\"margin:7pt 0 5pt 0;font-size:17pt;border-bottom:1px solid #444;padding-bottom:2pt;text-align:$align;\">${escapeHtml(b.text)}</h2>")
-                    RichBlockType.HEADING_3 -> append("<h3 style=\"margin:6pt 0 4pt 0;font-size:14pt;text-align:$align;\">${escapeHtml(b.text)}</h3>")
-                    RichBlockType.BLOCKQUOTE -> append("<blockquote style=\"margin:6pt 0;padding-left:10pt;border-left:3px solid #C4501B;color:#444;\">${escapeHtml(b.text)}</blockquote>")
+                    RichBlockType.IMAGE -> {
+                        val path = b.imagePath
+                        if (!path.isNullOrBlank()) {
+                            hasLocalImages = true
+                            val src = if (path.startsWith("file://") || path.startsWith("http")) path else "file://$path"
+                            val rot = if (b.imageRotationDeg % 360 != 0) "transform:rotate(${b.imageRotationDeg}deg);" else ""
+                            append("<div style=\"text-align:$align;margin:8pt 0;\">")
+                            append("<img src=\"${escapeHtml(src)}\" style=\"width:${b.imageWidthPercent.coerceIn(15, 100)}%;max-width:100%;height:auto;display:inline-block;$rot\" alt=\"${if (b.isSignature) "Signature" else "Document image"}\"/>")
+                            append("</div>")
+                        }
+                    }
+                    RichBlockType.HEADING_1 -> append("<h1 style=\"margin:8pt 0 6pt 0;font-family:$fontCss;font-size:22pt;color:$color;border-bottom:1.2px solid #222;padding-bottom:3pt;text-align:$align;$hlStyle\">${escapeHtml(b.text)}</h1>")
+                    RichBlockType.HEADING_2 -> append("<h2 style=\"margin:7pt 0 5pt 0;font-family:$fontCss;font-size:17pt;color:$color;border-bottom:1px solid #444;padding-bottom:2pt;text-align:$align;$hlStyle\">${escapeHtml(b.text)}</h2>")
+                    RichBlockType.HEADING_3 -> append("<h3 style=\"margin:6pt 0 4pt 0;font-family:$fontCss;font-size:14pt;color:$color;text-align:$align;$hlStyle\">${escapeHtml(b.text)}</h3>")
+                    RichBlockType.BLOCKQUOTE -> append("<blockquote style=\"margin:6pt 0;padding-left:10pt;border-left:3px solid #C4501B;font-family:$fontCss;color:$color;$hlStyle\">${escapeHtml(b.text)}</blockquote>")
                     RichBlockType.HORIZONTAL_RULE -> append("<hr style=\"border:none;border-top:1.5px solid #C4501B;margin:8pt 0;\"/>")
-                    RichBlockType.BULLET_ITEM -> append("<div class=\"li-row\"><span class=\"li-marker\">•</span><div class=\"li-body\" style=\"$style\">${escapeHtml(b.text)}</div></div>")
-                    RichBlockType.NUMBERED_ITEM -> append("<div class=\"li-row\"><span class=\"li-marker\">${idx + 1}.</span><div class=\"li-body\" style=\"$style\">${escapeHtml(b.text)}</div></div>")
+                    RichBlockType.BULLET_ITEM -> append("<div class=\"li-row\"><span class=\"li-marker\" style=\"color:$color;\">•</span><div class=\"li-body\" style=\"$style\">${escapeHtml(b.text)}</div></div>")
+                    RichBlockType.NUMBERED_ITEM -> append("<div class=\"li-row\"><span class=\"li-marker\" style=\"color:$color;\">${idx + 1}.</span><div class=\"li-body\" style=\"$style\">${escapeHtml(b.text)}</div></div>")
                     RichBlockType.TABLE -> {
                         append("<table style=\"border-collapse:collapse;width:100%;margin:8pt 0;\">")
                         for (row in b.tableRows) {
@@ -636,20 +899,100 @@ class DocxService {
                 }
             }
         }
-        val html = """
-            <!DOCTYPE html><html><head><meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes"/>
-            <style>
-            *{box-sizing:border-box;}
-            html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,sans-serif;}
-            .page-wrap{padding:12px 6px 24px 6px;display:flex;justify-content:center;}
-            .docx-page{width:100%;max-width:$maxW;background:#FFFFFF;color:#1F1A17;padding:28pt;border-radius:4px;box-shadow:0 6px 24px rgba(0,0,0,0.22);overflow-wrap:anywhere;}
-            .li-row{display:flex;align-items:flex-start;margin:0 0 4pt 0;line-height:1.4;}
-            .li-marker{flex:0 0 auto;min-width:14pt;}
-            .li-body{flex:1 1 auto;min-width:0;}
-            </style></head><body><div class="page-wrap"><div class="docx-page">$bodyHtml</div></div></body></html>
-        """.trimIndent()
-        return DocxRenderedHtml(html = html, baseUrl = null, pageWidthPt = 595f)
+        val html = buildPagedDocumentHtml(
+            pageBodies = listOf(bodyHtml),
+            pageWidthPt = 595f,
+            pageHeightPt = 842f,
+            marginTopPt = 54f,
+            marginRightPt = 54f,
+            marginBottomPt = 54f,
+            marginLeftPt = 54f,
+            defaultFontPt = 11f,
+            defaultColorHex = "#1F1A17",
+            defaultFontFamilyCss = "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,sans-serif",
+            fitLandscape = fitLandscape
+        )
+        return DocxRenderedHtml(
+            html = html,
+            baseUrl = if (hasLocalImages) "file:///" else null,
+            pageWidthPt = 595f,
+            pageHeightPt = 842f,
+            pageCount = 1
+        )
+    }
+
+    private fun buildPagedDocumentHtml(
+        pageBodies: List<String>,
+        pageWidthPt: Float,
+        pageHeightPt: Float,
+        marginTopPt: Float,
+        marginRightPt: Float,
+        marginBottomPt: Float,
+        marginLeftPt: Float,
+        defaultFontPt: Float,
+        defaultColorHex: String,
+        defaultFontFamilyCss: String,
+        fitLandscape: Boolean
+    ): String {
+        val pageWidthPx = (pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
+        val pageHeightPx = (pageHeightPt * 96f / 72f).roundToInt().coerceAtLeast(640)
+        val viewportMeta = if (fitLandscape) {
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes\"/>"
+        } else {
+            "<meta name=\"viewport\" content=\"width=${pageWidthPx + 24}, initial-scale=1.0, minimum-scale=0.25, maximum-scale=5.0, user-scalable=yes\"/>"
+        }
+        val pageSizeCss = if (fitLandscape) {
+            "width:100%;max-width:100%;min-height:auto;"
+        } else {
+            "width:${pageWidthPx}px;min-height:${pageHeightPx}px;"
+        }
+        val showCornerMarks = !fitLandscape &&
+            marginTopPt >= 14f && marginRightPt >= 14f && marginBottomPt >= 14f && marginLeftPt >= 14f
+        val armPt = 18f
+        val tlTop = (marginTopPt - armPt).coerceAtLeast(4f)
+        val tlLeft = (marginLeftPt - armPt).coerceAtLeast(4f)
+        val trRight = (marginRightPt - armPt).coerceAtLeast(4f)
+        val blBottom = (marginBottomPt - armPt).coerceAtLeast(4f)
+
+        return buildString {
+            append("<!DOCTYPE html><html><head><meta charset=\"UTF-8\">")
+            append(viewportMeta)
+            append("<style>")
+            append("*{box-sizing:border-box;}")
+            append("html,body{margin:0;padding:0;background:transparent;font-family:$defaultFontFamilyCss;-webkit-text-size-adjust:100%;}")
+            append(".page-wrap{padding:14px 12px 24px 12px;display:flex;flex-direction:column;align-items:center;gap:16px;}")
+            append(".docx-page{position:relative;$pageSizeCss;background:#FFFFFF;color:#1F1A17;")
+            append("padding:${marginTopPt}pt ${marginRightPt}pt ${marginBottomPt}pt ${marginLeftPt}pt;")
+            append("border:1px solid #BDBDBD;border-radius:2px;box-shadow:0 6px 24px rgba(0,0,0,0.24);overflow-wrap:anywhere;}")
+            if (showCornerMarks) {
+                append(".crop-mark{position:absolute;width:${armPt}pt;height:${armPt}pt;pointer-events:none;}")
+                append(".crop-tl{top:${tlTop}pt;left:${tlLeft}pt;border-right:1.2px solid #C8C8C8;border-bottom:1.2px solid #C8C8C8;}")
+                append(".crop-tr{top:${tlTop}pt;right:${trRight}pt;border-left:1.2px solid #C8C8C8;border-bottom:1.2px solid #C8C8C8;}")
+                append(".crop-bl{bottom:${blBottom}pt;left:${tlLeft}pt;border-right:1.2px solid #C8C8C8;border-top:1.2px solid #C8C8C8;}")
+                append(".crop-br{bottom:${blBottom}pt;right:${trRight}pt;border-left:1.2px solid #C8C8C8;border-top:1.2px solid #C8C8C8;}")
+            }
+            append("p{margin:0 0 4pt 0;line-height:1.35;font-size:${defaultFontPt}pt;color:$defaultColorHex;}")
+            append("table{border-collapse:collapse;width:100%;table-layout:fixed;margin:0;}")
+            append("td{vertical-align:top;overflow-wrap:anywhere;word-break:break-word;}")
+            append(".li-row{display:flex;align-items:flex-start;margin:0 0 2.5pt 0;line-height:1.35;}")
+            append(".li-marker{flex:0 0 auto;min-width:14pt;display:inline-block;}")
+            append(".li-body{flex:1 1 auto;min-width:0;}")
+            append("a{color:#1B5E9E;text-decoration:underline;}")
+            append("img{max-width:100%;height:auto;vertical-align:middle;}")
+            append("</style></head><body><div class=\"page-wrap\">")
+            for (pageContent in pageBodies.ifEmpty { listOf("") }) {
+                append("<div class=\"docx-page\">")
+                if (showCornerMarks) {
+                    append("<div class=\"crop-mark crop-tl\"></div>")
+                    append("<div class=\"crop-mark crop-tr\"></div>")
+                    append("<div class=\"crop-mark crop-bl\"></div>")
+                    append("<div class=\"crop-mark crop-br\"></div>")
+                }
+                append(pageContent)
+                append("</div>")
+            }
+            append("</div></body></html>")
+        }
     }
 
     private data class DocxRel(val target: String, val isExternal: Boolean)
@@ -658,6 +1001,7 @@ class DocxService {
         val basedOn: String? = null,
         val fontSizePt: Float? = null,
         val colorHex: String? = null,
+        val fontFamilyCss: String? = null,
         val bold: Boolean? = null,
         val italic: Boolean? = null,
         val underline: Boolean? = null,
@@ -685,8 +1029,10 @@ class DocxService {
         val numberingMap: DocxNumberingDef,
         val listCounters: MutableMap<String, Int> = mutableMapOf()
     ) {
-        val defaultFontPt: Float = stylesMap["__docDefault__"]?.fontSizePt ?: 10.5f
+        val defaultFontPt: Float = stylesMap["__docDefault__"]?.fontSizePt ?: 11f
         val defaultColorHex: String = stylesMap["__docDefault__"]?.colorHex ?: "#1F1A17"
+        val defaultFontCss: String = stylesMap["__docDefault__"]?.fontFamilyCss
+            ?: "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif"
 
         fun resolveStyle(styleId: String?): DocxStyleDef {
             if (styleId.isNullOrBlank()) return stylesMap["__docDefault__"] ?: DocxStyleDef()
@@ -704,6 +1050,7 @@ class DocxService {
                 merged = DocxStyleDef(
                     fontSizePt = s.fontSizePt ?: merged.fontSizePt,
                     colorHex = s.colorHex ?: merged.colorHex,
+                    fontFamilyCss = s.fontFamilyCss ?: merged.fontFamilyCss,
                     bold = s.bold ?: merged.bold,
                     italic = s.italic ?: merged.italic,
                     underline = s.underline ?: merged.underline,
@@ -776,6 +1123,10 @@ class DocxService {
     private fun extractStyleDef(basedOn: String?, pPr: Element?, rPr: Element?): DocxStyleDef {
         val sz = rPr?.let { findFirstChild(it, "w:sz") }?.getAttribute("w:val")?.toFloatOrNull()?.div(2f)
         val col = rPr?.let { findFirstChild(it, "w:color") }?.getAttribute("w:val")?.let(::normalizeHexColor)
+        val fontFamilyCss = rPr?.let { findFirstChild(it, "w:rFonts") }?.let { rf ->
+            val ascii = rf.getAttribute("w:ascii").ifBlank { rf.getAttribute("w:hAnsi") }
+            wordFontToCssFallback(ascii)
+        }
         val bold = rPr?.let { findFirstChild(it, "w:b") }?.let { b ->
             val v = b.getAttribute("w:val")
             v != "0" && !v.equals("false", ignoreCase = true)
@@ -800,6 +1151,7 @@ class DocxService {
             basedOn = basedOn,
             fontSizePt = sz,
             colorHex = col,
+            fontFamilyCss = fontFamilyCss,
             bold = bold,
             italic = italic,
             underline = underline,
@@ -845,6 +1197,75 @@ class DocxService {
             }
         }
         return DocxNumberingDef(abstractNums = absMap, numToAbstract = numToAbs)
+    }
+
+    private fun renderBodyPages(body: Element, ctx: DocxHtmlRenderContext): List<String> {
+        val pages = mutableListOf<String>()
+        var currentPage = StringBuilder()
+
+        fun flushPageIfNonEmpty() {
+            if (currentPage.isNotBlank()) {
+                pages.add(currentPage.toString())
+                currentPage = StringBuilder()
+            }
+        }
+
+        fun paragraphHasBreakBefore(p: Element): Boolean {
+            val pPr = findFirstChild(p, "w:pPr")
+            if (pPr != null && findFirstChild(pPr, "w:pageBreakBefore") != null) return true
+            val firstRun = findFirstChild(p, "w:r") ?: return false
+            val rc = findFirstChild(firstRun, "w:lastRenderedPageBreak")
+            if (rc != null) return true
+            return false
+        }
+
+        fun paragraphContainsExplicitPageBreak(p: Element): Boolean {
+            val brs = p.getElementsByTagName("w:br")
+            for (i in 0 until brs.length) {
+                val br = brs.item(i) as? Element ?: continue
+                if (br.getAttribute("w:type").equals("page", ignoreCase = true)) return true
+            }
+            return false
+        }
+
+        fun visitTopLevel(parent: Element) {
+            val children = parent.childNodes
+            for (i in 0 until children.length) {
+                val child = children.item(i) as? Element ?: continue
+                when (child.tagName) {
+                    "w:p" -> {
+                        val hasBreakBefore = paragraphHasBreakBefore(child)
+                        val hasExplicitBreak = paragraphContainsExplicitPageBreak(child)
+                        if (hasBreakBefore) {
+                            flushPageIfNonEmpty()
+                        }
+                        val rendered = renderParagraph(child, ctx)
+                        val isPureBreakPara = hasExplicitBreak &&
+                            collectParagraphText(child).isBlank() &&
+                            findFirstDescendant(child, "w:drawing") == null &&
+                            findFirstDescendant(child, "w:pict") == null
+                        if (!isPureBreakPara) {
+                            currentPage.append(rendered)
+                        }
+                        if (hasExplicitBreak) {
+                            flushPageIfNonEmpty()
+                        }
+                    }
+                    "w:tbl" -> currentPage.append(renderTable(child, ctx))
+                    "w:sdt" -> findFirstChild(child, "w:sdtContent")?.let { visitTopLevel(it) }
+                    "mc:AlternateContent" -> {
+                        val choice = findFirstChild(child, "mc:Choice") ?: findFirstChild(child, "mc:Fallback")
+                        if (choice != null) visitTopLevel(choice)
+                    }
+                }
+            }
+        }
+
+        visitTopLevel(body)
+        if (currentPage.isNotBlank() || pages.isEmpty()) {
+            pages.add(currentPage.toString())
+        }
+        return pages
     }
 
     private fun renderContainerChildren(parent: Element, ctx: DocxHtmlRenderContext): String {
@@ -1149,11 +1570,16 @@ class DocxService {
             ?: pBase.fontSizePt ?: ctx.defaultFontPt
         val colorHex = rPr?.let { findFirstChild(it, "w:color") }?.getAttribute("w:val")?.let(::normalizeHexColor)
             ?: pBase.colorHex ?: ctx.defaultColorHex
+        val fontFamilyCss = rPr?.let { findFirstChild(it, "w:rFonts") }?.let { rf ->
+            val ascii = rf.getAttribute("w:ascii").ifBlank { rf.getAttribute("w:hAnsi") }
+            wordFontToCssFallback(ascii)
+        } ?: pBase.fontFamilyCss
         val bgHex = rPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
             ?: rPr?.let { findFirstChild(it, "w:highlight") }?.getAttribute("w:val")?.let(::highlightNameToHex)
 
         val css = buildString {
             append("font-size:${szPt}pt;color:$colorHex;")
+            if (fontFamilyCss != null) append("font-family:$fontFamilyCss;")
             if (bold) append("font-weight:700;")
             if (italic) append("font-style:italic;")
             val decs = buildList {
@@ -1307,6 +1733,115 @@ class DocxService {
         "right", "end" -> "right"
         "both", "distribute" -> "justify"
         else -> "left"
+    }
+
+    private data class PreparedImage(
+        val bytes: ByteArray,
+        val ext: String,
+        val widthPx: Int,
+        val heightPx: Int
+    )
+
+    private fun prepareImageBytesAndSize(file: File, rotationDeg: Int): PreparedImage {
+        val rawBytes = file.readBytes()
+        val extLower = file.extension.lowercase(Locale.US).ifBlank { "png" }
+        val normalizedRot = ((rotationDeg % 360) + 360) % 360
+
+        val decoded = runCatching { BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) }.getOrNull()
+        if (decoded != null) {
+            val rotated = if (normalizedRot != 0) rotateBitmapIfNeeded(decoded, normalizedRot) else decoded
+            val outBytes = if (normalizedRot != 0 || extLower !in setOf("png", "jpg", "jpeg")) {
+                val bos = ByteArrayOutputStream()
+                rotated.compress(Bitmap.CompressFormat.PNG, 95, bos)
+                bos.toByteArray()
+            } else {
+                rawBytes
+            }
+            val w = rotated.width.coerceAtLeast(1)
+            val h = rotated.height.coerceAtLeast(1)
+            if (rotated !== decoded) rotated.recycle()
+            decoded.recycle()
+            val outExt = if (normalizedRot != 0 || extLower !in setOf("png", "jpg", "jpeg")) "png" else extLower
+            return PreparedImage(outBytes, outExt, w, h)
+        }
+
+        // Pure JVM fallback (unit tests where BitmapFactory returns null)
+        val dims = readPngOrJpegDimensions(rawBytes)
+        val outExt = if (extLower in setOf("png", "jpg", "jpeg")) extLower else "png"
+        return PreparedImage(rawBytes, outExt, dims.first, dims.second)
+    }
+
+    private fun rotateBitmapIfNeeded(bmp: Bitmap, rotationDeg: Int): Bitmap {
+        val norm = ((rotationDeg % 360) + 360) % 360
+        if (norm == 0) return bmp
+        val m = Matrix().apply { postRotate(norm.toFloat()) }
+        return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+    }
+
+    private fun readPngOrJpegDimensions(bytes: ByteArray): Pair<Int, Int> {
+        if (bytes.size >= 24 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        ) {
+            val w = ((bytes[16].toInt() and 0xFF) shl 24) or
+                ((bytes[17].toInt() and 0xFF) shl 16) or
+                ((bytes[18].toInt() and 0xFF) shl 8) or
+                (bytes[19].toInt() and 0xFF)
+            val h = ((bytes[20].toInt() and 0xFF) shl 24) or
+                ((bytes[21].toInt() and 0xFF) shl 16) or
+                ((bytes[22].toInt() and 0xFF) shl 8) or
+                (bytes[23].toInt() and 0xFF)
+            if (w > 0 && h > 0) return w to h
+        }
+        return 800 to 520
+    }
+
+    private fun mapWordFontToFamilyName(rawFont: String?): String {
+        val f = rawFont?.lowercase(Locale.US).orEmpty()
+        return when {
+            f.isBlank() -> "Sans"
+            "mono" in f || "courier" in f || "consolas" in f || "fira" in f -> "Mono"
+            "fraunces" in f || "georgia" in f || "cambria" in f || "garamond" in f || "palatino" in f -> "Serif"
+            "times" in f || "noto serif" in f -> "Classic"
+            "comic" in f || "script" in f || "cursive" in f || "brush" in f -> "Script"
+            "arial" in f || "helvetica" in f || "verdana" in f -> "Clean"
+            else -> "Sans"
+        }
+    }
+
+    private fun mapCssFontToFamilyName(css: String?): String = mapWordFontToFamilyName(css)
+
+    private fun wordFontToCssFallback(rawFont: String?): String? {
+        val f = rawFont?.trim().orEmpty()
+        if (f.isBlank()) return null
+        val fam = mapWordFontToFamilyName(f)
+        val baseCss = familyNameToCssFont(fam)
+        val safeName = f.replace("'", "")
+        return "'$safeName',$baseCss"
+    }
+
+    private fun familyNameToWordFont(family: String): String = when (family) {
+        "Serif" -> "Georgia"
+        "Classic" -> "Times New Roman"
+        "Mono" -> "Courier New"
+        "Clean" -> "Arial"
+        "Script" -> "Comic Sans MS"
+        else -> "Calibri"
+    }
+
+    private fun familyNameToCssFont(family: String): String = when (family) {
+        "Serif" -> "Georgia,'Times New Roman',serif"
+        "Classic" -> "'Times New Roman',Times,serif"
+        "Mono" -> "'JetBrains Mono','Courier New',Consolas,monospace"
+        "Clean" -> "Arial,Helvetica,sans-serif"
+        "Script" -> "cursive,serif"
+        else -> "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif"
+    }
+
+    private fun familyNameToTypeface(family: String): Typeface = when (family) {
+        "Serif", "Classic" -> Typeface.SERIF
+        "Mono" -> Typeface.MONOSPACE
+        else -> Typeface.SANS_SERIF
     }
 
     private fun escapeXml(s: String): String = s

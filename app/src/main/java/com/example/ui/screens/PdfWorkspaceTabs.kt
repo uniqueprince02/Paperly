@@ -4,11 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ContentCopy
@@ -46,11 +51,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -66,10 +73,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -78,13 +87,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CompressionMode
 import com.example.model.OcrLanguage
@@ -108,15 +126,93 @@ fun PdfPagesTab(
     mainVm: MainViewModel
 ) {
     val settings by mainVm.settings.collectAsStateWithLifecycle()
+    val session by mainVm.activeSession.collectAsStateWithLifecycle()
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     var showGoToDialog by remember { mutableStateOf(false) }
 
     var showSplitDialog by remember { mutableStateOf(false) }
     var splitEveryN by remember { mutableStateOf("2") }
     var splitRange by remember { mutableStateOf("") }
+    var showOverwriteDialog by remember { mutableStateOf(false) }
+
+    val itemBounds = remember { mutableStateMapOf<Int, Rect>() }
+    var draggingPos by remember { mutableStateOf<Int?>(null) }
+    var dragTranslation by remember { mutableStateOf(Offset.Zero) }
+
+    val mergePdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val info = mainVm.fileHelper.inspectUri(uri)
+                    mainVm.fileHelper.copyUriToTempFile(uri, info.name)
+                }.onSuccess { otherFile ->
+                    pdfVm.mergeAnotherPdf(
+                        otherFile = otherFile,
+                        onMerged = { merged ->
+                            mainVm.updateActiveSessionFile(merged)
+                            mainVm.showToast("Merged PDF appended!")
+                        },
+                        onError = { mainVm.showToast(it) }
+                    )
+                }.onFailure { err ->
+                    mainVm.showToast(err.message ?: "Unable to read PDF to merge.")
+                }
+            }
+        }
+    }
+
+    if (showOverwriteDialog) {
+        val targetName = session?.fileName ?: state.fileName.ifBlank { "current file" }
+        AlertDialog(
+            onDismissRequest = { showOverwriteDialog = false },
+            title = { Text("Overwrite $targetName?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("This will save the reordered/edited pages directly over the original file on device storage.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showOverwriteDialog = false
+                        pdfVm.commitPageChanges(
+                            onCommitted = { committedFile ->
+                                val srcUri = session?.sourceUri
+                                val filePath = if (srcUri?.scheme == "file") srcUri.path else null
+                                mainVm.overwriteLocalOrUriFile(
+                                    updatedFile = committedFile,
+                                    filePath = filePath,
+                                    uriString = srcUri?.toString()
+                                ) { ok ->
+                                    if (ok) {
+                                        mainVm.showToast("Overwrote $targetName")
+                                    } else {
+                                        mainVm.showToast("Read-only source — choose Save Copy instead")
+                                        mainVm.requestSaveAs(
+                                            committedFile,
+                                            mainVm.reservePaperlyName("pdf").fullFileName,
+                                            "application/pdf"
+                                        )
+                                    }
+                                }
+                            },
+                            onError = { mainVm.showToast(it) }
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Overwrite")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverwriteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     if (showSplitDialog) {
         AlertDialog(
@@ -192,6 +288,16 @@ fun PdfPagesTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                OutlinedButton(
+                    onClick = { mergePdfPicker.launch(arrayOf("application/pdf")) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("manage_pages_merge_pdf")
+                ) {
+                    Icon(Icons.Default.CallMerge, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Merge PDF")
+                }
                 OutlinedButton(onClick = { pdfVm.rotateSelectedOrCurrent(90) }) {
                     Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -251,14 +357,36 @@ fun PdfPagesTab(
                         onCommitted = { f ->
                             mainVm.updateActiveSessionFile(f)
                             mainVm.showToast("Page changes applied")
+                            mainVm.requestSaveAs(
+                                f,
+                                mainVm.reservePaperlyName("pdf").fullFileName,
+                                "application/pdf"
+                            )
                         },
                         onError = { mainVm.showToast(it) }
                     )
                 }) {
-                    Text("Apply Order")
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save Copy")
+                }
+                if (session?.sourceUri != null) {
+                    OutlinedButton(
+                        onClick = { showOverwriteDialog = true },
+                        modifier = Modifier.testTag("manage_pages_overwrite_button")
+                    ) {
+                        Text("Overwrite")
+                    }
                 }
             }
         }
+
+        Text(
+            text = "Hold & drag any page card to reorder, or tap cards to select.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+        )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyVerticalGrid(
@@ -271,6 +399,7 @@ fun PdfPagesTab(
             ) {
             itemsIndexed(state.pageOrder) { pos, origIndex ->
                 val isSelected = origIndex in state.selectedPages
+                val isDragging = draggingPos == pos
                 val rot = state.pageRotations[origIndex] ?: 0
                 val bmp by produceState<Bitmap?>(initialValue = null, origIndex, state.currentFile) {
                     value = pdfVm.getOrRenderPage(origIndex, 320, false)
@@ -280,10 +409,59 @@ fun PdfPagesTab(
                     shape = MaterialTheme.shapes.medium,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(
-                        width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        width = if (isDragging || isSelected) 2.dp else 1.dp,
+                        color = if (isDragging || isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                     ),
-                    modifier = Modifier.clickable { pdfVm.toggleSelectPage(origIndex) }
+                    modifier = Modifier
+                        .zIndex(if (isDragging) 10f else 0f)
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationX = dragTranslation.x
+                                translationY = dragTranslation.y
+                                scaleX = 1.04f
+                                scaleY = 1.04f
+                            }
+                        }
+                        .onGloballyPositioned { coords ->
+                            itemBounds[pos] = coords.boundsInParent()
+                        }
+                        .pointerInput(pos, state.pageOrder.size) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggingPos = pos
+                                    dragTranslation = Offset.Zero
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragTranslation += dragAmount
+                                    val cur = draggingPos ?: return@detectDragGesturesAfterLongPress
+                                    val curRect = itemBounds[cur] ?: return@detectDragGesturesAfterLongPress
+                                    val draggedCenter = curRect.center + dragTranslation
+                                    val target = itemBounds.entries.firstOrNull { (idx, r) ->
+                                        idx != cur && r.contains(draggedCenter)
+                                    }?.key
+                                    if (target != null && target in state.pageOrder.indices) {
+                                        val targetRect = itemBounds[target]
+                                        pdfVm.movePage(cur, target)
+                                        draggingPos = target
+                                        if (targetRect != null) {
+                                            dragTranslation -= (targetRect.center - curRect.center)
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                },
+                                onDragEnd = {
+                                    draggingPos = null
+                                    dragTranslation = Offset.Zero
+                                },
+                                onDragCancel = {
+                                    draggingPos = null
+                                    dragTranslation = Offset.Zero
+                                }
+                            )
+                        }
+                        .clickable { pdfVm.toggleSelectPage(origIndex) }
                 ) {
                     Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
@@ -756,7 +934,11 @@ fun PdfCompressTab(
                             Spacer(Modifier.width(4.dp))
                             Text("Save")
                         }
-                        IconButton(onClick = { mainVm.shareFile(report.outputFile, "pdf") }) {
+                        IconButton(onClick = {
+                            val activeName = mainVm.activeSession.value?.fileName ?: "document.pdf"
+                            val compressedShareName = FileHelperService.suggestOutputName(activeName, "compressed", "pdf")
+                            mainVm.shareFile(report.outputFile, "pdf", exactFileName = compressedShareName)
+                        }) {
                             Icon(Icons.Default.Share, contentDescription = "Share compressed PDF")
                         }
                     }
@@ -893,7 +1075,9 @@ fun PdfConvertTab(
                             Spacer(Modifier.width(4.dp))
                             Text("Save As")
                         }
-                        IconButton(onClick = { mainVm.shareFile(outFile, outName.substringAfterLast('.')) }) {
+                        IconButton(onClick = {
+                            mainVm.shareFile(outFile, outName.substringAfterLast('.'), exactFileName = outName)
+                        }) {
                             Icon(Icons.Default.Share, contentDescription = "Share converted file")
                         }
                     }

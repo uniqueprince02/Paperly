@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
@@ -20,6 +21,7 @@ import com.example.model.DocType
 import com.example.model.DocumentFilterCategory
 import com.example.model.DocumentPageCountState
 import com.example.model.HomeDocViewMode
+import com.example.model.HomeSortField
 import com.example.model.ImageEditConfig
 import com.example.model.OcrLanguage
 import com.example.model.OperationProgress
@@ -32,6 +34,7 @@ import com.example.service.ApkCompatibilityResult
 import com.example.service.DeviceDocumentScanner
 import com.example.service.DocumentPageCountService
 import com.example.service.DocxService
+import com.example.service.FileActionsService
 import com.example.service.FileHelperService
 import com.example.service.FileNamingEngine
 import com.example.service.ImageService
@@ -49,6 +52,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -60,10 +64,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 
 sealed interface MainNavEvent {
     data class OpenWorkspace(val docType: DocType) : MainNavEvent
     data class OpenTools(val tool: String) : MainNavEvent
+    data object OpenPageComposer : MainNavEvent
 }
 
 data class PendingExport(
@@ -84,7 +91,8 @@ data class RenameTargetInfo(
 data class PaperlyToastEvent(
     val message: String,
     val actionLabel: String? = null,
-    val renameTarget: RenameTargetInfo? = null
+    val renameTarget: RenameTargetInfo? = null,
+    val undoDeleteBatchId: String? = null
 )
 
 sealed interface AppUpdateUiState {
@@ -228,8 +236,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingPdfInitialTab = MutableStateFlow<String?>(null)
     val pendingPdfInitialTab: StateFlow<String?> = _pendingPdfInitialTab.asStateFlow()
 
+    private val _pendingComposerImages = MutableStateFlow<List<Pair<String, File>>>(emptyList())
+    val pendingComposerImages: StateFlow<List<Pair<String, File>>> = _pendingComposerImages.asStateFlow()
+
     private var activeJob: Job? = null
     private var pageCountJob: Job? = null
+
+    private data class TrashedDocEntry(
+        val doc: DeviceDocumentItem,
+        val backupFile: File?,
+        val wasFavorite: Boolean
+    )
+
+    private var trashBatch: Pair<String, List<TrashedDocEntry>>? = null
+    private var trashPurgeJob: Job? = null
 
     @Volatile
     private var highestCommittedCounterInSession: Int = 0
@@ -339,7 +359,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 fileHelper.shareFiles(
                     files = docs.map { File(it.path) },
-                    title = if (docs.size == 1) "Share ${docs.first().name}" else "Share ${docs.size} documents"
+                    displayNames = docs.map { it.name },
+                    title = if (docs.size == 1) "Share ${docs.first().name}" else "Share ${docs.size} documents",
+                    onFallbackSaveCopy = if (docs.size == 1) {
+                        {
+                            val single = docs.first()
+                            val mime = FileHelperService.mimeForExtension(single.name.substringAfterLast('.', ""))
+                            showToast("No share app available — save a copy instead")
+                            requestSaveCopyKeepingName(File(single.path), single.name, mime)
+                        }
+                    } else null
                 )
             }.onFailure {
                 showToast(it.message ?: "Unable to share selected document(s).")
@@ -347,24 +376,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteDeviceDocuments(docs: List<DeviceDocumentItem>, onComplete: () -> Unit = {}) {
+    fun shareRecentFile(item: RecentFileItem) {
+        val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
+        if (parsed == null || item.uriString.isBlank()) {
+            showToast("Re-open ${item.name} once to grant file access before sharing.")
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val localSource = if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
+                    File(parsed.path!!).also { f ->
+                        if (!f.exists() || !f.canRead()) {
+                            throw IllegalStateException("${item.name} is no longer readable on storage.")
+                        }
+                    }
+                } else {
+                    fileHelper.copyUriToTempFile(parsed, item.name)
+                }
+                val mime = FileHelperService.mimeForExtension(item.name.substringAfterLast('.', ""))
+                fileHelper.shareFile(
+                    file = localSource,
+                    mimeType = mime,
+                    displayName = item.name,
+                    title = "Share ${item.name}",
+                    onFallbackSaveCopy = {
+                        showToast("No share app available — save a copy instead")
+                        requestSaveCopyKeepingName(localSource, item.name, mime)
+                    }
+                )
+            }.onFailure {
+                showToast(it.message ?: "Unable to share ${item.name}.")
+            }
+        }
+    }
+
+    fun setDocumentsFavorite(docIds: Set<String>, starred: Boolean) {
+        if (docIds.isEmpty()) return
+        viewModelScope.launch {
+            prefsRepo.setFavoriteDocs(docIds, starred)
+            showToast(if (starred) "Added to starred" else "Removed from starred")
+        }
+    }
+
+    fun deleteDeviceDocumentsWithUndo(docs: List<DeviceDocumentItem>, onComplete: () -> Unit = {}) {
         if (docs.isEmpty()) return
         viewModelScope.launch {
+            purgeActiveTrashBatch()
+
+            val batchId = UUID.randomUUID().toString()
+            val trashDir = File(getApplication<Application>().filesDir, "paperly_trash/$batchId").apply {
+                mkdirs()
+            }
+            val currentFavs = favoriteDocIds.value
+            val trashed = mutableListOf<TrashedDocEntry>()
             val deletedIds = mutableSetOf<String>()
             var failedCount = 0
-            docs.forEach { doc ->
-                val ok = runCatching { fileHelper.deleteDeviceFile(File(doc.path)) }.getOrDefault(false)
-                if (ok) deletedIds.add(doc.id) else failedCount++
+
+            withContext(Dispatchers.IO) {
+                docs.forEachIndexed { idx, doc ->
+                    val src = File(doc.path)
+                    val backup: File? = if (src.exists() && src.isFile && src.length() <= 25L * 1024L * 1024L) {
+                        val b = File(trashDir, "${idx}_${doc.name}")
+                        runCatching { src.copyTo(b, overwrite = true); b }.getOrNull()
+                    } else null
+
+                    val ok = runCatching { fileHelper.deleteDeviceFile(src) }.getOrDefault(false)
+                    if (ok) {
+                        deletedIds.add(doc.id)
+                        trashed.add(TrashedDocEntry(doc, backup, doc.id in currentFavs))
+                    } else {
+                        runCatching { backup?.delete() }
+                        failedCount++
+                    }
+                }
             }
+
             if (deletedIds.isNotEmpty()) {
                 _deviceDocuments.value = _deviceDocuments.value.filterNot { it.id in deletedIds }
                 prefsRepo.removeFavoriteDocs(deletedIds)
+                trashBatch = batchId to trashed
+                trashPurgeJob = viewModelScope.launch {
+                    delay(5500L)
+                    if (trashBatch?.first == batchId) {
+                        purgeActiveTrashBatch()
+                    }
+                }
+            } else {
+                runCatching { trashDir.deleteRecursively() }
             }
+
             onComplete()
             when {
+                failedCount == 0 && trashed.any { it.backupFile != null } -> {
+                    val msg = if (deletedIds.size == 1) "Deleted ${docs.first().name}" else "Deleted ${deletedIds.size} files"
+                    _toastEvents.trySend(
+                        PaperlyToastEvent(
+                            message = msg,
+                            actionLabel = "Undo",
+                            undoDeleteBatchId = batchId
+                        )
+                    )
+                }
                 failedCount == 0 -> showToast(
-                    if (deletedIds.size == 1) "Deleted 1 document permanently"
-                    else "Deleted ${deletedIds.size} documents permanently"
+                    if (deletedIds.size == 1) "Deleted 1 document"
+                    else "Deleted ${deletedIds.size} documents"
                 )
                 deletedIds.isNotEmpty() -> showToast(
                     "Deleted ${deletedIds.size}, failed to delete $failedCount file(s)"
@@ -374,7 +489,255 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openDeviceDocument(item: DeviceDocumentItem) {
+    fun undoDeleteBatch(batchId: String) {
+        val current = trashBatch ?: return
+        if (current.first != batchId) return
+        trashPurgeJob?.cancel()
+        trashPurgeJob = null
+        trashBatch = null
+
+        viewModelScope.launch {
+            val restored = mutableListOf<DeviceDocumentItem>()
+            val favIdsToRestore = mutableSetOf<String>()
+            val scanPaths = mutableListOf<String>()
+
+            withContext(Dispatchers.IO) {
+                current.second.forEach { entry ->
+                    val backup = entry.backupFile
+                    val target = File(entry.doc.path)
+                    if (backup != null && backup.exists()) {
+                        runCatching {
+                            target.parentFile?.mkdirs()
+                            backup.copyTo(target, overwrite = true)
+                            restored.add(entry.doc)
+                            scanPaths.add(target.absolutePath)
+                            if (entry.wasFavorite) favIdsToRestore.add(entry.doc.id)
+                        }
+                    }
+                }
+                runCatching {
+                    File(getApplication<Application>().filesDir, "paperly_trash/$batchId").deleteRecursively()
+                }
+            }
+
+            if (scanPaths.isNotEmpty()) {
+                MediaScannerConnection.scanFile(
+                    getApplication(),
+                    scanPaths.toTypedArray(),
+                    null,
+                    null
+                )
+            }
+            if (restored.isNotEmpty()) {
+                val existingIds = _deviceDocuments.value.map { it.id }.toSet()
+                val toAdd = restored.filterNot { it.id in existingIds }
+                _deviceDocuments.value = (toAdd + _deviceDocuments.value)
+                if (favIdsToRestore.isNotEmpty()) {
+                    prefsRepo.setFavoriteDocs(favIdsToRestore, starred = true)
+                }
+                showToast(if (restored.size == 1) "Restored ${restored.first().name}" else "Restored ${restored.size} files")
+            } else {
+                showToast("Could not restore deleted file(s).")
+            }
+        }
+    }
+
+    private fun purgeActiveTrashBatch() {
+        trashPurgeJob?.cancel()
+        trashPurgeJob = null
+        val current = trashBatch ?: return
+        trashBatch = null
+        val dir = File(getApplication<Application>().filesDir, "paperly_trash/${current.first}")
+        runCatching { dir.deleteRecursively() }
+    }
+
+    fun deleteDeviceDocuments(docs: List<DeviceDocumentItem>, onComplete: () -> Unit = {}) {
+        deleteDeviceDocumentsWithUndo(docs, onComplete)
+    }
+
+    fun existingNamesForRename(target: RenameTargetInfo): Set<String> {
+        val names = linkedSetOf<String>()
+        val path = target.filePath
+        if (!path.isNullOrBlank()) {
+            val parent = File(path).parentFile
+            if (parent != null && parent.exists() && parent.isDirectory) {
+                parent.listFiles()?.forEach { f ->
+                    if (f.isFile) names.add(f.name)
+                }
+            }
+        }
+        recentFiles.value.forEach { names.add(it.name) }
+        deviceDocuments.value.forEach { d ->
+            if (path.isNullOrBlank() || File(d.path).parent == File(path).parent) {
+                names.add(d.name)
+            }
+        }
+        return names
+    }
+
+    fun prepareFileForAction(
+        filePath: String?,
+        uriString: String?,
+        displayName: String,
+        onReady: (File) -> Unit
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val local = filePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.canRead() }
+                    if (local != null) return@withContext local
+                    val uri = uriString?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                    if (uri != null) {
+                        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                            val uf = File(uri.path!!)
+                            if (uf.exists() && uf.canRead()) return@withContext uf
+                        }
+                        return@withContext fileHelper.copyUriToTempFile(uri, displayName)
+                    }
+                    error("File is no longer accessible on device storage.")
+                }
+            }.onSuccess { file ->
+                onReady(file)
+            }.onFailure { err ->
+                showToast(err.message ?: "Unable to read $displayName.")
+            }
+        }
+    }
+
+    fun overwriteLocalOrUriFile(
+        updatedFile: File,
+        filePath: String?,
+        uriString: String?,
+        onDone: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val target = filePath?.takeIf { it.isNotBlank() }?.let { File(it) }
+                    if (target != null && target.exists() && target.canWrite()) {
+                        updatedFile.copyTo(target, overwrite = true)
+                        return@runCatching true
+                    }
+                    val parsed = uriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                    if (parsed != null) {
+                        if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
+                            val tf = File(parsed.path!!)
+                            if (tf.exists() && tf.canWrite()) {
+                                updatedFile.copyTo(tf, overwrite = true)
+                                return@runCatching true
+                            }
+                        } else if (parsed.scheme == "content") {
+                            fileHelper.writeFileToUri(updatedFile, parsed)
+                            return@runCatching true
+                        }
+                    }
+                    false
+                }.getOrDefault(false)
+            }
+            if (ok) {
+                updateActiveSessionFile(updatedFile, markDirty = false)
+                refreshStorageAndScan()
+            }
+            onDone(ok)
+        }
+    }
+
+    fun addDocumentToPageComposer(file: File, displayName: String, docType: DocType) {
+        runTask("Preparing Page Composer", "Loading $displayName...") { update ->
+            val prepared = mutableListOf<Pair<String, File>>()
+            if (docType == DocType.IMAGE) {
+                val copy = fileHelper.copyLocalFileToTempFile(file, displayName)
+                prepared.add(displayName to copy)
+            } else if (docType == DocType.PDF) {
+                val count = pdfService.getPageCount(file)
+                val limit = minOf(count, 8)
+                for (i in 0 until limit) {
+                    update("Rendering page ${i + 1}/$limit...", (i + 1).toFloat() / limit.coerceAtLeast(1))
+                    val bmp = pdfService.renderPageBitmap(file, i, targetWidthPx = 1440)
+                    try {
+                        val outImg = fileHelper.createTempFile("composer_pdf_p${i + 1}", "png")
+                        FileOutputStream(outImg).use { fos ->
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 95, fos)
+                        }
+                        val base = displayName.substringBeforeLast('.')
+                        prepared.add("${base}_p${i + 1}.png" to outImg)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                if (count > limit) {
+                    showToast("Added first $limit of $count pages to Page Composer")
+                }
+            }
+            if (prepared.isEmpty()) {
+                showToast("No pages or images could be added.")
+            } else {
+                _pendingComposerImages.value = _pendingComposerImages.value + prepared
+                _navEvents.trySend(MainNavEvent.OpenPageComposer)
+            }
+        }
+    }
+
+    fun consumePendingComposerImages(): List<Pair<String, File>> {
+        val current = _pendingComposerImages.value
+        if (current.isNotEmpty()) {
+            _pendingComposerImages.value = emptyList()
+        }
+        return current
+    }
+
+    fun openMergeWithDeviceDocs(docs: List<DeviceDocumentItem>) {
+        val pdfs = docs.filter { it.docType == DocType.PDF }
+        if (pdfs.size < 2) {
+            showToast("Select at least 2 PDF files to merge.")
+            return
+        }
+        viewModelScope.launch {
+            val copied = withContext(Dispatchers.IO) {
+                pdfs.mapNotNull { d ->
+                    runCatching { d.name to fileHelper.copyLocalFileToTempFile(File(d.path), d.name) }.getOrNull()
+                }
+            }
+            if (copied.size < 2) {
+                showToast("Could not read selected PDF files.")
+                return@launch
+            }
+            _mergeList.value = copied
+            _navEvents.trySend(MainNavEvent.OpenTools("MERGE"))
+        }
+    }
+
+    fun compressDeviceDocuments(docs: List<DeviceDocumentItem>) {
+        val supported = docs.filter { it.docType == DocType.PDF || it.docType == DocType.IMAGE }
+        if (supported.isEmpty()) {
+            showToast("Compress works on PDF or image files.")
+            return
+        }
+        if (supported.size == 1) {
+            val single = supported.first()
+            openDeviceDocument(single, initialPdfTab = if (single.docType == DocType.PDF) "COMPRESS" else null)
+            return
+        }
+        val imagesOnly = supported.all { it.docType == DocType.IMAGE }
+        if (imagesOnly) {
+            viewModelScope.launch {
+                _batchItems.value = supported.map { doc ->
+                    BatchQueueItem(
+                        name = doc.name,
+                        sizeBytes = doc.sizeBytes,
+                        uri = Uri.fromFile(File(doc.path))
+                    )
+                }
+                _navEvents.trySend(MainNavEvent.OpenTools("BATCH"))
+            }
+        } else {
+            val firstPdf = supported.first { it.docType == DocType.PDF }
+            showToast("Opening ${firstPdf.name} in Compress tool")
+            openDeviceDocument(firstPdf, initialPdfTab = "COMPRESS")
+        }
+    }
+
+    fun openDeviceDocument(item: DeviceDocumentItem, initialPdfTab: String? = null) {
         viewModelScope.launch {
             _progress.value = OperationProgress("Opening document", item.name, null, false)
             try {
@@ -388,6 +751,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sourceUri = Uri.fromFile(src),
                     isDirty = false
                 )
+                if (item.docType == DocType.PDF && !initialPdfTab.isNullOrBlank()) {
+                    _pendingPdfInitialTab.value = initialPdfTab
+                }
                 _activeSession.value = session
                 prefsRepo.addRecentFile(
                     RecentFileItem(
@@ -408,6 +774,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val pinnedPath = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_PATH)
+        val pinnedUri = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_URI)
+        val pinnedName = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_NAME)
+        if (!pinnedPath.isNullOrBlank()) {
+            val f = File(pinnedPath)
+            if (f.exists() && f.canRead()) {
+                val ext = f.extension.lowercase()
+                val docType = fileHelper.classifyFile(ext, FileHelperService.mimeForExtension(ext)).first
+                if (docType != DocType.UNSUPPORTED) {
+                    openDeviceDocument(
+                        DeviceDocumentItem(
+                            id = f.absolutePath,
+                            name = pinnedName ?: f.name,
+                            path = f.absolutePath,
+                            folderName = f.parentFile?.name.orEmpty(),
+                            sizeBytes = f.length(),
+                            lastModifiedMs = f.lastModified(),
+                            docType = docType
+                        )
+                    )
+                } else {
+                    showToast("Unsupported file format.")
+                }
+            } else {
+                showToast("${pinnedName ?: "Pinned file"} is no longer on this device.")
+            }
+            return
+        }
+        if (!pinnedUri.isNullOrBlank()) {
+            runCatching { Uri.parse(pinnedUri) }.getOrNull()?.let { u ->
+                openSingleUri(u)
+                return
+            }
+        }
+
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
@@ -472,7 +873,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openSingleUri(uri: Uri) {
+    fun openSingleUri(uri: Uri, initialPdfTab: String? = null) {
         viewModelScope.launch {
             val inspected = fileHelper.inspectUri(uri)
             if (inspected.docType == DocType.UNSUPPORTED) {
@@ -491,6 +892,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sourceUri = uri,
                     isDirty = false
                 )
+                if (inspected.docType == DocType.PDF && !initialPdfTab.isNullOrBlank()) {
+                    _pendingPdfInitialTab.value = initialPdfTab
+                }
                 _activeSession.value = session
                 prefsRepo.addRecentFile(
                     RecentFileItem(
@@ -630,7 +1034,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             workingFile = newFile,
             fileName = newName ?: current.fileName,
             sizeBytes = newFile.length(),
-            isDirty = markDirty
+            isDirty = markDirty,
+            originalFile = if (!markDirty) newFile else current.originalFile
         )
     }
 
@@ -729,6 +1134,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun requestSaveCopyKeepingName(file: File, exactFileName: String, mimeType: String) {
+        val resolvedName = FileHelperService.resolveShareDisplayName(exactFileName, file)
+        if (settings.value.askFileNameBeforeSaving) {
+            _pendingSaveSheet.value = PendingExport(
+                file = file,
+                suggestedName = resolvedName,
+                mimeType = mimeType,
+                usedNumber = 0
+            )
+        } else {
+            viewModelScope.launch {
+                runCatching {
+                    MediaStoreSaveHelper.saveFileDirectlyToDownloads(
+                        context = getApplication(),
+                        sourceFile = file,
+                        fileName = resolvedName,
+                        mimeType = mimeType
+                    )
+                }.onSuccess { result ->
+                    val ext = resolvedName.substringAfterLast('.', file.extension.ifBlank { "pdf" })
+                    prefsRepo.addRecentFile(
+                        RecentFileItem(
+                            name = result.displayName,
+                            sizeBytes = file.length(),
+                            docType = fileHelper.classifyFile(ext, mimeType).first,
+                            uriString = result.uriString
+                        )
+                    )
+                    markSessionSaved()
+                    refreshStorageAndScan()
+                    showToastWithRename(
+                        msg = "Saved ${result.displayName}",
+                        renameTarget = RenameTargetInfo(
+                            currentName = result.displayName,
+                            filePath = result.savedFilePath,
+                            uriString = result.uriString,
+                            recentSizeBytes = file.length()
+                        )
+                    )
+                }.onFailure { err ->
+                    showToast(err.message ?: "Failed to save $resolvedName")
+                }
+            }
+        }
+    }
+
     fun confirmSaveSheet(finalFullFileName: String) {
         val pending = _pendingSaveSheet.value ?: return
         _pendingSaveSheet.value = null
@@ -775,30 +1226,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun shareFile(file: File, ext: String) {
+    fun shareFile(
+        file: File,
+        ext: String,
+        exactFileName: String? = null,
+        allowSaveFallback: Boolean = true
+    ) {
         viewModelScope.launch {
             runCatching {
-                val cleanExt = ext.trim().trimStart('.').ifBlank { file.extension }.ifBlank { "pdf" }.lowercase()
-                val preNum = FileNamingEngine.extractPaperlyNumber(file.name)
-                val effectiveCounter = currentEffectiveCounter()
-                val reserved = if (preNum != null && preNum > effectiveCounter && file.extension.equals(cleanExt, ignoreCase = true)) {
-                    ReservedPaperlyName(preNum, "${FileNamingEngine.PREFIX}$preNum", cleanExt, file.name)
+                val active = _activeSession.value
+                val inferredActiveName = if (
+                    exactFileName.isNullOrBlank() &&
+                    active != null &&
+                    (file.absolutePath == active.workingFile.absolutePath ||
+                        file.absolutePath == active.originalFile.absolutePath)
+                ) {
+                    active.fileName
                 } else {
-                    reservePaperlyName(cleanExt)
+                    null
                 }
-                val shareFileTarget = withContext(Dispatchers.IO) {
-                    val dest = File(fileHelper.exportsDir(), reserved.fullFileName)
-                    if (file.absolutePath != dest.absolutePath) {
-                        file.copyTo(dest, overwrite = true)
-                    }
-                    dest
+                val resolvedName = FileHelperService.resolveShareDisplayName(
+                    explicitName = exactFileName ?: inferredActiveName,
+                    file = file
+                )
+                val cleanExt = resolvedName.substringAfterLast('.', "").ifBlank {
+                    ext.trim().trimStart('.').ifBlank { file.extension }.ifBlank { "pdf" }
                 }
-                fileHelper.shareFile(shareFileTarget, FileHelperService.mimeForExtension(cleanExt))
-                commitUsedSaveNumber(reserved.number)
+                val mime = FileHelperService.mimeForExtension(cleanExt)
+                fileHelper.shareFile(
+                    file = file,
+                    mimeType = mime,
+                    displayName = resolvedName,
+                    title = "Share $resolvedName",
+                    onFallbackSaveCopy = if (allowSaveFallback) {
+                        {
+                            showToast("No share app available — save a copy instead")
+                            requestSaveCopyKeepingName(file, resolvedName, mime)
+                        }
+                    } else null
+                )
             }.onFailure {
                 showToast(it.message ?: "Unable to open share sheet.")
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        fileHelper.cleanupShareStaging(maxAgeMs = 0L)
     }
 
     fun renameDocument(target: RenameTargetInfo, newFullFileName: String) {
@@ -1326,6 +1801,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun setComposerPositionStepPx(stepPx: Int) = viewModelScope.launch {
+        val clamped = stepPx.coerceIn(1, 30)
+        prefsRepo.updateSettings { it.copy(composerPositionStepPx = clamped) }
+    }
+
     fun toggleHomeDocViewMode() = viewModelScope.launch {
         val next = if (settings.value.homeDocViewMode == HomeDocViewMode.LIST) {
             HomeDocViewMode.GRID
@@ -1333,6 +1813,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             HomeDocViewMode.LIST
         }
         prefsRepo.updateSettings { it.copy(homeDocViewMode = next) }
+    }
+
+    fun setHomeSort(field: HomeSortField, ascending: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(homeSortField = field, homeSortAscending = ascending) }
+    }
+
+    fun markPdfEditCoachMarkSeen() = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(hasSeenPdfEditCoachMark = true) }
     }
 
     fun togglePinnedQuickTool(toolId: String, label: String) = viewModelScope.launch {

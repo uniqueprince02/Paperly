@@ -16,13 +16,18 @@ import com.example.composer.model.ComposerHistorySnapshot
 import com.example.composer.model.ComposerImageObject
 import com.example.composer.model.ComposerPage
 import com.example.composer.model.ComposerStroke
+import com.example.composer.model.EdgeHitFlags
 import com.example.composer.model.GroupAlignType
 import com.example.composer.model.PageComposerConstants
+import com.example.composer.model.RelativeAlignMode
+import com.example.composer.model.RelativeExtraAction
 import com.example.composer.model.ResizeHandle
 import com.example.composer.model.SnapGuideLine
 import com.example.service.FileHelperService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class ComposerSnackbarEvent(
@@ -66,7 +72,8 @@ data class ComposerUiState(
     ),
     val isExporting: Boolean = false,
     val exportProgressText: String = "",
-    val lastExportResult: ComposerExportResult? = null
+    val lastExportResult: ComposerExportResult? = null,
+    val edgeHitHighlight: EdgeHitFlags = EdgeHitFlags()
 ) {
     val activePage: ComposerPage
         get() = pages.getOrElse(activePageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))) {
@@ -90,6 +97,9 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
     private val _previewBitmaps = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val previewBitmaps: StateFlow<Map<String, Bitmap>> = _previewBitmaps.asStateFlow()
 
+    private val _dragThumbBitmaps = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val dragThumbBitmaps: StateFlow<Map<String, Bitmap>> = _dragThumbBitmaps.asStateFlow()
+
     private val _hapticTicks = Channel<Unit>(Channel.BUFFERED)
     val hapticTicks = _hapticTicks.receiveAsFlow()
 
@@ -99,6 +109,8 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
     private val undoStack = ArrayDeque<ComposerHistorySnapshot>()
     private val redoStack = ArrayDeque<ComposerHistorySnapshot>()
     private var pendingGestureSnapshot: ComposerHistorySnapshot? = null
+    private var pendingPanelSnapshot: ComposerHistorySnapshot? = null
+    private var edgeHighlightJob: Job? = null
     private var lastSnappedAngle: Float? = null
     private var lastSnapGuideSignature: String = ""
     private var hasSeededInitialImages = false
@@ -272,6 +284,7 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
 
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = mutableMapOf<String, Bitmap>()
+            val thumbs = mutableMapOf<String, Bitmap>()
             for (path in missing) {
                 val f = File(path)
                 if (f.exists()) {
@@ -279,11 +292,21 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                         PageComposerExportEngine.decodeBitmapWithExif(f, maxDimension = 1400)
                     }.onSuccess { bmp ->
                         loaded[path] = bmp
+                        val maxSide = maxOf(bmp.width, bmp.height)
+                        if (maxSide > 360) {
+                            val scale = 360f / maxSide
+                            val tw = (bmp.width * scale).roundToInt().coerceAtLeast(1)
+                            val th = (bmp.height * scale).roundToInt().coerceAtLeast(1)
+                            thumbs[path] = Bitmap.createScaledBitmap(bmp, tw, th, true)
+                        }
                     }
                 }
             }
             if (loaded.isNotEmpty()) {
                 _previewBitmaps.update { it + loaded }
+            }
+            if (thumbs.isNotEmpty()) {
+                _dragThumbBitmaps.update { it + thumbs }
             }
         }
     }
@@ -411,7 +434,54 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update { it.copy(marginMm = margin.coerceIn(0f, 30f)) }
     }
 
-    // --- Gesture lifecycle (smooth 60fps Drag / Resize / Pinch / Rotate) ---
+    // --- Gesture lifecycle & Panel Sessions (smooth 60fps Drag / Nudge / Align) ---
+
+    fun triggerHapticTick() {
+        _hapticTicks.trySend(Unit)
+    }
+
+    fun flashEdgeHighlight(flags: EdgeHitFlags) {
+        if (!flags.any) return
+        edgeHighlightJob?.cancel()
+        _uiState.update { it.copy(edgeHitHighlight = flags) }
+        edgeHighlightJob = viewModelScope.launch {
+            delay(280L)
+            _uiState.update { it.copy(edgeHitHighlight = EdgeHitFlags()) }
+        }
+    }
+
+    fun beginPanelSession() {
+        if (pendingPanelSnapshot == null) {
+            pendingPanelSnapshot = currentSnapshot()
+        }
+        _uiState.update { it.copy(snapGuides = emptyList(), activeTooltip = null) }
+    }
+
+    fun commitPanelSession() {
+        val snap = pendingPanelSnapshot
+        pendingPanelSnapshot = null
+        if (snap != null && snap.pages != _uiState.value.pages) {
+            pushUndoSnapshot(snap)
+        }
+        _uiState.update { it.copy(snapGuides = emptyList(), activeTooltip = null) }
+    }
+
+    fun cancelPanelSession() {
+        val snap = pendingPanelSnapshot
+        pendingPanelSnapshot = null
+        if (snap != null) {
+            _uiState.update {
+                it.copy(
+                    pages = snap.pages,
+                    activePageIndex = snap.activePageIndex.coerceIn(0, (snap.pages.size - 1).coerceAtLeast(0)),
+                    selectedIds = snap.selectedIds,
+                    snapGuides = emptyList(),
+                    activeTooltip = null,
+                    edgeHitHighlight = EdgeHitFlags()
+                )
+            }
+        }
+    }
 
     fun beginGesture() {
         if (pendingGestureSnapshot == null) {
@@ -432,6 +502,35 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update { it.copy(snapGuides = emptyList(), activeTooltip = null) }
     }
 
+    fun commitDragOffsetMm(dxMm: Float, dyMm: Float) {
+        val s = _uiState.value
+        val activePage = s.activePage
+        val moving = activePage.images.filter { it.id in s.selectedIds && it.isVisible && !it.isLocked }
+        if (moving.isEmpty() || (abs(dxMm) < 0.0001f && abs(dyMm) < 0.0001f)) {
+            pendingGestureSnapshot = null
+            _uiState.update { it.copy(snapGuides = emptyList(), activeTooltip = null) }
+            return
+        }
+        val beforeSnap = pendingGestureSnapshot ?: currentSnapshot()
+        pendingGestureSnapshot = null
+        lastSnappedAngle = null
+        lastSnapGuideSignature = ""
+        val movingIds = moving.map { it.id }.toSet()
+        updateActivePageImages { list ->
+            list.map { obj ->
+                if (obj.id in movingIds) {
+                    obj.copy(xMm = obj.xMm + dxMm, yMm = obj.yMm + dyMm)
+                } else {
+                    obj
+                }
+            }
+        }
+        if (beforeSnap.pages != _uiState.value.pages) {
+            pushUndoSnapshot(beforeSnap)
+        }
+        _uiState.update { it.copy(snapGuides = emptyList(), activeTooltip = null) }
+    }
+
     fun dragSelectedBy(deltaXMm: Float, deltaYMm: Float) {
         val s = _uiState.value
         val activePage = s.activePage
@@ -446,17 +545,10 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
         val groupW = groupRight - groupLeft
         val groupH = groupBottom - groupTop
 
-        val rawX = groupLeft + deltaXMm
-        val rawY = groupTop + deltaYMm
-
-        // Edge resistance when approaching boundaries
-        val dampX = if (!s.allowOverflow && (rawX < 0f || rawX + groupW > pageW)) deltaXMm * 0.35f else deltaXMm
-        val dampY = if (!s.allowOverflow && (rawY < 0f || rawY + groupH > pageH)) deltaYMm * 0.35f else deltaYMm
-
         val others = activePage.images.filter { it.id !in s.selectedIds }
         val snapRes = PageComposerEngine.computeSnapMove(
-            movingBoundsXMm = groupLeft + dampX,
-            movingBoundsYMm = groupTop + dampY,
+            movingBoundsXMm = groupLeft + deltaXMm,
+            movingBoundsYMm = groupTop + deltaYMm,
             movingWidthMm = groupW,
             movingHeightMm = groupH,
             otherObjects = others,
@@ -514,6 +606,88 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                 }
             }
         }
+    }
+
+    fun nudgeSelectedExactPx(dxPx: Int, dyPx: Int, commitUndo: Boolean = false) {
+        val s = _uiState.value
+        val selected = s.selectedObjects
+        if (selected.isEmpty()) return
+        val eligible = selected.filter { it.isVisible && !it.isLocked }
+        if (eligible.isEmpty()) {
+            _snackbarEvents.trySend(ComposerSnackbarEvent("Selection is locked"))
+            _hapticTicks.trySend(Unit)
+            return
+        }
+        val beforeSnap = if (commitUndo) currentSnapshot() else null
+        val (pageW, pageH) = PageComposerEngine.pageDimensionsMm(s.landscape)
+        val res = PageComposerEngine.nudgeObjectsExactPx(
+            selected = selected,
+            dxPx = dxPx,
+            dyPx = dyPx,
+            pageWidthMm = pageW,
+            pageHeightMm = pageH,
+            allowOverflow = s.allowOverflow
+        )
+        if (res.edgeHits.any) {
+            _hapticTicks.trySend(Unit)
+            flashEdgeHighlight(res.edgeHits)
+        }
+        val updatedById = res.updatedObjects.associateBy { it.id }
+        updateActivePageImages { list -> list.map { updatedById[it.id] ?: it } }
+        _uiState.update { it.copy(snapGuides = emptyList()) }
+        if (commitUndo && beforeSnap != null && res.movedAny) {
+            pushUndoSnapshot(beforeSnap)
+        }
+    }
+
+    fun applyRelativeAlign(alignType: GroupAlignType, mode: RelativeAlignMode, toMargins: Boolean) {
+        val s = _uiState.value
+        val selected = s.selectedObjects
+        if (selected.isEmpty()) return
+        val eligible = selected.filter { it.isVisible && !it.isLocked }
+        if (eligible.isEmpty()) {
+            _snackbarEvents.trySend(ComposerSnackbarEvent("Selection is locked"))
+            _hapticTicks.trySend(Unit)
+            return
+        }
+        val (pageW, pageH) = PageComposerEngine.pageDimensionsMm(s.landscape)
+        val updated = PageComposerEngine.alignObjectsRelative(
+            selected = selected,
+            alignType = alignType,
+            mode = mode,
+            toMargins = toMargins,
+            pageWidthMm = pageW,
+            pageHeightMm = pageH,
+            marginMm = s.marginMm
+        ).associateBy { it.id }
+        updateActivePageImages { list -> list.map { updated[it.id] ?: it } }
+        _uiState.update { it.copy(snapGuides = emptyList()) }
+    }
+
+    fun applyRelativeExtra(action: RelativeExtraAction, mode: RelativeAlignMode, toMargins: Boolean) {
+        val s = _uiState.value
+        val selected = s.selectedObjects
+        if (selected.isEmpty()) return
+        val eligible = selected.filter { it.isVisible && !it.isLocked }
+        if (eligible.isEmpty()) {
+            _snackbarEvents.trySend(ComposerSnackbarEvent("Selection is locked"))
+            _hapticTicks.trySend(Unit)
+            return
+        }
+        val (pageW, pageH) = PageComposerEngine.pageDimensionsMm(s.landscape)
+        val updated = PageComposerEngine.applyRelativeExtraAction(
+            selected = selected,
+            primaryId = s.primarySelected?.id,
+            action = action,
+            mode = mode,
+            toMargins = toMargins,
+            pageWidthMm = pageW,
+            pageHeightMm = pageH,
+            marginMm = s.marginMm,
+            allowOverflow = s.allowOverflow
+        ).associateBy { it.id }
+        updateActivePageImages { list -> list.map { updated[it.id] ?: it } }
+        _uiState.update { it.copy(snapGuides = emptyList()) }
     }
 
     fun resizeSelectedWithHandle(handle: ResizeHandle, deltaXMm: Float, deltaYMm: Float) {
@@ -1256,5 +1430,9 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
             if (!bmp.isRecycled) bmp.recycle()
         }
         _previewBitmaps.value = emptyMap()
+        _dragThumbBitmaps.value.values.forEach { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        _dragThumbBitmaps.value = emptyMap()
     }
 }

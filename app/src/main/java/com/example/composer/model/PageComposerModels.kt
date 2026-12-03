@@ -8,11 +8,14 @@ object PageComposerConstants {
     const val DEFAULT_MARGIN_MM = 10f
     const val MIN_SIZE_MM = 12f
     const val DUPLICATE_OFFSET_MM = 5f
-    const val SNAP_THRESHOLD_MM = 3.5f
+    const val SNAP_THRESHOLD_MM = 2.2f
     const val ROTATE_SNAP_THRESHOLD_DEG = 4.5f
     const val LOW_RES_DPI_THRESHOLD = 150
     const val EXPORT_DPI = 300f
     const val MM_PER_INCH = 25.4f
+    const val POSITION_MIN_PX = 1
+    const val POSITION_MAX_PX = 30
+    const val POSITION_DEFAULT_PX = 5
 }
 
 enum class ComposerFitMode(val label: String) {
@@ -63,6 +66,39 @@ enum class GroupAlignType(val label: String) {
     TOP("Top"),
     CENTER_V("Middle"),
     BOTTOM("Bottom")
+}
+
+enum class RelativeAlignMode(val label: String) {
+    TO_PAGE("To page"),
+    TO_SELECTION("To selection")
+}
+
+enum class RelativeExtraAction(val label: String) {
+    DISTRIBUTE_H("Distribute horizontally"),
+    DISTRIBUTE_V("Distribute vertically"),
+    SAME_SIZE("Same size"),
+    CENTER_BOTH("Centre on page")
+}
+
+data class ObjectVisualBoundsMm(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
+}
+
+data class EdgeHitFlags(
+    val left: Boolean = false,
+    val top: Boolean = false,
+    val right: Boolean = false,
+    val bottom: Boolean = false
+) {
+    val any: Boolean get() = left || top || right || bottom
 }
 
 enum class SnapGuideOrientation {

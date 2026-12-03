@@ -328,6 +328,7 @@ fun SaveFileBottomSheet(
 fun RenameDocumentDialog(
     currentFullName: String,
     title: String = "Rename file",
+    existingNames: Set<String> = emptySet(),
     onConfirm: (newFullName: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -340,7 +341,14 @@ fun RenameDocumentDialog(
     }
 
     var input by remember(currentFullName) { mutableStateOf(initialBase) }
-    val validation = remember(input) { FileNamingEngine.validateFileBaseName(input) }
+    val validation = remember(input, existingNames, currentFullName) {
+        FileNamingEngine.validateRenameWithClash(
+            rawBaseInput = input,
+            extension = fixedExt,
+            existingNamesInFolder = existingNames,
+            currentFullName = currentFullName
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
