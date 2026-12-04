@@ -13,11 +13,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -75,6 +77,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -87,6 +90,7 @@ import com.example.service.FileDetailsInfo
 import com.example.service.FileOptionAction
 import com.example.service.FileOptionRowSpec
 import com.example.service.FileOptionsConfig
+import com.example.ui.responsive.ResponsiveLayoutRules
 import com.example.ui.theme.BurntOrange
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -309,13 +313,13 @@ private fun FileOptionsGlassGroupCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .heightIn(min = 56.dp)
                     .clickable(
                         role = Role.Button,
                         onClickLabel = row.label
                     ) { onRowClick(row) }
                     .alpha(if (row.enabled) 1f else 0.5f)
-                    .padding(horizontal = 18.dp)
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
                     .semantics { contentDescription = row.label }
                     .testTag("file_option_${row.action.name.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -337,7 +341,7 @@ private fun FileOptionsGlassGroupCard(
                     fontWeight = FontWeight.Medium,
                     color = tint,
                     modifier = Modifier.weight(1f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -453,29 +457,66 @@ fun FileInfoDetailsSheet(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { onCopyPath(info.fullPath) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("info_copy_path_button")
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy path")
-                    }
-                    Button(
-                        onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                    ) {
-                        Text("Done")
+                val densityFontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val stackButtons = ResponsiveLayoutRules.shouldStackSideBySideButtons(
+                        availableWidthDp = maxWidth.value,
+                        fontScale = densityFontScale,
+                        minLabelWidthAt1xDp = 96f,
+                        extraChromePerButtonDp = 42f
+                    )
+                    if (stackButtons) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onCopyPath(info.fullPath) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("info_copy_path_button")
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy path", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = onDismiss,
+                                colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Text("Done", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onCopyPath(info.fullPath) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("info_copy_path_button")
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy path", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = onDismiss,
+                                colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Text("Done", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }

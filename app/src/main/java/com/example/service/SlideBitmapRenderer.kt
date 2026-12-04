@@ -1,0 +1,622 @@
+package com.example.service
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.Build
+import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
+import android.text.style.UnderlineSpan
+import com.example.model.PptxSlide
+import com.example.model.SlideFill
+import com.example.model.SlideParagraph
+import com.example.model.SlidePathCmd
+import com.example.model.SlideShapeKind
+import com.example.model.SlideStroke
+import com.example.model.SlideTextAlign
+import com.example.model.SlideTextBody
+import com.example.model.SlideVerticalAlign
+import com.example.model.SlideVisualElement
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Renders a [PptxSlide] onto an Android [Bitmap] preserving exact slide aspect ratio,
+ * backgrounds, gradients, vector/freeform shapes, embedded images, tables, and styled text boxes.
+ */
+object SlideBitmapRenderer {
+
+    fun targetHeightForWidth(slide: PptxSlide, width: Int): Int {
+        val ratio = if (slide.slideWidthPt > 1f && slide.slideHeightPt > 1f) {
+            slide.slideHeightPt / slide.slideWidthPt
+        } else {
+            9f / 16f
+        }
+        return (width * ratio).roundToInt().coerceAtLeast(120)
+    }
+
+    fun render(slide: PptxSlide, width: Int = 1280, height: Int = 0): Bitmap {
+        val outW = width.coerceAtLeast(120)
+        val outH = if (height > 0) height else targetHeightForWidth(slide, outW)
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val slideW = slide.slideWidthPt.takeIf { it > 1f } ?: 720f
+        val slideH = slide.slideHeightPt.takeIf { it > 1f } ?: 540f
+        val scaleX = outW.toFloat() / slideW
+        val scaleY = outH.toFloat() / slideH
+        val scale = min(scaleX, scaleY)
+
+        // 1. Background
+        val bg = slide.background
+        if (bg != null) {
+            drawFillInRect(canvas, bg, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), null)
+        } else {
+            canvas.drawColor(Color.WHITE)
+        }
+
+        // If slide has no parsed visual elements, fall back to a clean white slide layout
+        if (slide.elements.isEmpty()) {
+            drawFallbackPlainSlide(canvas, slide, outW, outH, scale)
+            return bmp
+        }
+
+        // 2. Render all visual elements in z-order
+        for (el in slide.elements) {
+            val left = el.xFrac * outW
+            val top = el.yFrac * outH
+            val right = left + el.wFrac * outW
+            val bottom = top + el.hFrac * outH
+            val rect = RectF(
+                min(left, right),
+                min(top, bottom),
+                max(left, right),
+                max(top, bottom)
+            )
+            if (rect.width() < 0.5f && rect.height() < 0.5f) continue
+
+            when (el) {
+                is SlideVisualElement.PictureElement -> drawPicture(canvas, el, rect, scale)
+                is SlideVisualElement.ShapeElement -> drawShape(canvas, el, rect, left, top, right, bottom, scale)
+                is SlideVisualElement.TableElement -> drawTable(canvas, el, rect, scale)
+            }
+        }
+
+        return bmp
+    }
+
+    private fun drawPicture(
+        canvas: Canvas,
+        el: SlideVisualElement.PictureElement,
+        rect: RectF,
+        scale: Float
+    ) {
+        val decoded = decodeSampledBitmap(el.imageBytes, rect.width().roundToInt().coerceAtLeast(64), rect.height().roundToInt().coerceAtLeast(64))
+        canvas.save()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        if (el.rotationDeg != 0f) canvas.rotate(el.rotationDeg, cx, cy)
+        if (el.flipH || el.flipV) {
+            canvas.scale(if (el.flipH) -1f else 1f, if (el.flipV) -1f else 1f, cx, cy)
+        }
+        if (decoded != null) {
+            try {
+                val srcL = (el.cropLeftFrac.coerceIn(0f, 0.9f) * decoded.width).roundToInt()
+                val srcT = (el.cropTopFrac.coerceIn(0f, 0.9f) * decoded.height).roundToInt()
+                val srcR = ((1f - el.cropRightFrac.coerceIn(0f, 0.9f)) * decoded.width).roundToInt()
+                    .coerceAtLeast(srcL + 1)
+                val srcB = ((1f - el.cropBottomFrac.coerceIn(0f, 0.9f)) * decoded.height).roundToInt()
+                    .coerceAtLeast(srcT + 1)
+                val srcRect = Rect(srcL, srcT, srcR, srcB)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(decoded, srcRect, rect, paint)
+            } finally {
+                decoded.recycle()
+            }
+        }
+        el.stroke?.let { st ->
+            canvas.drawRect(rect, buildStrokePaint(st, scale))
+        }
+        canvas.restore()
+    }
+
+    private fun drawShape(
+        canvas: Canvas,
+        el: SlideVisualElement.ShapeElement,
+        rect: RectF,
+        rawLeft: Float,
+        rawTop: Float,
+        rawRight: Float,
+        rawBottom: Float,
+        scale: Float
+    ) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+
+        // Geometry pass (with flip + rotation)
+        if (el.fill != null || el.stroke != null) {
+            canvas.save()
+            if (el.rotationDeg != 0f) canvas.rotate(el.rotationDeg, cx, cy)
+            if (el.flipH || el.flipV) {
+                canvas.scale(if (el.flipH) -1f else 1f, if (el.flipV) -1f else 1f, cx, cy)
+            }
+
+            if (el.kind == SlideShapeKind.LINE) {
+                el.stroke?.let { st ->
+                    val paint = buildStrokePaint(st, scale)
+                    canvas.drawLine(rawLeft, rawTop, rawRight, rawBottom, paint)
+                }
+            } else {
+                val path = buildShapePath(el, rect)
+                el.fill?.let { fill ->
+                    drawFillInRect(canvas, fill, rect, path)
+                }
+                el.stroke?.let { st ->
+                    canvas.drawPath(path, buildStrokePaint(st, scale))
+                }
+            }
+            canvas.restore()
+        }
+
+        // Text pass (rotation only; text itself is never mirrored by flipH/flipV)
+        val textBody = el.textBody
+        if (textBody != null && textBody.paragraphs.isNotEmpty() && el.kind != SlideShapeKind.LINE) {
+            canvas.save()
+            if (el.rotationDeg != 0f) canvas.rotate(el.rotationDeg, cx, cy)
+            drawTextBody(canvas, textBody, rect, scale)
+            canvas.restore()
+        }
+    }
+
+    private fun buildShapePath(el: SlideVisualElement.ShapeElement, rect: RectF): Path {
+        val path = Path()
+        val l = rect.left
+        val t = rect.top
+        val r = rect.right
+        val b = rect.bottom
+        val w = rect.width()
+        val h = rect.height()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+
+        when (el.kind) {
+            SlideShapeKind.RECTANGLE -> path.addRect(rect, Path.Direction.CW)
+            SlideShapeKind.ROUND_RECT -> {
+                val rad = min(w, h) * el.roundRadiusFrac.coerceIn(0f, 0.5f)
+                path.addRoundRect(rect, rad, rad, Path.Direction.CW)
+            }
+            SlideShapeKind.ELLIPSE -> path.addOval(rect, Path.Direction.CW)
+            SlideShapeKind.TRIANGLE -> {
+                path.moveTo(cx, t)
+                path.lineTo(r, b)
+                path.lineTo(l, b)
+                path.close()
+            }
+            SlideShapeKind.RIGHT_TRIANGLE -> {
+                path.moveTo(l, t)
+                path.lineTo(r, b)
+                path.lineTo(l, b)
+                path.close()
+            }
+            SlideShapeKind.DIAMOND -> {
+                path.moveTo(cx, t)
+                path.lineTo(r, cy)
+                path.lineTo(cx, b)
+                path.lineTo(l, cy)
+                path.close()
+            }
+            SlideShapeKind.ARROW_RIGHT -> {
+                val headW = (w * 0.34f).coerceAtMost(h * 0.85f)
+                val bodyTop = t + h * 0.25f
+                val bodyBot = b - h * 0.25f
+                path.moveTo(l, bodyTop)
+                path.lineTo(r - headW, bodyTop)
+                path.lineTo(r - headW, t)
+                path.lineTo(r, cy)
+                path.lineTo(r - headW, b)
+                path.lineTo(r - headW, bodyBot)
+                path.lineTo(l, bodyBot)
+                path.close()
+            }
+            SlideShapeKind.ARROW_LEFT -> {
+                val headW = (w * 0.34f).coerceAtMost(h * 0.85f)
+                val bodyTop = t + h * 0.25f
+                val bodyBot = b - h * 0.25f
+                path.moveTo(l, cy)
+                path.lineTo(l + headW, t)
+                path.lineTo(l + headW, bodyTop)
+                path.lineTo(r, bodyTop)
+                path.lineTo(r, bodyBot)
+                path.lineTo(l + headW, bodyBot)
+                path.lineTo(l + headW, b)
+                path.close()
+            }
+            SlideShapeKind.PENTAGON -> addRegularPolygon(path, cx, cy, w / 2f, h / 2f, 5, -90f)
+            SlideShapeKind.HEXAGON -> addRegularPolygon(path, cx, cy, w / 2f, h / 2f, 6, 0f)
+            SlideShapeKind.STAR -> addStarPolygon(path, cx, cy, w / 2f, h / 2f, 5)
+            SlideShapeKind.LINE -> {
+                path.moveTo(l, t)
+                path.lineTo(r, b)
+            }
+            SlideShapeKind.CUSTOM_PATH -> {
+                if (el.customPaths.isEmpty()) {
+                    path.addRect(rect, Path.Direction.CW)
+                } else {
+                    for (sub in el.customPaths) {
+                        for (cmd in sub) {
+                            when (cmd) {
+                                is SlidePathCmd.MoveTo -> path.moveTo(l + cmd.xNorm * w, t + cmd.yNorm * h)
+                                is SlidePathCmd.LineTo -> path.lineTo(l + cmd.xNorm * w, t + cmd.yNorm * h)
+                                is SlidePathCmd.QuadTo -> path.quadTo(
+                                    l + cmd.cxNorm * w, t + cmd.cyNorm * h,
+                                    l + cmd.xNorm * w, t + cmd.yNorm * h
+                                )
+                                is SlidePathCmd.CubicTo -> path.cubicTo(
+                                    l + cmd.c1xNorm * w, t + cmd.c1yNorm * h,
+                                    l + cmd.c2xNorm * w, t + cmd.c2yNorm * h,
+                                    l + cmd.xNorm * w, t + cmd.yNorm * h
+                                )
+                                SlidePathCmd.Close -> path.close()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return path
+    }
+
+    private fun addRegularPolygon(
+        path: Path,
+        cx: Float,
+        cy: Float,
+        rx: Float,
+        ry: Float,
+        sides: Int,
+        startDeg: Float
+    ) {
+        for (i in 0 until sides) {
+            val rad = Math.toRadians((startDeg + i * (360f / sides)).toDouble())
+            val x = cx + (rx * cos(rad)).toFloat()
+            val y = cy + (ry * sin(rad)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+    }
+
+    private fun addStarPolygon(path: Path, cx: Float, cy: Float, rx: Float, ry: Float, points: Int) {
+        val total = points * 2
+        for (i in 0 until total) {
+            val factor = if (i % 2 == 0) 1f else 0.42f
+            val rad = Math.toRadians((-90f + i * (360f / total)).toDouble())
+            val x = cx + (rx * factor * cos(rad)).toFloat()
+            val y = cy + (ry * factor * sin(rad)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+    }
+
+    private fun drawFillInRect(canvas: Canvas, fill: SlideFill, rect: RectF, path: Path?) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        when (fill) {
+            is SlideFill.Solid -> {
+                paint.color = fill.colorArgb
+                if (path != null) canvas.drawPath(path, paint) else canvas.drawRect(rect, paint)
+            }
+            is SlideFill.LinearGradient -> {
+                if (fill.colors.isEmpty()) return
+                if (fill.colors.size == 1) {
+                    paint.color = fill.colors.first()
+                } else {
+                    val rad = Math.toRadians(fill.angleDeg.toDouble())
+                    val dx = cos(rad).toFloat()
+                    val dy = sin(rad).toFloat()
+                    val halfW = rect.width() / 2f
+                    val halfH = rect.height() / 2f
+                    val x0 = rect.centerX() - dx * halfW
+                    val y0 = rect.centerY() - dy * halfH
+                    val x1 = rect.centerX() + dx * halfW
+                    val y1 = rect.centerY() + dy * halfH
+                    val posArray = if (fill.stops.size == fill.colors.size) {
+                        fill.stops.toFloatArray()
+                    } else null
+                    paint.shader = LinearGradient(
+                        x0, y0, x1, y1,
+                        fill.colors.toIntArray(),
+                        posArray,
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                if (path != null) canvas.drawPath(path, paint) else canvas.drawRect(rect, paint)
+            }
+            is SlideFill.ImageFill -> {
+                val bmp = decodeSampledBitmap(
+                    fill.imageBytes,
+                    rect.width().roundToInt().coerceAtLeast(64),
+                    rect.height().roundToInt().coerceAtLeast(64)
+                ) ?: return
+                try {
+                    canvas.save()
+                    if (path != null) canvas.clipPath(path) else canvas.clipRect(rect)
+                    val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                    canvas.drawBitmap(bmp, null, rect, imgPaint)
+                    canvas.restore()
+                } finally {
+                    bmp.recycle()
+                }
+            }
+        }
+    }
+
+    private fun buildStrokePaint(stroke: SlideStroke, scale: Float): Paint {
+        return Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = stroke.colorArgb
+            strokeWidth = (stroke.widthPt * scale).coerceAtLeast(1f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            if (stroke.dashed) {
+                val dash = (strokeWidth * 3.5f).coerceAtLeast(6f)
+                pathEffect = DashPathEffect(floatArrayOf(dash, dash * 0.7f), 0f)
+            }
+        }
+    }
+
+    private data class BuiltParagraphLayout(
+        val paragraph: SlideParagraph,
+        val layout: StaticLayout,
+        val leftIndentPx: Float,
+        val spaceBeforePx: Float,
+        val spaceAfterPx: Float
+    )
+
+    private fun drawTextBody(canvas: Canvas, body: SlideTextBody, rect: RectF, scale: Float) {
+        val padL = body.marginLeftPt * scale
+        val padT = body.marginTopPt * scale
+        val padR = body.marginRightPt * scale
+        val padB = body.marginBottomPt * scale
+        val contentLeft = rect.left + padL
+        val contentTop = rect.top + padT
+        val contentW = (rect.width() - padL - padR).coerceAtLeast(24f)
+        val contentH = (rect.height() - padT - padB).coerceAtLeast(12f)
+
+        val basePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 18f * scale
+        }
+
+        val builtLayouts = ArrayList<BuiltParagraphLayout>(body.paragraphs.size)
+        var totalHeight = 0f
+
+        for (p in body.paragraphs) {
+            val ssb = SpannableStringBuilder()
+            val hasVisibleText = p.runs.any { it.text.isNotEmpty() }
+            if (p.bullet != null && hasVisibleText) {
+                val bulletText = "${p.bullet}  "
+                val start = ssb.length
+                ssb.append(bulletText)
+                val firstRun = p.runs.firstOrNull()
+                val bulletSizePx = ((firstRun?.fontSizePt ?: 18f) * scale).coerceAtLeast(6f).roundToInt()
+                val bulletColor = p.bulletColorArgb ?: firstRun?.colorArgb ?: Color.DKGRAY
+                ssb.setSpan(AbsoluteSizeSpan(bulletSizePx, false), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(ForegroundColorSpan(bulletColor), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+
+            for (run in p.runs) {
+                if (run.text.isEmpty()) continue
+                val start = ssb.length
+                ssb.append(run.text)
+                val end = ssb.length
+                val sizePx = (run.fontSizePt * scale).coerceAtLeast(6f).roundToInt()
+                ssb.setSpan(AbsoluteSizeSpan(sizePx, false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(ForegroundColorSpan(run.colorArgb), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+                val style = when {
+                    run.bold && run.italic -> Typeface.BOLD_ITALIC
+                    run.bold -> Typeface.BOLD
+                    run.italic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
+                if (style != Typeface.NORMAL) {
+                    ssb.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                if (run.underline) {
+                    ssb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                val family = when {
+                    run.fontFamily.contains("serif", ignoreCase = true) &&
+                        !run.fontFamily.contains("sans", ignoreCase = true) -> "serif"
+                    run.fontFamily.contains("mono", ignoreCase = true) ||
+                        run.fontFamily.contains("courier", ignoreCase = true) -> "monospace"
+                    else -> "sans-serif"
+                }
+                ssb.setSpan(TypefaceSpan(family), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+
+            if (ssb.isEmpty()) {
+                // Blank spacer paragraph
+                val emptySizePx = ((p.runs.firstOrNull()?.fontSizePt ?: 14f) * scale * 0.7f)
+                totalHeight += emptySizePx
+                continue
+            }
+
+            val marginPx = (p.marginLeftPt * scale).coerceIn(0f, contentW * 0.4f)
+            val availW = (contentW - marginPx).roundToInt().coerceAtLeast(16)
+            val layoutAlign = when (p.align) {
+                SlideTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+                SlideTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                else -> Layout.Alignment.ALIGN_NORMAL
+            }
+            val builder = StaticLayout.Builder.obtain(ssb, 0, ssb.length, basePaint, availW)
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, p.lineSpacingMult.coerceIn(0.8f, 2.5f))
+                .setIncludePad(false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && p.align == SlideTextAlign.JUSTIFY) {
+                builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+            }
+            val layout = builder.build()
+            val beforePx = p.spaceBeforePt * scale
+            val afterPx = p.spaceAfterPt * scale
+            totalHeight += beforePx + layout.height + afterPx
+            builtLayouts.add(
+                BuiltParagraphLayout(
+                    paragraph = p,
+                    layout = layout,
+                    leftIndentPx = marginPx,
+                    spaceBeforePx = beforePx,
+                    spaceAfterPx = afterPx
+                )
+            )
+        }
+
+        var cursorY = when (body.verticalAlign) {
+            SlideVerticalAlign.TOP -> contentTop
+            SlideVerticalAlign.MIDDLE -> contentTop + (contentH - totalHeight) / 2f
+            SlideVerticalAlign.BOTTOM -> (contentTop + contentH - totalHeight).coerceAtLeast(contentTop)
+        }
+
+        for (item in builtLayouts) {
+            cursorY += item.spaceBeforePx
+            canvas.save()
+            canvas.translate(contentLeft + item.leftIndentPx, cursorY)
+            item.layout.draw(canvas)
+            canvas.restore()
+            cursorY += item.layout.height + item.spaceAfterPx
+        }
+    }
+
+    private fun drawTable(canvas: Canvas, table: SlideVisualElement.TableElement, rect: RectF, scale: Float) {
+        if (table.rows.isEmpty()) return
+        val rowCount = table.rows.size
+        val colCount = table.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: return
+
+        val colWidths = if (table.colWidthsFrac.size == colCount) {
+            val sum = table.colWidthsFrac.sum().coerceAtLeast(0.01f)
+            table.colWidthsFrac.map { (it / sum) * rect.width() }
+        } else {
+            List(colCount) { rect.width() / colCount }
+        }
+        val rowHeights = if (table.rowHeightsFrac.size == rowCount) {
+            val sum = table.rowHeightsFrac.sum().coerceAtLeast(0.01f)
+            table.rowHeightsFrac.map { (it / sum) * rect.height() }
+        } else {
+            List(rowCount) { rect.height() / rowCount }
+        }
+
+        var curY = rect.top
+        table.rows.forEachIndexed { rIdx, row ->
+            val rowH = rowHeights.getOrElse(rIdx) { rect.height() / rowCount }
+            var curX = rect.left
+            for (cIdx in 0 until colCount) {
+                val colW = colWidths.getOrElse(cIdx) { rect.width() / colCount }
+                val cellRect = RectF(curX, curY, curX + colW, curY + rowH)
+                val cell = row.getOrNull(cIdx)
+                if (cell?.fillColorArgb != null) {
+                    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = cell.fillColorArgb
+                        style = Paint.Style.FILL
+                    }
+                    canvas.drawRect(cellRect, fillPaint)
+                }
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = cell?.borderColorArgb ?: 0xFFB8C0CC.toInt()
+                    style = Paint.Style.STROKE
+                    strokeWidth = max(1f, scale * 0.75f)
+                }
+                canvas.drawRect(cellRect, borderPaint)
+                if (cell != null && cell.paragraphs.isNotEmpty()) {
+                    drawTextBody(
+                        canvas,
+                        SlideTextBody(
+                            paragraphs = cell.paragraphs,
+                            verticalAlign = SlideVerticalAlign.MIDDLE,
+                            marginLeftPt = 4f,
+                            marginTopPt = 3f,
+                            marginRightPt = 4f,
+                            marginBottomPt = 3f
+                        ),
+                        cellRect,
+                        scale
+                    )
+                }
+                curX += colW
+            }
+            curY += rowH
+        }
+    }
+
+    private fun drawFallbackPlainSlide(
+        canvas: Canvas,
+        slide: PptxSlide,
+        width: Int,
+        height: Int,
+        scale: Float
+    ) {
+        val marginX = 56f * scale
+        val marginY = 48f * scale
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1F1A17")
+            textSize = 32f * scale
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val titleLayout = StaticLayout.Builder.obtain(
+            slide.title, 0, slide.title.length, titlePaint, (width - marginX * 2).roundToInt().coerceAtLeast(64)
+        ).build()
+        canvas.save()
+        canvas.translate(marginX, marginY)
+        titleLayout.draw(canvas)
+        canvas.restore()
+
+        val bodyText = slide.bodyLines.joinToString("\n\n") { "•  $it" }
+        if (bodyText.isNotBlank()) {
+            val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#2E2722")
+                textSize = 18f * scale
+            }
+            val bodyLayout = StaticLayout.Builder.obtain(
+                bodyText, 0, bodyText.length, bodyPaint, (width - marginX * 2).roundToInt().coerceAtLeast(64)
+            )
+                .setLineSpacing(4f, 1.15f)
+                .build()
+            canvas.save()
+            canvas.translate(marginX, marginY + titleLayout.height + 24f * scale)
+            bodyLayout.draw(canvas)
+            canvas.restore()
+        }
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, reqW: Int, reqH: Int): Bitmap? {
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                while ((opts.outWidth / (sample * 2)) >= reqW && (opts.outHeight / (sample * 2)) >= reqH) {
+                    sample *= 2
+                }
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        }.getOrNull()
+    }
+}

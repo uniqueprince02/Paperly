@@ -532,6 +532,20 @@ fun PaperlySplashScreen(
                         color = mutedColor,
                         textAlign = TextAlign.Center
                     )
+                    Surface(
+                        color = BurntOrange.copy(alpha = if (isDark) 0.16f else 0.10f),
+                        shape = RoundedCornerShape(99.dp),
+                        border = BorderStroke(1.dp, BurntOrange.copy(alpha = 0.24f))
+                    ) {
+                        Text(
+                            text = "v${com.example.BuildConfig.VERSION_NAME}",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            color = if (isDark) BurntOrangeLight else BurntOrange,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 

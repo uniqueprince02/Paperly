@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,6 +104,7 @@ import com.example.scanner.model.ScannerStep
 import com.example.scanner.viewmodel.ScannerUiState
 import com.example.scanner.viewmodel.ScannerViewModel
 import com.example.service.FileHelperService
+import com.example.ui.responsive.ResponsiveLayoutRules
 import com.example.ui.theme.BurntOrange
 import com.example.watermark.PaperlyWatermarkPreviewOverlay
 import java.io.File
@@ -129,7 +131,9 @@ fun ScannerEnhanceStepScreen(
                         .orEmpty()
                     Text(
                         text = if (uiState.pages.isEmpty()) "Enhance"
-                        else "Page ${uiState.selectedPageIndex + 1} of ${uiState.pages.size}$typeSuffix"
+                        else "Page ${uiState.selectedPageIndex + 1} of ${uiState.pages.size}$typeSuffix",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
@@ -145,7 +149,7 @@ fun ScannerEnhanceStepScreen(
                             .minimumInteractiveComponentSize()
                             .testTag("enhance_export_button")
                     ) {
-                        Text("Export", fontWeight = FontWeight.Bold)
+                        Text("Export", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
@@ -337,12 +341,12 @@ fun ScannerEnhanceStepScreen(
             ) {
                 OutlinedButton(
                     onClick = onAddMorePages,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("enhance_add_page_button")
                 ) {
                     Icon(Icons.Default.AddAPhoto, contentDescription = "Add page", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add", maxLines = 1, softWrap = false)
                 }
 
                 LazyRow(
@@ -363,11 +367,12 @@ fun ScannerEnhanceStepScreen(
                 Button(
                     onClick = { scannerVm.navigateToStep(ScannerStep.EXPORT) },
                     colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Done")
+                    Text("Done", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -464,7 +469,7 @@ private fun BeforeAfterComparisonView(
                 .align(Alignment.TopStart)
                 .padding(10.dp)
         ) {
-            Text("Before", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+            Text("Before", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
         }
         Surface(
             color = BurntOrange.copy(alpha = 0.9f),
@@ -473,7 +478,7 @@ private fun BeforeAfterComparisonView(
                 .align(Alignment.TopEnd)
                 .padding(10.dp)
         ) {
-            Text("After", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+            Text("After", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
         }
     }
 }
@@ -563,7 +568,13 @@ fun ScannerExportStepScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Export Scan (${uiState.pages.size} page${if (uiState.pages.size == 1) "" else "s"})") },
+                title = {
+                    Text(
+                        text = "Export Scan (${uiState.pages.size} page${if (uiState.pages.size == 1) "" else "s"})",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBackToEnhance, modifier = Modifier.minimumInteractiveComponentSize()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to enhance")
@@ -774,28 +785,64 @@ fun ScannerExportStepScreen(
                             "Ready • ${FileHelperService.formatBytes(result.file.length())}",
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = { onSaveToDevice(result.file, result.fileName, result.mimeType) },
-                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Save")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    onShareFile(
-                                        result.file,
-                                        result.file.extension.ifBlank { opts.format.ext },
-                                        result.fileName
-                                    )
-                                },
-                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
-                            ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Share")
+                        val densityFontScale = LocalDensity.current.fontScale
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val stackActions = ResponsiveLayoutRules.shouldStackSideBySideButtons(
+                                availableWidthDp = maxWidth.value,
+                                fontScale = densityFontScale,
+                                minLabelWidthAt1xDp = 84f,
+                                extraChromePerButtonDp = 44f
+                            )
+                            if (stackActions) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { onSaveToDevice(result.file, result.fileName, result.mimeType) },
+                                        modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Save", maxLines = 1, softWrap = false)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onShareFile(
+                                                result.file,
+                                                result.file.extension.ifBlank { opts.format.ext },
+                                                result.fileName
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Share", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { onSaveToDevice(result.file, result.fileName, result.mimeType) },
+                                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Save", maxLines = 1, softWrap = false)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onShareFile(
+                                                result.file,
+                                                result.file.extension.ifBlank { opts.format.ext },
+                                                result.fileName
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Share", maxLines = 1, softWrap = false)
+                                    }
+                                }
                             }
                         }
                     }

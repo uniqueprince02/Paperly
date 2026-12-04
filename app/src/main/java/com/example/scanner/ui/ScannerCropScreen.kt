@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -12,19 +13,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -34,21 +38,22 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.ContactPage
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,18 +63,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -78,12 +92,14 @@ import com.example.scanner.model.ScanCorner
 import com.example.scanner.model.ScanObjectType
 import com.example.scanner.viewmodel.ScannerUiState
 import com.example.scanner.viewmodel.ScannerViewModel
+import com.example.ui.responsive.ResponsiveLayoutRules
+import com.example.ui.responsive.ScannerBottomActionMode
+import com.example.ui.responsive.ScannerTopBarMode
 import com.example.ui.theme.BurntOrange
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScannerCropStepScreen(
     uiState: ScannerUiState,
@@ -95,83 +111,10 @@ fun ScannerCropStepScreen(
     Scaffold(
         containerColor = Color(0xFF14110F),
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF1E1916),
-                    titleContentColor = Color.White,
-                    actionIconContentColor = Color.White
-                ),
-                title = {
-                    val typeIcon = when (draft.detectedObjectType) {
-                        ScanObjectType.BOOK -> Icons.AutoMirrored.Filled.MenuBook
-                        ScanObjectType.ID_CARD -> Icons.Default.Badge
-                        ScanObjectType.RECEIPT -> Icons.AutoMirrored.Filled.ReceiptLong
-                        ScanObjectType.BUSINESS_CARD -> Icons.Default.ContactPage
-                        else -> Icons.Default.Description
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Adjust Crop")
-                        if (draft.detectedObjectType != ScanObjectType.UNKNOWN || uiState.smartScanEnabled) {
-                            Surface(
-                                color = BurntOrange.copy(alpha = 0.22f),
-                                shape = RoundedCornerShape(99.dp),
-                                border = BorderStroke(1.dp, BurntOrange.copy(alpha = 0.65f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(typeIcon, contentDescription = null, tint = BurntOrange, modifier = Modifier.size(13.dp))
-                                    Text(
-                                        text = draft.detectedObjectType.label,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                },
-                navigationIcon = {
-                    TextButton(
-                        onClick = { scannerVm.retakeFromCropReview() },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("crop_retake_button")
-                    ) {
-                        Text("Retake", color = Color.White)
-                    }
-                },
-                actions = {
-                    Surface(
-                        color = if (uiState.showWarpedPreviewInCrop) BurntOrange else Color.White.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(99.dp),
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .clickable { scannerVm.toggleCropWarpedPreview() }
-                            .minimumInteractiveComponentSize()
-                            .testTag("crop_preview_toggle")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.Preview, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = if (uiState.showWarpedPreviewInCrop) "Corners" else "Flat Preview",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                },
-                modifier = Modifier.statusBarsPadding()
+            ScannerCropTopBar(
+                showWarpedPreview = uiState.showWarpedPreviewInCrop,
+                onRetake = { scannerVm.retakeFromCropReview() },
+                onTogglePreview = { scannerVm.toggleCropWarpedPreview() }
             )
         },
         bottomBar = {
@@ -187,143 +130,508 @@ fun ScannerCropStepScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Identified Type selector row (Document / Book / ID Card / Receipt / Card)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Type:",
-                            color = Color.White.copy(alpha = 0.7f),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        listOf(
-                            ScanObjectType.DOCUMENT,
-                            ScanObjectType.BOOK,
-                            ScanObjectType.ID_CARD,
-                            ScanObjectType.RECEIPT,
-                            ScanObjectType.BUSINESS_CARD
-                        ).forEach { objType ->
-                            val isSel = draft.detectedObjectType == objType
-                            FilterChip(
-                                selected = isSel,
-                                onClick = { scannerVm.setCropObjectType(objType) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = Color.White.copy(alpha = 0.08f),
-                                    labelColor = Color.White.copy(alpha = 0.85f),
-                                    selectedContainerColor = BurntOrange,
-                                    selectedLabelColor = Color.White
-                                ),
-                                label = { Text(objType.label, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
-
-                    // Aspect Ratio Presets
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Aspect:",
-                            color = Color.White.copy(alpha = 0.7f),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        AspectPreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = draft.aspectPreset == preset,
-                                onClick = { scannerVm.setCropAspectPreset(preset) },
-                                label = { Text(preset.label) }
-                            )
-                        }
-                    }
-
-                    // Tools row + Next
+                    // Identified Type selector row (pinned "Type:" label + horizontal scrollable chips with edge fade)
+                    val typeScroll = rememberScrollState()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { scannerVm.reAutoDetectCropCorners() },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Auto", color = Color.White)
-                        }
-                        OutlinedButton(
-                            onClick = { scannerVm.setCropFullImage() },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        ) {
-                            Icon(Icons.Default.CropFree, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Full", color = Color.White)
-                        }
-                        OutlinedButton(
-                            onClick = { scannerVm.rotateCropDraft90Cw() },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90°", tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
-
-                        Button(
-                            onClick = { scannerVm.confirmCropAndProceedToEnhance() },
-                            colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                        Text(
+                            text = "Type:",
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .testTag("crop_next_button")
+                                .horizontalEdgeFade(typeScroll)
+                                .horizontalScroll(typeScroll),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Next", fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                            listOf(
+                                ScanObjectType.DOCUMENT,
+                                ScanObjectType.BOOK,
+                                ScanObjectType.ID_CARD,
+                                ScanObjectType.RECEIPT,
+                                ScanObjectType.BUSINESS_CARD
+                            ).forEach { objType ->
+                                val isSel = draft.detectedObjectType == objType
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { scannerVm.setCropObjectType(objType) },
+                                    modifier = Modifier.minimumInteractiveComponentSize(),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Color.White.copy(alpha = 0.08f),
+                                        labelColor = Color.White.copy(alpha = 0.85f),
+                                        selectedContainerColor = BurntOrange,
+                                        selectedLabelColor = Color.White
+                                    ),
+                                    label = {
+                                        Text(
+                                            text = objType.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
+
+                    // Aspect Ratio Presets (pinned "Aspect:" label + horizontal scrollable chips with edge fade)
+                    val aspectScroll = rememberScrollState()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Aspect:",
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalEdgeFade(aspectScroll)
+                                .horizontalScroll(aspectScroll),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AspectPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = draft.aspectPreset == preset,
+                                    onClick = { scannerVm.setCropAspectPreset(preset) },
+                                    modifier = Modifier.minimumInteractiveComponentSize(),
+                                    label = {
+                                        Text(
+                                            text = preset.label,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    ScannerCropBottomActionRow(
+                        onAutoCrop = { scannerVm.reAutoDetectCropCorners() },
+                        onFullCrop = { scannerVm.setCropFullImage() },
+                        onRotate90 = { scannerVm.rotateCropDraft90Cw() },
+                        onNext = { scannerVm.confirmCropAndProceedToEnhance() }
+                    )
                 }
             }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(16.dp),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (uiState.showWarpedPreviewInCrop) {
-                val warped = uiState.cropLiveWarpedBitmap
-                if (warped != null && !warped.isRecycled) {
-                    Image(
-                        bitmap = warped.asImageBitmap(),
-                        contentDescription = "Live flattened preview",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Text("Generating flat preview...", color = Color.White)
+            if (draft.detectedObjectType != ScanObjectType.UNKNOWN || uiState.smartScanEnabled) {
+                val typeIcon = when (draft.detectedObjectType) {
+                    ScanObjectType.BOOK -> Icons.AutoMirrored.Filled.MenuBook
+                    ScanObjectType.ID_CARD -> Icons.Default.Badge
+                    ScanObjectType.RECEIPT -> Icons.AutoMirrored.Filled.ReceiptLong
+                    ScanObjectType.BUSINESS_CARD -> Icons.Default.ContactPage
+                    else -> Icons.Default.Description
                 }
-            } else if (bmp != null && !bmp.isRecycled) {
-                InteractiveQuadCropEditor(
-                    bitmap = bmp,
-                    corners = draft.quad.asList(),
-                    onUpdateCorner = { idx, corner, snap ->
-                        scannerVm.updateCropCorner(idx, corner, snap)
+                Surface(
+                    color = BurntOrange.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(99.dp),
+                    border = BorderStroke(1.dp, BurntOrange.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(typeIcon, contentDescription = null, tint = BurntOrange, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = draft.detectedObjectType.label,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
-                )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (uiState.showWarpedPreviewInCrop) {
+                    val warped = uiState.cropLiveWarpedBitmap
+                    if (warped != null && !warped.isRecycled) {
+                        Image(
+                            bitmap = warped.asImageBitmap(),
+                            contentDescription = "Live flattened preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text("Generating flat preview...", color = Color.White)
+                    }
+                } else if (bmp != null && !bmp.isRecycled) {
+                    InteractiveQuadCropEditor(
+                        bitmap = bmp,
+                        corners = draft.quad.asList(),
+                        onUpdateCorner = { idx, corner, snap ->
+                            scannerVm.updateCropCorner(idx, corner, snap)
+                        }
+                    )
+                }
             }
         }
     }
 }
+
+@Composable
+internal fun ScannerCropTopBar(
+    showWarpedPreview: Boolean,
+    onRetake: () -> Unit,
+    onTogglePreview: () -> Unit,
+    applyStatusBarPadding: Boolean = true
+) {
+    val fontScale = LocalDensity.current.fontScale
+    Surface(
+        color = Color(0xFF1E1916),
+        contentColor = Color.White,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+        ) {
+            val mode = ResponsiveLayoutRules.scannerTopBarMode(maxWidth.value, fontScale)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (mode == ScannerTopBarMode.WIDE_FULL_LABELS) {
+                    TextButton(
+                        onClick = onRetake,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("crop_retake_button")
+                    ) {
+                        Text("Retake", color = Color.White, maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    IconButton(
+                        onClick = onRetake,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("crop_retake_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Retake photo",
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Adjust Crop",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                val previewLabel = if (showWarpedPreview) "Corners" else "Flat Preview"
+                if (mode == ScannerTopBarMode.WIDE_FULL_LABELS) {
+                    Surface(
+                        color = if (showWarpedPreview) BurntOrange else Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(99.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onTogglePreview)
+                            .minimumInteractiveComponentSize()
+                            .testTag("crop_preview_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Preview, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = previewLabel,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = if (showWarpedPreview) BurntOrange else Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(99.dp),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(onClick = onTogglePreview)
+                            .minimumInteractiveComponentSize()
+                            .semantics { contentDescription = previewLabel }
+                            .testTag("crop_preview_toggle")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Preview,
+                                contentDescription = previewLabel,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ScannerCropBottomActionRow(
+    onAutoCrop: () -> Unit,
+    onFullCrop: () -> Unit,
+    onRotate90: () -> Unit,
+    onNext: () -> Unit
+) {
+    val fontScale = LocalDensity.current.fontScale
+    var showMoreToolsMenu by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val actionMode = ResponsiveLayoutRules.scannerBottomActionMode(maxWidth.value, fontScale)
+        val canFitThreeIconButtonsWithNext = maxWidth >= 260.dp
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when (actionMode) {
+                ScannerBottomActionMode.WIDE_LABELS,
+                ScannerBottomActionMode.COMPACT_SCROLLABLE -> {
+                    val actionScroll = rememberScrollState()
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalEdgeFade(actionScroll)
+                            .horizontalScroll(actionScroll),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onAutoCrop,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("crop_auto_button")
+                        ) {
+                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Auto", color = Color.White, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onFullCrop,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("crop_full_button")
+                        ) {
+                            Icon(Icons.Default.CropFree, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Full", color = Color.White, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onRotate90,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("crop_rotate_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.RotateRight,
+                                contentDescription = "Rotate 90°",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                ScannerBottomActionMode.ICON_ONLY_WITH_OVERFLOW -> {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (canFitThreeIconButtonsWithNext) {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clickable(onClick = onAutoCrop)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("crop_auto_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.AutoFixHigh, contentDescription = "Auto crop", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clickable(onClick = onFullCrop)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("crop_full_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.CropFree, contentDescription = "Full image", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clickable(onClick = onRotate90)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("crop_rotate_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90°", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clickable(onClick = onRotate90)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("crop_rotate_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90°", tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clickable { showMoreToolsMenu = true }
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("crop_more_tools_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "More crop tools", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showMoreToolsMenu,
+                                    onDismissRequest = { showMoreToolsMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Auto Crop") },
+                                        leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
+                                        onClick = {
+                                            showMoreToolsMenu = false
+                                            onAutoCrop()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Full Image") },
+                                        leadingIcon = { Icon(Icons.Default.CropFree, contentDescription = null) },
+                                        onClick = {
+                                            showMoreToolsMenu = false
+                                            onFullCrop()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pinned Next button on the right: NEVER crushed into an unlabeled orange blob
+            Button(
+                onClick = onNext,
+                colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .widthIn(min = 96.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("crop_next_button")
+            ) {
+                Text("Next", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+private fun Modifier.horizontalEdgeFade(scrollState: ScrollState): Modifier =
+    this
+        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            val showLeftFade = scrollState.value > 4
+            val showRightFade = scrollState.maxValue > 0 && scrollState.value < scrollState.maxValue - 4
+            if (showLeftFade || showRightFade) {
+                val leftStop = if (showLeftFade) 0.06f else 0f
+                val rightStop = if (showRightFade) 0.90f else 1f
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0f to if (showLeftFade) Color.Transparent else Color.Black,
+                        leftStop to Color.Black,
+                        rightStop to Color.Black,
+                        1f to if (showRightFade) Color.Transparent else Color.Black
+                    ),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+        }
 
 @Composable
 private fun InteractiveQuadCropEditor(

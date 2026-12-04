@@ -51,6 +51,8 @@ import androidx.navigation.toRoute
 import com.example.model.DocType
 import com.example.composer.ui.PageComposerScreen
 import com.example.scanner.ui.DocumentScannerScreen
+import com.example.service.AppUpdaterInstaller
+import com.example.service.InstallStatusEvent
 import com.example.ui.components.FileOptionsHost
 import com.example.ui.components.FileOptionsTarget
 import com.example.ui.components.OnboardingTourDialog
@@ -138,6 +140,8 @@ fun PaperlyRootApp(
     val showSettingsUpdateDot by mainVm.showSettingsUpdateDot.collectAsStateWithLifecycle()
     val pinnedQuickToolIds by mainVm.pinnedQuickToolIds.collectAsStateWithLifecycle()
     val hasSeenTour by mainVm.hasSeenOnboardingTour.collectAsStateWithLifecycle()
+    val hasExistingSettings by mainVm.hasExistingSettings.collectAsStateWithLifecycle()
+    val dismissedFreshRestorePrompt by mainVm.dismissedFreshRestorePrompt.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -197,10 +201,33 @@ fun PaperlyRootApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 mainVm.refreshStorageAndScan()
+                mainVm.onAppResumedForPendingUpdate()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        AppUpdaterInstaller.installEvents.collect { event ->
+            if (event is InstallStatusEvent.UserConfirmationNeeded) {
+                runCatching {
+                    context.startActivity(event.confirmIntent)
+                }.onFailure {
+                    mainVm.showToast("Unable to launch Android installer prompt.")
+                }
+            }
+        }
+    }
+
+    val restoreBackupOnLaunchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            mainVm.restoreSettingsFromUri(uri)
+        } else {
+            mainVm.dismissFreshRestorePrompt()
+        }
     }
 
     val openSinglePicker = rememberLauncherForActivityResult(
@@ -360,6 +387,34 @@ fun PaperlyRootApp(
                 dismissButton = {
                     TextButton(onClick = { showStoragePromptDialog = false }) {
                         Text("Not Now")
+                    }
+                }
+            )
+        }
+
+        val showFreshRestoreOffer = !showSplashOverlay &&
+            !launchedFromExternalIntent &&
+            !showStoragePromptDialog &&
+            hasSeenTour == true &&
+            hasExistingSettings == false &&
+            !dismissedFreshRestorePrompt
+        if (showFreshRestoreOffer) {
+            AlertDialog(
+                onDismissRequest = { mainVm.dismissFreshRestorePrompt() },
+                title = { Text("Restore from backup?") },
+                text = {
+                    Text("Have a Paperly-settings-backup.json file from an earlier version? Restore your preferences, pinned tools, starred documents, recent list, and file counter now.")
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        restoreBackupOnLaunchLauncher.launch(arrayOf("application/json", "*/*"))
+                    }) {
+                        Text("Restore")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { mainVm.dismissFreshRestorePrompt() }) {
+                        Text("Start fresh")
                     }
                 }
             )
@@ -526,7 +581,10 @@ fun PaperlyRootApp(
                 composable<PptxWorkspaceRoute> {
                     PptxWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = { navController.popBackStack() },
+                        onOpenFileOptions = { target ->
+                            activeOptionsTarget = target
+                        }
                     )
                 }
 

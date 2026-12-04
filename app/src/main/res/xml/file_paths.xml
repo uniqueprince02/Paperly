@@ -3,4 +3,6 @@
     <cache-path name="shared_exports" path="exports/" />
     <cache-path name="apk_updates" path="updates/" />
     <files-path name="workspace_files" path="exports/" />
+    <files-path name="internal_apk_updates" path="updates/" />
+    <external-files-path name="external_apk_updates" path="updates/" />
 </paths>

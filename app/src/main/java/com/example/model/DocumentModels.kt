@@ -68,6 +68,7 @@ enum class HomeSortField(val label: String) {
 
 @Serializable
 data class AppSettings(
+    val schemaVersion: Int = 2,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = true,
     val defaultCompression: CompressionMode = CompressionMode.BALANCED,
@@ -79,7 +80,12 @@ data class AppSettings(
     val askFileNameBeforeSaving: Boolean = true,
     val watermarkScansAndCollages: Boolean = true,
     val composerPositionStepPx: Int = 5,
-    val hasSeenPdfEditCoachMark: Boolean = false
+    val hasSeenPdfEditCoachMark: Boolean = false,
+    val lastHomeFilterCategory: DocumentFilterCategory = DocumentFilterCategory.ALL,
+    val autoCheckUpdatesOnLaunch: Boolean = false,
+    val downloadUpdatesOnWifiOnly: Boolean = true,
+    val lastUpdateCheckMs: Long = 0L,
+    val lastSeenChangelogVersionCode: Int = 0
 )
 
 @Serializable
@@ -320,7 +326,11 @@ data class PptxSlide(
     val index: Int,
     val title: String,
     val bodyLines: List<String>,
-    val notes: String
+    val notes: String,
+    val slideWidthPt: Float = 720f,
+    val slideHeightPt: Float = 540f,
+    val background: SlideFill? = null,
+    val elements: List<SlideVisualElement> = emptyList()
 )
 
 // --- Image Editor Models ---
@@ -382,6 +392,7 @@ data class DiffLine(
     val kind: DiffKind
 )
 
+@Serializable
 enum class DocumentFilterCategory(val label: String) {
     ALL("All"),
     STARRED("Starred"),
@@ -389,7 +400,10 @@ enum class DocumentFilterCategory(val label: String) {
     DOCX("DOCX"),
     SHEETS("Sheets"),
     SLIDES("Slides"),
-    TEXT("Text")
+    TEXT("Text"),
+    JSON("JSON"),
+    HTML("HTML"),
+    OTHER("Other")
 }
 
 data class DeviceDocumentItem(

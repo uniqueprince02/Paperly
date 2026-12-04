@@ -17,22 +17,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,7 +47,6 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
@@ -69,7 +72,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -90,6 +92,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,16 +101,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,7 +134,9 @@ import com.example.model.HomeDocViewMode
 import com.example.model.HomeSortField
 import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
+import com.example.service.DocumentFilterEngine
 import com.example.service.FileHelperService
+import com.example.service.FilterChipSpec
 import com.example.ui.components.DocumentTypeIcon
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FileDeleteConfirmDialog
@@ -135,6 +150,8 @@ import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
 import com.example.ui.components.rememberGlassAccessibilityPrefs
+import com.example.ui.responsive.HomeHeaderLayoutMode
+import com.example.ui.responsive.ResponsiveLayoutRules
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 
@@ -187,40 +204,49 @@ fun HomeScreen(
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    var explicitSelectionMode by remember { mutableStateOf(false) }
     var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showPermanentDeleteDialog by remember { mutableStateOf(false) }
 
     val availableIds = remember(deviceDocuments) { deviceDocuments.map { it.id }.toSet() }
     val activeSelectedIds = remember(selectedDocIds, availableIds) { selectedDocIds.intersect(availableIds) }
-    val isSelectionMode = explicitSelectionMode || activeSelectedIds.isNotEmpty()
+    val isSelectionMode = activeSelectedIds.isNotEmpty()
     val selectedDocs = remember(deviceDocuments, activeSelectedIds) {
         deviceDocuments.filter { it.id in activeSelectedIds }
+    }
+
+    val dynamicFilterState = remember(
+        deviceDocuments,
+        favoriteDocIds,
+        docSearchQuery,
+        docFilterCategory
+    ) {
+        DocumentFilterEngine.computeDynamicFilterState(
+            docs = deviceDocuments,
+            favoriteIds = favoriteDocIds,
+            searchQuery = docSearchQuery,
+            selectedCategory = docFilterCategory
+        )
+    }
+    val effectiveFilterCategory = dynamicFilterState.effectiveCategory
+
+    LaunchedEffect(effectiveFilterCategory, docFilterCategory) {
+        if (effectiveFilterCategory != docFilterCategory && !isScanningDocs) {
+            onSelectDocFilter(effectiveFilterCategory)
+        }
     }
 
     val filteredDocs = remember(
         deviceDocuments,
         favoriteDocIds,
-        docFilterCategory,
+        effectiveFilterCategory,
         docSearchQuery,
         settings.homeSortField,
         settings.homeSortAscending
     ) {
         val base = deviceDocuments.filter { doc ->
-            val matchesCat = when (docFilterCategory) {
-                DocumentFilterCategory.ALL -> true
-                DocumentFilterCategory.STARRED -> doc.id in favoriteDocIds
-                DocumentFilterCategory.PDF -> doc.docType == DocType.PDF
-                DocumentFilterCategory.DOCX -> doc.docType == DocType.DOCX
-                DocumentFilterCategory.SHEETS -> doc.docType == DocType.XLSX || doc.docType == DocType.CSV
-                DocumentFilterCategory.SLIDES -> doc.docType == DocType.PPTX
-                DocumentFilterCategory.TEXT -> doc.docType in listOf(DocType.TXT, DocType.MD, DocType.JSON, DocType.HTML)
-            }
-            val matchesQuery = docSearchQuery.isBlank() ||
-                doc.name.contains(docSearchQuery, ignoreCase = true) ||
-                doc.folderName.contains(docSearchQuery, ignoreCase = true)
-            matchesCat && matchesQuery
+            DocumentFilterEngine.matchesCategory(doc, effectiveFilterCategory, favoriteDocIds) &&
+                DocumentFilterEngine.matchesSearchQuery(doc, docSearchQuery)
         }
         val asc = settings.homeSortAscending
         when (settings.homeSortField) {
@@ -239,7 +265,6 @@ fun HomeScreen(
     val a11y = rememberGlassAccessibilityPrefs()
 
     BackHandler(enabled = isSelectionMode) {
-        explicitSelectionMode = false
         selectedDocIds = emptySet()
     }
 
@@ -270,22 +295,18 @@ fun HomeScreen(
                         }
                     },
                     onClearSelection = {
-                        explicitSelectionMode = false
                         selectedDocIds = emptySet()
                     },
                     onShareSelected = {
                         onShareSelectedDocuments(selectedDocs)
-                        explicitSelectionMode = false
                         selectedDocIds = emptySet()
                     },
                     onMergeSelected = {
                         onMergeSelectedDocuments(selectedDocs)
-                        explicitSelectionMode = false
                         selectedDocIds = emptySet()
                     },
                     onCompressSelected = {
                         onCompressSelectedDocuments(selectedDocs)
-                        explicitSelectionMode = false
                         selectedDocIds = emptySet()
                     },
                     onStarSelected = {
@@ -346,24 +367,28 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f).padding(end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             PaperlyLogo(size = 44.dp)
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 PaperlyWordmark(fontSize = 24.sp)
                                 Text(
                                     text = "Every document, made simple.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             IconButton(
                                 onClick = onCycleTheme,
                                 modifier = Modifier
+                                    .size(48.dp)
                                     .minimumInteractiveComponentSize()
                                     .testTag("home_theme_toggle")
                             ) {
@@ -376,6 +401,7 @@ fun HomeScreen(
                             IconButton(
                                 onClick = onOpenSettings,
                                 modifier = Modifier
+                                    .size(48.dp)
                                     .minimumInteractiveComponentSize()
                                     .testTag("home_settings_button")
                             ) {
@@ -452,135 +478,20 @@ fun HomeScreen(
                     }
                 }
 
-                // All Device Documents Section (Quick Tools moved to Tools page)
+                // All Device Documents Section (Responsive Header: never clips Grid/List or overlaps count)
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Storage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = if (storagePermissionGranted) "All Documents (${deviceDocuments.size})" else "Device Documents",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (storagePermissionGranted) {
-                                Box {
-                                    IconButton(
-                                        onClick = { showSortMenu = true },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("home_sort_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Sort,
-                                            contentDescription = "Sort documents (${settings.homeSortField.label})",
-                                            tint = MaterialTheme.colorScheme.onBackground
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = showSortMenu,
-                                        onDismissRequest = { showSortMenu = false }
-                                    ) {
-                                        HomeSortField.entries.forEach { field ->
-                                            val isSelectedField = settings.homeSortField == field
-                                            DropdownMenuItem(
-                                                text = { Text(field.label) },
-                                                leadingIcon = {
-                                                    if (isSelectedField) {
-                                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                                    }
-                                                },
-                                                onClick = {
-                                                    showSortMenu = false
-                                                    val defaultAsc = if (field == settings.homeSortField) {
-                                                        !settings.homeSortAscending
-                                                    } else {
-                                                        field == HomeSortField.NAME || field == HomeSortField.TYPE
-                                                    }
-                                                    onChangeHomeSort(field, defaultAsc)
-                                                }
-                                            )
-                                        }
-                                        HorizontalDivider()
-                                        DropdownMenuItem(
-                                            text = { Text(if (settings.homeSortAscending) "Order: Ascending" else "Order: Descending") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (settings.homeSortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
-                                                    contentDescription = null
-                                                )
-                                            },
-                                            onClick = {
-                                                showSortMenu = false
-                                                onChangeHomeSort(settings.homeSortField, !settings.homeSortAscending)
-                                            }
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        if (isSelectionMode) {
-                                            explicitSelectionMode = false
-                                            selectedDocIds = emptySet()
-                                        } else {
-                                            explicitSelectionMode = true
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("home_multiselect_toggle")
-                                ) {
-                                    Icon(
-                                        imageVector = if (isSelectionMode) Icons.Default.CheckBox else Icons.Outlined.CheckBox,
-                                        contentDescription = if (isSelectionMode) "Exit multi-select" else "Select multiple files",
-                                        tint = if (isSelectionMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
-                                    )
-                                }
-                                IconButton(
-                                    onClick = onToggleDocViewMode,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("home_doc_view_mode_toggle")
-                                ) {
-                                    Icon(
-                                        imageVector = if (settings.homeDocViewMode == HomeDocViewMode.GRID) {
-                                            Icons.AutoMirrored.Filled.ViewList
-                                        } else {
-                                            Icons.Default.GridView
-                                        },
-                                        contentDescription = if (settings.homeDocViewMode == HomeDocViewMode.GRID) {
-                                            "Switch to list view"
-                                        } else {
-                                            "Switch to grid view"
-                                        },
-                                        tint = MaterialTheme.colorScheme.onBackground
-                                    )
-                                }
-                                IconButton(
-                                    onClick = onRefreshDocuments,
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = "Rescan device documents",
-                                        tint = MaterialTheme.colorScheme.onBackground
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    AdaptiveDocumentsHeader(
+                        storagePermissionGranted = storagePermissionGranted,
+                        documentCount = deviceDocuments.size,
+                        homeDocViewMode = settings.homeDocViewMode,
+                        homeSortField = settings.homeSortField,
+                        homeSortAscending = settings.homeSortAscending,
+                        showSortMenu = showSortMenu,
+                        onShowSortMenuChange = { showSortMenu = it },
+                        onChangeHomeSort = onChangeHomeSort,
+                        onToggleDocViewMode = onToggleDocViewMode,
+                        onRefreshDocuments = onRefreshDocuments
+                    )
                 }
 
                 if (!storagePermissionGranted) {
@@ -616,7 +527,7 @@ fun HomeScreen(
                                         .minimumInteractiveComponentSize()
                                         .testTag("home_grant_storage_button")
                                 ) {
-                                    Text("Allow Storage Permission")
+                                    Text("Allow Storage Permission", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -627,24 +538,24 @@ fun HomeScreen(
                             OutlinedTextField(
                                 value = docSearchQuery,
                                 onValueChange = onDocSearchChange,
-                                placeholder = { Text("Search documents by name or folder...") },
+                                placeholder = {
+                                    Text(
+                                        "Search documents by name or folder...",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                DocumentFilterCategory.entries.forEach { cat ->
-                                    FilterChip(
-                                        selected = docFilterCategory == cat,
-                                        onClick = { onSelectDocFilter(cat) },
-                                        label = { Text(cat.label) }
-                                    )
-                                }
+                            if (dynamicFilterState.visible) {
+                                DynamicFilterChipsBar(
+                                    chips = dynamicFilterState.chips,
+                                    selectedCategory = effectiveFilterCategory,
+                                    hasSearchQuery = docSearchQuery.isNotBlank(),
+                                    onSelectCategory = onSelectDocFilter
+                                )
                             }
                         }
                     }
@@ -723,14 +634,10 @@ fun HomeScreen(
                                         },
                                         onLongClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (isSelectionMode) {
-                                                selectedDocIds = if (isSelected) {
-                                                    selectedDocIds - doc.id
-                                                } else {
-                                                    selectedDocIds + doc.id
-                                                }
+                                            selectedDocIds = if (isSelected) {
+                                                selectedDocIds - doc.id
                                             } else {
-                                                onOpenDeviceFileOptions(doc)
+                                                selectedDocIds + doc.id
                                             }
                                         },
                                         onToggleFavorite = { onToggleFavoriteDocument(doc) },
@@ -768,14 +675,10 @@ fun HomeScreen(
                                 },
                                 onLongClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isSelectionMode) {
-                                        selectedDocIds = if (isSelected) {
-                                            selectedDocIds - doc.id
-                                        } else {
-                                            selectedDocIds + doc.id
-                                        }
+                                    selectedDocIds = if (isSelected) {
+                                        selectedDocIds - doc.id
                                     } else {
-                                        onOpenDeviceFileOptions(doc)
+                                        selectedDocIds + doc.id
                                     }
                                 },
                                 onToggleFavorite = { onToggleFavoriteDocument(doc) },
@@ -793,6 +696,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f).padding(end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -801,11 +705,19 @@ fun HomeScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
-                            Text("Recent files", style = MaterialTheme.typography.headlineSmall)
+                            Text(
+                                text = "Recent files",
+                                style = MaterialTheme.typography.headlineSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (recentFiles.isNotEmpty()) {
-                            TextButton(onClick = onClearRecents) {
-                                Text("Clear")
+                            TextButton(
+                                onClick = onClearRecents,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Clear", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -859,7 +771,7 @@ fun HomeScreen(
                             )
                     ) {
                         Text(
-                            text = "100% on-device processing • Zero cloud uploads • Hold any file for options or use the checkbox to multi-select",
+                            text = "100% on-device processing • Zero cloud uploads • Hold files to multi-select or tap ⋮ for options",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
@@ -915,7 +827,6 @@ fun HomeScreen(
                 val toDelete = selectedDocs
                 showPermanentDeleteDialog = false
                 onDeleteSelectedDocuments(toDelete) {
-                    explicitSelectionMode = false
                     selectedDocIds = emptySet()
                 }
             },
@@ -956,12 +867,14 @@ private fun SelectionActionBottomBar(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     IconButton(
                         onClick = onClearSelection,
                         modifier = Modifier
+                            .size(48.dp)
                             .minimumInteractiveComponentSize()
                             .testTag("home_selection_close_button")
                     ) {
@@ -970,7 +883,9 @@ private fun SelectionActionBottomBar(
                     Text(
                         text = "$selectedCount selected",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -987,14 +902,39 @@ private fun SelectionActionBottomBar(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text(if (allFilteredSelected) "Deselect all" else "Select all")
+                    Text(
+                        text = if (allFilteredSelected) "Deselect all" else "Select all",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
+            val actionScroll = rememberScrollState()
+            val showRightFade = actionScroll.maxValue > 0 && actionScroll.value < actionScroll.maxValue - 4
+            val showLeftFade = actionScroll.value > 4
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        if (showLeftFade || showRightFade) {
+                            val leftStop = if (showLeftFade) 0.06f else 0f
+                            val rightStop = if (showRightFade) 0.92f else 1f
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0f to if (showLeftFade) Color.Transparent else Color.Black,
+                                    leftStop to Color.Black,
+                                    rightStop to Color.Black,
+                                    1f to if (showRightFade) Color.Transparent else Color.Black
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                    }
+                    .horizontalScroll(actionScroll)
                     .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1008,44 +948,7 @@ private fun SelectionActionBottomBar(
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Share")
-                }
-                OutlinedButton(
-                    onClick = onMergeSelected,
-                    enabled = canMergePdfs,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_merge_selected_button")
-                ) {
-                    Icon(Icons.Default.CallMerge, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Merge")
-                }
-                OutlinedButton(
-                    onClick = onCompressSelected,
-                    enabled = canCompress,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_compress_selected_button")
-                ) {
-                    Icon(Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Compress")
-                }
-                OutlinedButton(
-                    onClick = onStarSelected,
-                    enabled = selectedCount > 0,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_star_selected_button")
-                ) {
-                    Icon(
-                        if (allSelectedStarred) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(if (allSelectedStarred) "Unstar" else "Star")
+                    Text("Share", maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = onDeleteSelected,
@@ -1060,7 +963,44 @@ private fun SelectionActionBottomBar(
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Delete")
+                    Text("Delete", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onMergeSelected,
+                    enabled = canMergePdfs,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_merge_selected_button")
+                ) {
+                    Icon(Icons.Default.CallMerge, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Merge", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onCompressSelected,
+                    enabled = canCompress,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_compress_selected_button")
+                ) {
+                    Icon(Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Compress", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onStarSelected,
+                    enabled = selectedCount > 0,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_star_selected_button")
+                ) {
+                    Icon(
+                        if (allSelectedStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (allSelectedStarred) "Unstar" else "Star", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1082,97 +1022,112 @@ private fun HomeBottomScanBar(
     ) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
             HorizontalDivider(color = glassBarHairlineColor(isDark))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Left Tab: Files
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val tightWidth = maxWidth < 330.dp
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenFiles)
-                        .minimumInteractiveComponentSize()
-                        .padding(vertical = 4.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = if (tightWidth) 8.dp else 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(99.dp)
+                    // Left Tab: Files
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenFiles)
+                            .minimumInteractiveComponentSize()
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
                     ) {
-                        Icon(
-                            Icons.Default.Home,
-                            contentDescription = "Files",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "Files",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                // Centered Large Scan CTA
-                Surface(
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(24.dp),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable(onClick = onOpenScanner)
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_scan_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.DocumentScanner,
-                            contentDescription = "Scan document",
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(99.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Home,
+                                contentDescription = "Files",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp).size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Scan",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            "Files",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
 
-                // Right Tab: Tools
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenTools)
-                        .minimumInteractiveComponentSize()
-                        .padding(vertical = 4.dp)
-                        .testTag("home_tools_tab")
-                ) {
-                    Icon(
-                        Icons.Default.SwapHoriz,
-                        contentDescription = "Tools",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).size(20.dp)
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "Tools",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    // Centered Large Scan CTA (scales height dynamically with fontScale)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = RoundedCornerShape(24.dp),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable(onClick = onOpenScanner)
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_scan_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (tightWidth) 16.dp else 22.dp,
+                                vertical = 12.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.DocumentScanner,
+                                contentDescription = "Scan document",
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Scan",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Right Tab: Tools
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenTools)
+                            .minimumInteractiveComponentSize()
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("home_tools_tab")
+                    ) {
+                        Icon(
+                            Icons.Default.SwapHoriz,
+                            contentDescription = "Tools",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp).size(20.dp)
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Tools",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -1180,7 +1135,7 @@ private fun HomeBottomScanBar(
 }
 
 @Composable
-private fun OpenFilesHeroCard(
+internal fun OpenFilesHeroCard(
     isDark: Boolean,
     reduceTransparency: Boolean,
     onOpenSingle: () -> Unit,
@@ -1214,7 +1169,7 @@ private fun OpenFilesHeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(gradStart, gradEnd)))
-                .padding(22.dp),
+                .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1244,6 +1199,63 @@ private fun OpenFilesHeroCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            AdaptiveOpenFileButtons(
+                onOpenSingle = onOpenSingle,
+                onOpenMultiple = onOpenMultiple
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AdaptiveOpenFileButtons(
+    onOpenSingle: () -> Unit,
+    onOpenMultiple: () -> Unit
+) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackButtons = ResponsiveLayoutRules.shouldStackSideBySideButtons(
+            availableWidthDp = maxWidth.value,
+            fontScale = fontScale,
+            minLabelWidthAt1xDp = 108f,
+            extraChromePerButtonDp = 32f
+        )
+        if (stackButtons) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onOpenSingle,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_open_single_button")
+                ) {
+                    Text(
+                        text = "Open File",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenMultiple,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_open_multiple_button")
+                ) {
+                    Text(
+                        text = "Open Multiple",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1251,21 +1263,33 @@ private fun OpenFilesHeroCard(
                 Button(
                     onClick = onOpenSingle,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("home_open_single_button")
                 ) {
-                    Text("Open File")
+                    Text(
+                        text = "Open File",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 OutlinedButton(
                     onClick = onOpenMultiple,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("home_open_multiple_button")
                 ) {
-                    Text("Open Multiple")
+                    Text(
+                        text = "Open Multiple",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -1278,33 +1302,76 @@ private fun QuickStartButtons(
     onNewTextFile: () -> Unit,
     onPickImagesForPdf: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        FilledTonalButton(
-            onClick = onNewDocument,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .weight(1f)
-                .minimumInteractiveComponentSize()
-                .testTag("home_new_document_button")
-        ) {
-            Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("New Doc", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        FilledTonalButton(
-            onClick = onNewTextFile,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .weight(1f)
-                .minimumInteractiveComponentSize()
-                .testTag("home_new_text_button")
-        ) {
-            Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("New Text", maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackRow = ResponsiveLayoutRules.shouldStackSideBySideButtons(
+            availableWidthDp = maxWidth.value,
+            fontScale = fontScale,
+            minLabelWidthAt1xDp = 86f,
+            extraChromePerButtonDp = 50f
+        )
+        if (stackRow) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onNewDocument,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_new_document_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Doc", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                FilledTonalButton(
+                    onClick = onNewTextFile,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_new_text_button")
+                ) {
+                    Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Text", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onNewDocument,
+                    shape = MaterialTheme.shapes.medium,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_new_document_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Doc", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                FilledTonalButton(
+                    onClick = onNewTextFile,
+                    shape = MaterialTheme.shapes.medium,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_new_text_button")
+                ) {
+                    Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Text", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
     OutlinedButton(
@@ -1317,7 +1384,7 @@ private fun QuickStartButtons(
     ) {
         Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("Images to PDF")
+        Text("Images to PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1735,3 +1802,399 @@ private fun PinnedQuickToolsStrip(
     }
 }
 
+@Composable
+internal fun AdaptiveDocumentsHeader(
+    storagePermissionGranted: Boolean,
+    documentCount: Int,
+    homeDocViewMode: HomeDocViewMode,
+    homeSortField: HomeSortField,
+    homeSortAscending: Boolean,
+    showSortMenu: Boolean,
+    onShowSortMenuChange: (Boolean) -> Unit,
+    onChangeHomeSort: (HomeSortField, Boolean) -> Unit,
+    onToggleDocViewMode: () -> Unit,
+    onRefreshDocuments: () -> Unit
+) {
+    val fontScale = LocalDensity.current.fontScale
+    var showOverflowMenu by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val headerMode = if (!storagePermissionGranted) {
+            HomeHeaderLayoutMode.SINGLE_ROW
+        } else {
+            ResponsiveLayoutRules.homeHeaderMode(maxWidth.value, fontScale)
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Storage,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "All Documents",
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (storagePermissionGranted) {
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "$documentCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (storagePermissionGranted && headerMode == HomeHeaderLayoutMode.SINGLE_ROW) {
+                    DocumentsHeaderActionRow(
+                        homeDocViewMode = homeDocViewMode,
+                        homeSortField = homeSortField,
+                        homeSortAscending = homeSortAscending,
+                        showSortMenu = showSortMenu,
+                        onShowSortMenuChange = onShowSortMenuChange,
+                        onChangeHomeSort = onChangeHomeSort,
+                        onToggleDocViewMode = onToggleDocViewMode,
+                        onRefreshDocuments = onRefreshDocuments
+                    )
+                }
+            }
+
+            if (storagePermissionGranted && headerMode == HomeHeaderLayoutMode.TWO_ROW_ALL_ICONS) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DocumentsHeaderActionRow(
+                        homeDocViewMode = homeDocViewMode,
+                        homeSortField = homeSortField,
+                        homeSortAscending = homeSortAscending,
+                        showSortMenu = showSortMenu,
+                        onShowSortMenuChange = onShowSortMenuChange,
+                        onChangeHomeSort = onChangeHomeSort,
+                        onToggleDocViewMode = onToggleDocViewMode,
+                        onRefreshDocuments = onRefreshDocuments
+                    )
+                }
+            } else if (storagePermissionGranted && headerMode == HomeHeaderLayoutMode.TWO_ROW_OVERFLOW_MORE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Always keep the Grid/List view toggle directly reachable on every screen width
+                    IconButton(
+                        onClick = onToggleDocViewMode,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_doc_view_mode_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (homeDocViewMode == HomeDocViewMode.GRID) {
+                                Icons.AutoMirrored.Filled.ViewList
+                            } else {
+                                Icons.Default.GridView
+                            },
+                            contentDescription = if (homeDocViewMode == HomeDocViewMode.GRID) {
+                                "Switch to list view"
+                            } else {
+                                "Switch to grid view"
+                            },
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_docs_overflow_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More document list actions",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            HomeSortField.entries.forEach { field ->
+                                val selected = homeSortField == field
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Sort: ${field.label}" + if (selected) {
+                                                if (homeSortAscending) " (Asc)" else " (Desc)"
+                                            } else "",
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = if (homeSortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        } else {
+                                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        val defaultAsc = field == HomeSortField.NAME || field == HomeSortField.TYPE
+                                        val nextAsc = if (selected) !homeSortAscending else defaultAsc
+                                        onChangeHomeSort(field, nextAsc)
+                                        showOverflowMenu = false
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Refresh documents") },
+                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onRefreshDocuments()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocumentsHeaderActionRow(
+    homeDocViewMode: HomeDocViewMode,
+    homeSortField: HomeSortField,
+    homeSortAscending: Boolean,
+    showSortMenu: Boolean,
+    onShowSortMenuChange: (Boolean) -> Unit,
+    onChangeHomeSort: (HomeSortField, Boolean) -> Unit,
+    onToggleDocViewMode: () -> Unit,
+    onRefreshDocuments: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Box {
+            IconButton(
+                onClick = { onShowSortMenuChange(true) },
+                modifier = Modifier
+                    .size(48.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("home_doc_sort_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = "Sort documents",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            DropdownMenu(
+                expanded = showSortMenu,
+                onDismissRequest = { onShowSortMenuChange(false) }
+            ) {
+                HomeSortField.entries.forEach { field ->
+                    val selected = homeSortField == field
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = field.label,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        },
+                        leadingIcon = {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (selected) {
+                                Icon(
+                                    imageVector = if (homeSortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                    contentDescription = if (homeSortAscending) "Ascending" else "Descending",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        },
+                        onClick = {
+                            val defaultAsc = field == HomeSortField.NAME || field == HomeSortField.TYPE
+                            val nextAsc = if (selected) !homeSortAscending else defaultAsc
+                            onChangeHomeSort(field, nextAsc)
+                            onShowSortMenuChange(false)
+                        }
+                    )
+                }
+            }
+        }
+
+        IconButton(
+            onClick = onToggleDocViewMode,
+            modifier = Modifier
+                .size(48.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("home_doc_view_mode_toggle")
+        ) {
+            Icon(
+                imageVector = if (homeDocViewMode == HomeDocViewMode.GRID) {
+                    Icons.AutoMirrored.Filled.ViewList
+                } else {
+                    Icons.Default.GridView
+                },
+                contentDescription = if (homeDocViewMode == HomeDocViewMode.GRID) {
+                    "Switch to list view"
+                } else {
+                    "Switch to grid view"
+                },
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        IconButton(
+            onClick = onRefreshDocuments,
+            modifier = Modifier
+                .size(48.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("home_doc_refresh_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = "Refresh documents",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DynamicFilterChipsBar(
+    chips: List<FilterChipSpec>,
+    selectedCategory: DocumentFilterCategory,
+    hasSearchQuery: Boolean,
+    onSelectCategory: (DocumentFilterCategory) -> Unit
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val rowState = rememberLazyListState()
+
+    LaunchedEffect(selectedCategory, chips) {
+        val idx = chips.indexOfFirst { it.category == selectedCategory }
+        if (idx >= 0) {
+            rowState.animateScrollToItem(idx)
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val hideCount = ResponsiveLayoutRules.shouldHideFilterChipCount(maxWidth.value, fontScale)
+        val showLeftFade by remember { derivedStateOf { rowState.canScrollBackward } }
+        val showRightFade by remember { derivedStateOf { rowState.canScrollForward } }
+
+        LazyRow(
+            state = rowState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    if (showLeftFade || showRightFade) {
+                        val leftStop = if (showLeftFade) 0.06f else 0f
+                        val rightStop = if (showRightFade) 0.92f else 1f
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to if (showLeftFade) Color.Transparent else Color.Black,
+                                leftStop to Color.Black,
+                                rightStop to Color.Black,
+                                1f to if (showRightFade) Color.Transparent else Color.Black
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(chips, key = { it.category.name }) { chip ->
+                val isSelected = selectedCategory == chip.category
+                val displayCount = if (hasSearchQuery) chip.searchMatchCount else chip.totalCount
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelectCategory(chip.category) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .alpha(if (chip.isDimmed && !isSelected) 0.48f else 1f)
+                        .semantics {
+                            role = Role.Tab
+                            contentDescription = "${chip.label}, ${chip.totalCount} files"
+                        }
+                        .testTag("home_filter_chip_${chip.category.name.lowercase()}"),
+                    label = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = chip.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!hideCount) {
+                                Text(
+                                    text = "$displayCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+}

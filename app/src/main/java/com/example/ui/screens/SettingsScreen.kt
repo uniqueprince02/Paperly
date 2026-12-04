@@ -42,6 +42,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Translate
@@ -68,8 +71,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,26 +90,41 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import java.io.File
 import com.example.model.CompressionMode
+import com.example.model.DocumentFilterCategory
+import com.example.model.HomeDocViewMode
+import com.example.model.HomeSortField
 import com.example.model.OcrLanguage
 import com.example.model.PdfPageSize
 import com.example.model.ThemeMode
+import com.example.scanner.ui.ScannerCropBottomActionRow
+import com.example.scanner.ui.ScannerCropTopBar
+import com.example.service.AppUpdaterInstaller
+import com.example.service.FilterChipSpec
+import com.example.ui.components.AdaptiveSaveSheetActionRow
+import com.example.ui.components.AppUpdatesGlassCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
 import com.example.ui.components.GlassRow
 import com.example.ui.components.IndiaFlagBadge
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.PaperlyLogo
+import com.example.ui.components.SignatureMismatchDialog
 import com.example.ui.components.SupportCoffeeIcon
 import com.example.ui.components.SupportInstagramIcon
 import com.example.ui.components.SupportMailIcon
+import com.example.ui.components.WhatsNewDialog
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.util.BrandConstants
@@ -120,6 +141,10 @@ fun SettingsScreen(
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val savedGithubRepo by mainVm.githubRepo.collectAsStateWithLifecycle()
     val updateState by mainVm.appUpdateState.collectAsStateWithLifecycle()
+    val showWhatsNewBadge by mainVm.showWhatsNewBadge.collectAsStateWithLifecycle()
+    val pendingWifiPrompt by mainVm.pendingWifiPrompt.collectAsStateWithLifecycle()
+    val pendingResumeWifiPrompt by mainVm.pendingResumeWifiPrompt.collectAsStateWithLifecycle()
+    val signatureMismatchPrompt by mainVm.signatureMismatchPrompt.collectAsStateWithLifecycle()
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
     val scrollState = rememberScrollState()
@@ -128,19 +153,25 @@ fun SettingsScreen(
     var showClearRecentsConfirm by remember { mutableStateOf(false) }
     var showResetSettingsConfirm by remember { mutableStateOf(false) }
     var showGithubRepoDialog by remember { mutableStateOf(false) }
+    var showLayoutStressDialog by remember { mutableStateOf(false) }
+    var showWhatsNewDialog by remember { mutableStateOf(false) }
     var pendingInstallApk by remember { mutableStateOf<File?>(null) }
     var showInstallPermissionDialog by remember { mutableStateOf(false) }
     var compatibilityWarningDialog by remember { mutableStateOf<Pair<File, String>?>(null) }
     val effectiveGithubRepo = savedGithubRepo.ifBlank { SupportConstants.GITHUB_REPO }
 
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            mainVm.restoreSettingsFromUri(uri)
+        }
+    }
+
     val startInPlaceInstall: (File) -> Unit = { apkFile ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-            pendingInstallApk = apkFile
+        mainVm.installVerifiedApkInPlace(apkFile) { neededFile ->
+            pendingInstallApk = neededFile
             showInstallPermissionDialog = true
-        } else {
-            launchApkInPlaceInstaller(context, apkFile) { msg ->
-                mainVm.showToast(msg)
-            }
         }
     }
 
@@ -148,13 +179,9 @@ fun SettingsScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         val queuedFile = pendingInstallApk
-        if (queuedFile != null &&
-            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
-        ) {
-            pendingInstallApk = null
-            launchApkInPlaceInstaller(context, queuedFile) { msg ->
-                mainVm.showToast(msg)
-            }
+        pendingInstallApk = null
+        if (queuedFile != null && AppUpdaterInstaller.canInstallPackages(context)) {
+            mainVm.onAppResumedForPendingUpdate()
         } else if (queuedFile != null) {
             mainVm.showToast("Permission is needed to update Paperly in-place.")
         }
@@ -488,6 +515,64 @@ fun SettingsScreen(
                         )
                     }
 
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    GlassRow(
+                        title = "Back up settings",
+                        subtitle = "Save Paperly-settings-backup.json (prefs, stars, recents & counter)",
+                        accessibilityLabel = "Back up settings to Paperly-settings-backup.json",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onClick = { mainVm.exportSettingsBackup() },
+                        leadingContent = {
+                            GlassIconBadge(isDark = isDark, tint = accent) {
+                                Icon(
+                                    Icons.Outlined.Backup,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        },
+                        trailingChevron = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_backup_button")
+                    )
+
+                    GlassRow(
+                        title = "Restore settings",
+                        subtitle = "Import preferences & counter from Paperly-settings-backup.json",
+                        accessibilityLabel = "Restore settings from backup JSON file",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        leadingContent = {
+                            GlassIconBadge(isDark = isDark, tint = accent) {
+                                Icon(
+                                    Icons.Outlined.Restore,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        },
+                        trailingChevron = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_restore_button")
+                    )
+
                     val clearShape = RoundedCornerShape(16.dp)
                     Surface(
                         color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f),
@@ -731,7 +816,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Paperly processes every PDF, Word document, spreadsheet, image, and OCR scan completely locally on your device. No files or document contents are ever uploaded or stored on any server.",
+                                text = "All document processing happens on your device. Paperly handles every PDF, Word document, spreadsheet, image, and OCR scan locally with zero uploads. The only internet use is the optional update check, which sends no personal data.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -817,7 +902,73 @@ fun SettingsScreen(
                     )
                 }
 
-                // 8. About Paperly & Version / Check for Updates Card
+                // 8. Dedicated App Updates Card (right above About Paperly)
+                AppUpdatesGlassCard(
+                    settings = settings,
+                    updateState = updateState,
+                    effectiveGithubRepo = effectiveGithubRepo,
+                    showWhatsNewBadge = showWhatsNewBadge,
+                    isDark = isDark,
+                    reduceTransparency = a11y.reduceTransparency,
+                    onCheckForUpdates = {
+                        if (effectiveGithubRepo.isBlank()) {
+                            showGithubRepoDialog = true
+                        } else {
+                            mainVm.checkForAppUpdates()
+                        }
+                    },
+                    onToggleAutoCheck = { mainVm.setAutoCheckUpdatesOnLaunch(it) },
+                    onToggleWifiOnly = { mainVm.setDownloadUpdatesOnWifiOnly(it) },
+                    onDownloadUpdate = { available ->
+                        mainVm.downloadAndPrepareAppUpdate(
+                            available = available,
+                            onFallbackOpenReleaseUrl = { releaseUrl ->
+                                openExternalUrl(context, releaseUrl) {
+                                    mainVm.showToast("Unable to open GitHub release link.")
+                                }
+                            },
+                            onReadyToInstall = { apkFile, warning, isSigMismatch ->
+                                if (isSigMismatch && warning != null) {
+                                    // ViewModel updates signatureMismatchPrompt cleanly
+                                } else if (warning != null) {
+                                    compatibilityWarningDialog = apkFile to warning
+                                } else {
+                                    startInPlaceInstall(apkFile)
+                                }
+                            }
+                        )
+                    },
+                    onLaterUpdate = { mainVm.dismissAvailableUpdate() },
+                    onPauseDownload = { mainVm.pauseUpdateDownload() },
+                    onResumeDownload = {
+                        mainVm.resumePausedUpdateDownload(
+                            onReadyToInstall = { apkFile, warning, isSigMismatch ->
+                                if (!isSigMismatch && warning != null) {
+                                    compatibilityWarningDialog = apkFile to warning
+                                } else if (!isSigMismatch) {
+                                    startInPlaceInstall(apkFile)
+                                }
+                            }
+                        )
+                    },
+                    onCancelDownload = { mainVm.cancelUpdateDownload() },
+                    onInstallApk = { apkFile -> startInPlaceInstall(apkFile) },
+                    onOpenSignatureMismatchDialog = { file, msg ->
+                        compatibilityWarningDialog = null
+                        // Handled via dedicated SignatureMismatchDialog
+                        mainVm.installVerifiedApkInPlace(file)
+                    },
+                    onOpenReleaseBrowser = { releaseUrl ->
+                        openExternalUrl(context, releaseUrl) {
+                            mainVm.showToast("Unable to open GitHub release link.")
+                        }
+                    },
+                    onEditGithubRepo = { showGithubRepoDialog = true },
+                    onOpenWhatsNew = { showWhatsNewDialog = true },
+                    onOpenBackupSettings = { mainVm.exportSettingsBackup() }
+                )
+
+                // 9. About Paperly Card
                 GlassCard(
                     isDark = isDark,
                     reduceTransparency = a11y.reduceTransparency
@@ -832,24 +983,28 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = "Paperly",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.align(Alignment.CenterVertically)
                                 )
                                 Surface(
                                     color = accent.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(99.dp)
+                                    shape = RoundedCornerShape(99.dp),
+                                    modifier = Modifier.align(Alignment.CenterVertically)
                                 ) {
                                     Text(
                                         text = "Version $versionName (Build ${BuildConfig.VERSION_CODE})",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = accent,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
@@ -868,179 +1023,33 @@ fun SettingsScreen(
                         }
                     }
 
-                    val updateSubtitle = when (val st = updateState) {
-                        AppUpdateUiState.Idle -> {
-                            if (effectiveGithubRepo.isNotBlank()) {
-                                "v$versionName • Repo: $effectiveGithubRepo"
-                            } else {
-                                "Current version v$versionName • Tap to check GitHub Releases"
-                            }
-                        }
-                        AppUpdateUiState.Checking -> "Checking GitHub Releases..."
-                        is AppUpdateUiState.Available -> {
-                            val sizeMb = st.apkSizeBytes?.let { bytes ->
-                                val mb = bytes / (1024f * 1024f)
-                                " (%.1f MB)".format(mb)
-                            }.orEmpty()
-                            if (!st.apkDownloadUrl.isNullOrBlank()) {
-                                "Update ${st.latestVersion}$sizeMb ready — tap to download & upgrade (keeps data)"
-                            } else {
-                                "Update ${st.latestVersion} available — tap to open release"
-                            }
-                        }
-                        is AppUpdateUiState.Downloading -> {
-                            val pct = st.progressFraction?.let { "${(it * 100).toInt()}%" } ?: "..."
-                            "Downloading ${st.latestVersion} ($pct) — updates over current app"
-                        }
-                        is AppUpdateUiState.ReadyToInstall -> {
-                            "Update ${st.latestVersion} downloaded — tap to install without uninstalling"
-                        }
-                        is AppUpdateUiState.NotAvailable -> st.message
-                        is AppUpdateUiState.Error -> st.message
-                    }
-
                     GlassRow(
-                        title = when (updateState) {
-                            is AppUpdateUiState.Available -> "Download & Install Update"
-                            is AppUpdateUiState.Downloading -> "Downloading Update..."
-                            is AppUpdateUiState.ReadyToInstall -> "Install Update In-Place"
-                            else -> "Check for Updates"
-                        },
-                        subtitle = updateSubtitle,
-                        accessibilityLabel = "Check for and install Paperly app updates without uninstalling",
+                        title = "What's new in v$versionName",
+                        subtitle = "Highlights from this release",
+                        accessibilityLabel = "View release notes for version $versionName",
                         isDark = isDark,
                         reduceMotion = a11y.reduceMotion,
                         reduceTransparency = a11y.reduceTransparency,
-                        onClick = {
-                            when (val st = updateState) {
-                                AppUpdateUiState.Checking, is AppUpdateUiState.Downloading -> Unit
-                                is AppUpdateUiState.Available -> {
-                                    mainVm.downloadAndPrepareAppUpdate(
-                                        available = st,
-                                        onFallbackOpenReleaseUrl = { releaseUrl ->
-                                            openExternalUrl(context, releaseUrl) {
-                                                mainVm.showToast("Unable to open GitHub release link.")
-                                            }
-                                        },
-                                        onReadyToInstall = { apkFile, warning ->
-                                            if (warning != null) {
-                                                compatibilityWarningDialog = apkFile to warning
-                                            } else {
-                                                startInPlaceInstall(apkFile)
-                                            }
-                                        }
-                                    )
-                                }
-                                is AppUpdateUiState.ReadyToInstall -> {
-                                    if (st.compatibilityWarning != null) {
-                                        compatibilityWarningDialog = st.apkFile to st.compatibilityWarning
-                                    } else {
-                                        startInPlaceInstall(st.apkFile)
-                                    }
-                                }
-                                else -> {
-                                    if (effectiveGithubRepo.isBlank()) {
-                                        showGithubRepoDialog = true
-                                    } else {
-                                        mainVm.checkForAppUpdates()
-                                    }
-                                }
-                            }
-                        },
+                        onClick = { showWhatsNewDialog = true },
                         leadingContent = {
                             GlassIconBadge(isDark = isDark, tint = accent) {
-                                if (updateState == AppUpdateUiState.Checking || updateState is AppUpdateUiState.Downloading) {
-                                    CircularProgressIndicator(
-                                        color = accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Outlined.SystemUpdate,
-                                        contentDescription = null,
-                                        tint = accent,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        },
-                        trailingAction = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val releaseBrowserUrl = when (val st = updateState) {
-                                    is AppUpdateUiState.Available -> st.releaseUrl
-                                    is AppUpdateUiState.ReadyToInstall -> st.releaseUrl
-                                    else -> null
-                                }
-                                if (releaseBrowserUrl != null) {
-                                    IconButton(
-                                        onClick = {
-                                            openExternalUrl(context, releaseBrowserUrl) {
-                                                mainVm.showToast("Unable to open GitHub release link.")
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("settings_open_release_browser_button")
-                                    ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.OpenInNew,
-                                            contentDescription = "Open GitHub release page in browser",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { showGithubRepoDialog = true },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("settings_edit_github_repo_button")
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Edit,
-                                        contentDescription = "Configure GitHub release repository",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                                Icon(
+                                    Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         },
                         trailingChevron = {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         },
-                        modifier = Modifier.testTag("settings_check_updates_row")
+                        modifier = Modifier.testTag("settings_whats_new_row")
                     )
-
-                    val dlState = updateState as? AppUpdateUiState.Downloading
-                    if (dlState != null) {
-                        val frac = dlState.progressFraction
-                        if (frac != null) {
-                            LinearProgressIndicator(
-                                progress = { frac },
-                                color = accent,
-                                trackColor = accent.copy(alpha = 0.16f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp)
-                                    .clip(CircleShape)
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                color = accent,
-                                trackColor = accent.copy(alpha = 0.16f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                    }
 
                     GlassRow(
                         title = "App Welcome Tour",
@@ -1072,6 +1081,41 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.testTag("settings_replay_tour_row")
                     )
+                }
+
+                if (BuildConfig.DEBUG) {
+                    GlassCard(
+                        isDark = isDark,
+                        reduceTransparency = a11y.reduceTransparency
+                    ) {
+                        GlassRow(
+                            title = "Developer: Layout Stress Preview",
+                            subtitle = "Test Device B widths (280–480 dp) & font scales (85%–200%)",
+                            accessibilityLabel = "Open developer layout stress preview",
+                            isDark = isDark,
+                            reduceMotion = a11y.reduceMotion,
+                            reduceTransparency = a11y.reduceTransparency,
+                            onClick = { showLayoutStressDialog = true },
+                            leadingContent = {
+                                GlassIconBadge(isDark = isDark, tint = accent) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            },
+                            trailingChevron = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            modifier = Modifier.testTag("settings_layout_stress_row")
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -1181,26 +1225,28 @@ fun SettingsScreen(
     }
 
     if (showInstallPermissionDialog && pendingInstallApk != null) {
+        val queuedFile = pendingInstallApk
         AlertDialog(
             onDismissRequest = { showInstallPermissionDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Allow In-App Updates") },
+            title = { Text("Allow Paperly to install updates") },
             text = {
                 Text(
-                    "Grant Paperly permission to install app updates so newer versions install directly over your existing app without deleting it or losing your files."
+                    "Grant permission in Android settings so newer versions install directly over your existing app without deleting it or losing your files. Paperly will resume installing automatically when you return."
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showInstallPermissionDialog = false
+                        if (queuedFile != null) {
+                            mainVm.queueInstallAfterPermissionGrant(queuedFile)
+                        }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:${context.packageName}")
-                            )
                             runCatching {
-                                unknownSourcesLauncher.launch(intent)
+                                unknownSourcesLauncher.launch(
+                                    AppUpdaterInstaller.createInstallPermissionSettingsIntent(context)
+                                )
                             }.onFailure {
                                 mainVm.showToast("Unable to open Install unknown apps settings.")
                             }
@@ -1215,6 +1261,74 @@ fun SettingsScreen(
                 TextButton(onClick = { showInstallPermissionDialog = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    val wifiAvail = pendingWifiPrompt
+    if (wifiAvail != null || pendingResumeWifiPrompt) {
+        val sizeMbLabel = wifiAvail?.apkSizeBytes?.let { bytes ->
+            val mb = bytes / (1024f * 1024f)
+            " %.1f MB".format(mb)
+        }.orEmpty()
+        AlertDialog(
+            onDismissRequest = { mainVm.dismissWifiDownloadPrompt() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Download$sizeMbLabel on mobile data?") },
+            text = {
+                Text("\"Download on Wi-Fi only\" is turned on. Do you want to download this update using mobile data now?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pendingResumeWifiPrompt) {
+                            mainVm.resumePausedUpdateDownload(allowMeteredBypass = true)
+                        } else if (wifiAvail != null) {
+                            mainVm.downloadAndPrepareAppUpdate(
+                                available = wifiAvail,
+                                allowMeteredBypass = true
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                ) {
+                    Text("Download anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mainVm.dismissWifiDownloadPrompt() }) {
+                    Text("Wait for Wi-Fi")
+                }
+            }
+        )
+    }
+
+    val sigMismatch = signatureMismatchPrompt
+    if (sigMismatch != null) {
+        val (apkFile, _) = sigMismatch
+        SignatureMismatchDialog(
+            accent = accent,
+            onBackupSettings = {
+                mainVm.dismissSignatureMismatchDialog()
+                mainVm.exportSettingsBackup()
+            },
+            onOpenInstallFile = {
+                mainVm.dismissSignatureMismatchDialog()
+                AppUpdaterInstaller.openApkWithSystemViewer(context, apkFile).onFailure { err ->
+                    mainVm.showToast(err.message ?: "Unable to open install file.")
+                }
+            },
+            onDismiss = { mainVm.dismissSignatureMismatchDialog() }
+        )
+    }
+
+    if (showWhatsNewDialog) {
+        WhatsNewDialog(
+            versionName = versionName,
+            accent = accent,
+            onDismiss = {
+                showWhatsNewDialog = false
+                mainVm.markWhatsNewSeen()
             }
         )
     }
@@ -1244,6 +1358,197 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+
+    if (BuildConfig.DEBUG && showLayoutStressDialog) {
+        LayoutStressPreviewDialog(
+            isDark = isDark,
+            accent = accent,
+            onDismiss = { showLayoutStressDialog = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LayoutStressPreviewDialog(
+    isDark: Boolean,
+    accent: Color,
+    onDismiss: () -> Unit
+) {
+    val fontScales = listOf(0.85f, 1.0f, 1.15f, 1.3f, 1.5f, 1.75f, 2.0f)
+    val widthsDp = listOf(280, 320, 360, 412, 480)
+    var selectedScale by remember { mutableFloatStateOf(1.5f) }
+    var selectedWidthDp by remember { mutableIntStateOf(320) }
+    var previewGridMode by remember { mutableStateOf(HomeDocViewMode.LIST) }
+    var previewSortMenu by remember { mutableStateOf(false) }
+    var previewSelectedCat by remember { mutableStateOf(DocumentFilterCategory.ALL) }
+    var previewWarped by remember { mutableStateOf(false) }
+    val baseDensity = LocalDensity.current
+
+    val sampleChips = remember {
+        listOf(
+            FilterChipSpec(DocumentFilterCategory.ALL, "All", 190, 190, isDimmed = false),
+            FilterChipSpec(DocumentFilterCategory.STARRED, "Starred", 6, 6, isDimmed = false),
+            FilterChipSpec(DocumentFilterCategory.PDF, "PDF", 120, 120, isDimmed = false),
+            FilterChipSpec(DocumentFilterCategory.DOCX, "DOCX", 34, 34, isDimmed = false),
+            FilterChipSpec(DocumentFilterCategory.SLIDES, "Slides", 14, 14, isDimmed = false),
+            FilterChipSpec(DocumentFilterCategory.TEXT, "Text", 16, 16, isDimmed = false)
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Layout Stress Preview (Debug)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("Close")
+                    }
+                }
+
+                Text("Font Scale", style = MaterialTheme.typography.labelLarge, color = accent)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    fontScales.forEach { scale ->
+                        GlassChip(
+                            label = "${(scale * 100).toInt()}%",
+                            selected = selectedScale == scale,
+                            isDark = isDark,
+                            reduceMotion = true,
+                            reduceTransparency = false,
+                            onClick = { selectedScale = scale }
+                        )
+                    }
+                }
+
+                Text("Viewport Width", style = MaterialTheme.typography.labelLarge, color = accent)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    widthsDp.forEach { w ->
+                        GlassChip(
+                            label = "${w}dp",
+                            selected = selectedWidthDp == w,
+                            isDark = isDark,
+                            reduceMotion = true,
+                            reduceTransparency = false,
+                            onClick = { selectedWidthDp = w }
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(
+                            density = baseDensity.density,
+                            fontScale = selectedScale
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(selectedWidthDp.dp)
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            AdaptiveDocumentsHeader(
+                                storagePermissionGranted = true,
+                                documentCount = 190,
+                                homeDocViewMode = previewGridMode,
+                                homeSortField = HomeSortField.DATE_MODIFIED,
+                                homeSortAscending = false,
+                                showSortMenu = previewSortMenu,
+                                onShowSortMenuChange = { previewSortMenu = it },
+                                onChangeHomeSort = { _, _ -> },
+                                onToggleDocViewMode = {
+                                    previewGridMode = if (previewGridMode == HomeDocViewMode.GRID) {
+                                        HomeDocViewMode.LIST
+                                    } else {
+                                        HomeDocViewMode.GRID
+                                    }
+                                },
+                                onRefreshDocuments = {}
+                            )
+
+                            AdaptiveOpenFileButtons(
+                                onOpenSingle = {},
+                                onOpenMultiple = {}
+                            )
+
+                            DynamicFilterChipsBar(
+                                chips = sampleChips,
+                                selectedCategory = previewSelectedCat,
+                                hasSearchQuery = false,
+                                onSelectCategory = { previewSelectedCat = it }
+                            )
+
+                            AdaptiveSaveSheetActionRow(
+                                canConfirm = true,
+                                onDismiss = {},
+                                onRenameClick = {},
+                                onSaveClick = {}
+                            )
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF1E1916))
+                            ) {
+                                ScannerCropTopBar(
+                                    showWarpedPreview = previewWarped,
+                                    onRetake = {},
+                                    onTogglePreview = { previewWarped = !previewWarped },
+                                    applyStatusBarPadding = false
+                                )
+                                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    ScannerCropBottomActionRow(
+                                        onAutoCrop = {},
+                                        onFullCrop = {},
+                                        onRotate90 = {},
+                                        onNext = {}
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1314,28 +1619,6 @@ private fun openSupportEmail(
     } catch (_: Exception) {
         copyTextToClipboard(context, "Support Email", SupportConstants.SUPPORT_EMAIL)
         onFallbackCopied()
-    }
-}
-
-private fun launchApkInPlaceInstaller(
-    context: Context,
-    apkFile: File,
-    onError: (String) -> Unit
-) {
-    try {
-        val contentUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(contentUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(installIntent)
-    } catch (e: Exception) {
-        onError(e.message ?: "Unable to start Android package installer.")
     }
 }
 

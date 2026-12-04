@@ -17,7 +17,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +51,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -81,9 +85,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -96,9 +102,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.model.OperationProgress
 import com.example.service.FileHelperService
 import com.example.service.ImageService
-
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.ui.graphics.luminance
+import com.example.ui.responsive.ResponsiveLayoutRules
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,94 +123,113 @@ fun WorkspaceTopBar(
     val glassBg = glassBarContainerColor(isDark = isDark, reduceTransparency = a11y.reduceTransparency)
     val hairline = glassBarHairlineColor(isDark = isDark)
 
-    Column(modifier = Modifier.fillMaxWidth().background(glassBg)) {
-        TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = Color.Transparent,
-                titleContentColor = MaterialTheme.colorScheme.onSurface
-            ),
-            navigationIcon = {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("workspace_back_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Home")
-                }
-            },
-            title = {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = fileName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (isDirty) {
-                            Spacer(Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().background(glassBg)) {
+        val compactExport = ResponsiveLayoutRules.isCompactTopActions(maxWidth.value, fontScale)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                navigationIcon = {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("workspace_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Home")
+                    }
+                },
+                title = {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = fileName,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (isDirty) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                        Text(
+                            text = FileHelperService.formatBytes(sizeBytes) + if (isDirty) " • Unsaved changes" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                actions = {
+                    if (onUndo != null) {
+                        IconButton(
+                            onClick = onUndo,
+                            enabled = canUndo,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("workspace_undo_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
                         }
                     }
-                    Text(
-                        text = FileHelperService.formatBytes(sizeBytes) + if (isDirty) " • Unsaved changes" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            },
-            actions = {
-                if (onUndo != null) {
-                    IconButton(
-                        onClick = onUndo,
-                        enabled = canUndo,
-                        modifier = Modifier.testTag("workspace_undo_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                    if (onRedo != null) {
+                        IconButton(
+                            onClick = onRedo,
+                            enabled = canRedo,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("workspace_redo_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                        }
+                    }
+                    if (onRenameClick != null) {
+                        IconButton(
+                            onClick = onRenameClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("workspace_rename_button")
+                        ) {
+                            Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
+                        }
+                    }
+                    if (compactExport) {
+                        FilledTonalIconButton(
+                            onClick = onExportClick,
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(48.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("workspace_export_button")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = "Export")
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = onExportClick,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("workspace_export_button")
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
-                if (onRedo != null) {
-                    IconButton(
-                        onClick = onRedo,
-                        enabled = canRedo,
-                        modifier = Modifier.testTag("workspace_redo_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
-                    }
-                }
-                if (onRenameClick != null) {
-                    IconButton(
-                        onClick = onRenameClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("workspace_rename_button")
-                    ) {
-                        Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
-                    }
-                }
-                FilledTonalButton(
-                    onClick = onExportClick,
-                    modifier = Modifier
-                        .padding(end = 8.dp)
-                        .minimumInteractiveComponentSize()
-                        .testTag("workspace_export_button")
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Export")
-                }
-            }
-        )
-        HorizontalDivider(color = hairline)
+            )
+            HorizontalDivider(color = hairline)
+        }
     }
 }
 

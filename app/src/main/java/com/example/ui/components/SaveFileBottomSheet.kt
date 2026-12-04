@@ -7,7 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,9 +19,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Description
@@ -52,16 +56,19 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.service.DocumentPageCountService
 import com.example.service.FileHelperService
 import com.example.service.FileNamingEngine
+import com.example.ui.responsive.ResponsiveLayoutRules
 import com.example.ui.theme.BurntOrange
 import java.io.File
 
@@ -117,6 +124,7 @@ fun SaveFileBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -253,7 +261,96 @@ fun SaveFileBottomSheet(
                 }
             }
 
-            // Quick Action Row: Cancel, Rename, Save
+            // Quick Action Row: Cancel, Rename, Save (stacks cleanly on narrow/zoomed screens)
+            AdaptiveSaveSheetActionRow(
+                canConfirm = !hasEditedName || validation.isValid,
+                onDismiss = onDismiss,
+                onRenameClick = {
+                    if (!hasEditedName) {
+                        textFieldValue = textFieldValue.copy(
+                            selection = TextRange(0, textFieldValue.text.length)
+                        )
+                        focusRequester.requestFocus()
+                        keyboardController?.show()
+                    } else if (validation.isValid) {
+                        onConfirmSave(FileNamingEngine.fullNameWithExtension(validation.sanitized, cleanExt))
+                    }
+                },
+                onSaveClick = {
+                    val finalBase = if (hasEditedName && validation.isValid) {
+                        validation.sanitized
+                    } else {
+                        defaultBaseName
+                    }
+                    onConfirmSave(FileNamingEngine.fullNameWithExtension(finalBase, cleanExt))
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+internal fun AdaptiveSaveSheetActionRow(
+    canConfirm: Boolean,
+    onDismiss: () -> Unit,
+    onRenameClick: () -> Unit,
+    onSaveClick: () -> Unit
+) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackButtons = ResponsiveLayoutRules.shouldStackSaveSheetActions(maxWidth.value, fontScale)
+        if (stackButtons) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onSaveClick,
+                    enabled = canConfirm,
+                    colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("save_sheet_save_button")
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("save_sheet_cancel_button")
+                    ) {
+                        Text("Cancel", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onRenameClick,
+                        enabled = canConfirm,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("save_sheet_rename_button")
+                    ) {
+                        Icon(
+                            Icons.Default.DriveFileRenameOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Rename", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -265,22 +362,13 @@ fun SaveFileBottomSheet(
                         .minimumInteractiveComponentSize()
                         .testTag("save_sheet_cancel_button")
                 ) {
-                    Text("Cancel")
+                    Text("Cancel", maxLines = 1, softWrap = false)
                 }
 
                 OutlinedButton(
-                    onClick = {
-                        if (!hasEditedName) {
-                            textFieldValue = textFieldValue.copy(
-                                selection = TextRange(0, textFieldValue.text.length)
-                            )
-                            focusRequester.requestFocus()
-                            keyboardController?.show()
-                        } else if (validation.isValid) {
-                            onConfirmSave(FileNamingEngine.fullNameWithExtension(validation.sanitized, cleanExt))
-                        }
-                    },
-                    enabled = !hasEditedName || validation.isValid,
+                    onClick = onRenameClick,
+                    enabled = canConfirm,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
@@ -292,20 +380,14 @@ fun SaveFileBottomSheet(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Rename")
+                    Text("Rename", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
 
                 Button(
-                    onClick = {
-                        val finalBase = if (hasEditedName && validation.isValid) {
-                            validation.sanitized
-                        } else {
-                            defaultBaseName
-                        }
-                        onConfirmSave(FileNamingEngine.fullNameWithExtension(finalBase, cleanExt))
-                    },
-                    enabled = !hasEditedName || validation.isValid,
+                    onClick = onSaveClick,
+                    enabled = canConfirm,
                     colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
@@ -313,10 +395,9 @@ fun SaveFileBottomSheet(
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Save")
+                    Text("Save", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
     }
 }

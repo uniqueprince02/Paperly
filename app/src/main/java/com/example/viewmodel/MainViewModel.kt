@@ -30,23 +30,31 @@ import com.example.model.RecentFileItem
 import com.example.model.RichBlock
 import com.example.model.RichBlockType
 import com.example.model.ThemeMode
+import com.example.data.SettingsBackupService
 import com.example.service.ApkCompatibilityResult
+import com.example.service.AppUpdaterInstaller
+import com.example.service.CorruptedDownloadException
 import com.example.service.DeviceDocumentScanner
+import com.example.service.DocumentFilterEngine
 import com.example.service.DocumentPageCountService
 import com.example.service.DocxService
 import com.example.service.FileActionsService
 import com.example.service.FileHelperService
 import com.example.service.FileNamingEngine
 import com.example.service.ImageService
+import com.example.service.InstallStatusEvent
+import com.example.service.InsufficientStorageException
 import com.example.service.MediaStoreSaveHelper
 import com.example.service.OcrService
 import com.example.service.PdfService
+import com.example.service.PendingUpdateDownload
 import com.example.service.PptxService
 import com.example.service.ReservedPaperlyName
 import com.example.service.SpreadsheetService
 import com.example.service.TextCodeService
 import com.example.service.UpdateCheckResult
 import com.example.service.UpdateCheckerService
+import com.example.service.UpdateErrorKind
 import com.example.util.SupportConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -104,22 +112,54 @@ sealed interface AppUpdateUiState {
         val apkDownloadUrl: String? = null,
         val apkFileName: String? = null,
         val apkSizeBytes: Long? = null,
-        val releaseNotes: String = ""
+        val releaseNotes: String = "",
+        val versionCode: Int? = null,
+        val sha256: String? = null,
+        val minAndroid: Int = 24,
+        val releaseDate: String = "",
+        val mandatory: Boolean = false
     ) : AppUpdateUiState
     data class Downloading(
         val latestVersion: String,
-        val progressFraction: Float?,
+        val releaseUrl: String = "",
+        val apkDownloadUrl: String = "",
+        val apkFileName: String = "",
         val downloadedBytes: Long,
-        val totalBytes: Long
-    ) : AppUpdateUiState
+        val totalBytes: Long,
+        val speedBytesPerSec: Long = 0L,
+        val isPaused: Boolean = false,
+        val isResumable: Boolean = true,
+        val releaseNotes: String = "",
+        val versionCode: Int? = null,
+        val sha256: String? = null,
+        val releaseDate: String = "",
+        val mandatory: Boolean = false
+    ) : AppUpdateUiState {
+        val progressFraction: Float?
+            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+    }
     data class ReadyToInstall(
         val latestVersion: String,
         val releaseUrl: String,
         val apkFile: File,
-        val compatibilityWarning: String? = null
+        val compatibilityWarning: String? = null,
+        val isSignatureMismatch: Boolean = false,
+        val releaseNotes: String = "",
+        val verifiedSha256: Boolean = false
+    ) : AppUpdateUiState
+    data class Installing(
+        val latestVersion: String,
+        val apkFile: File
+    ) : AppUpdateUiState
+    data class InstalledDone(
+        val latestVersion: String
     ) : AppUpdateUiState
     data class NotAvailable(val message: String) : AppUpdateUiState
-    data class Error(val message: String) : AppUpdateUiState
+    data class Error(
+        val message: String,
+        val kind: UpdateErrorKind = UpdateErrorKind.NETWORK_OR_UNKNOWN,
+        val howToFix: String? = null
+    ) : AppUpdateUiState
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -159,6 +199,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val fileSaveCounter: StateFlow<Int> = prefsRepo.fileSaveCounterFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
+    val hasExistingSettings: StateFlow<Boolean?> = prefsRepo.hasExistingSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val dismissedFreshRestorePrompt: StateFlow<Boolean> = prefsRepo.dismissedFreshRestorePromptFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _showWhatsNewBadge = MutableStateFlow(false)
+    val showWhatsNewBadge: StateFlow<Boolean> = _showWhatsNewBadge.asStateFlow()
+
+    private val _pendingWifiPrompt = MutableStateFlow<AppUpdateUiState.Available?>(null)
+    val pendingWifiPrompt: StateFlow<AppUpdateUiState.Available?> = _pendingWifiPrompt.asStateFlow()
+
+    private val _pendingResumeWifiPrompt = MutableStateFlow<Boolean>(false)
+    val pendingResumeWifiPrompt: StateFlow<Boolean> = _pendingResumeWifiPrompt.asStateFlow()
+
+    private val _signatureMismatchPrompt = MutableStateFlow<Pair<File, String>?>(null)
+    val signatureMismatchPrompt: StateFlow<Pair<File, String>?> = _signatureMismatchPrompt.asStateFlow()
+
     private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
 
@@ -170,6 +228,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             state.latestVersion.isNotBlank() &&
             state.latestVersion != seenVersion
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private var updateDownloadJob: Job? = null
+    private var pendingPermissionInstallApk: File? = null
+    private var lastUpdateCheckAttempt: AppUpdateUiState.Available? = null
 
     private val _activeSession = MutableStateFlow<ActiveDocumentSession?>(null)
     val activeSession: StateFlow<ActiveDocumentSession?> = _activeSession.asStateFlow()
@@ -262,14 +324,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         splashCompletedThisProcess = true
     }
 
+    @Volatile
+    private var hasCompletedInitialScan: Boolean = false
+
+    @Volatile
+    private var hasRestoredInitialFilter: Boolean = false
+
     init {
         if (_storagePermissionGranted.value) {
             refreshStorageAndScan()
         }
-        checkForAppUpdatesSilently()
+        viewModelScope.launch {
+            val migration = runCatching {
+                prefsRepo.runStartupMigrations(BuildConfig.VERSION_CODE)
+            }.getOrNull()
+            val currentSettings = runCatching { prefsRepo.settingsFlow.first() }.getOrDefault(AppSettings())
+            if (migration != null &&
+                (migration.upgradedFromOlderVersion ||
+                    (migration.hasExistingData && currentSettings.lastSeenChangelogVersionCode in 1 until BuildConfig.VERSION_CODE))
+            ) {
+                _showWhatsNewBadge.value = true
+            }
+            val pendingDl = runCatching { prefsRepo.getPendingUpdateDownload() }.getOrNull()
+            withContext(Dispatchers.IO) {
+                UpdateCheckerService.cleanupOldUpdates(
+                    context = getApplication(),
+                    keepFilePath = pendingDl?.destPath,
+                    maxAgeDays = 7L
+                )
+            }
+            restorePendingDownloadIfPresent(pendingDl)
+            if (currentSettings.autoCheckUpdatesOnLaunch) {
+                checkForAppUpdatesSilently()
+            }
+        }
+        viewModelScope.launch {
+            AppUpdaterInstaller.installEvents.collect { event ->
+                when (event) {
+                    is InstallStatusEvent.UserConfirmationNeeded -> Unit // Handled by Activity
+                    InstallStatusEvent.Success -> {
+                        val ver = when (val st = _appUpdateState.value) {
+                            is AppUpdateUiState.Installing -> st.latestVersion
+                            is AppUpdateUiState.ReadyToInstall -> st.latestVersion
+                            else -> BuildConfig.VERSION_NAME
+                        }
+                        prefsRepo.savePendingUpdateDownload(null)
+                        _appUpdateState.value = AppUpdateUiState.InstalledDone(ver)
+                        _showWhatsNewBadge.value = true
+                        showToast("Paperly $ver installed!")
+                    }
+                    is InstallStatusEvent.Failure -> {
+                        val apkFile = (_appUpdateState.value as? AppUpdateUiState.Installing)?.apkFile
+                            ?: (_appUpdateState.value as? AppUpdateUiState.ReadyToInstall)?.apkFile
+                        if (event.kind == UpdateErrorKind.SIGNATURE_MISMATCH && apkFile != null) {
+                            _signatureMismatchPrompt.value = apkFile to event.message
+                            _appUpdateState.value = AppUpdateUiState.ReadyToInstall(
+                                latestVersion = BuildConfig.VERSION_NAME,
+                                releaseUrl = "",
+                                apkFile = apkFile,
+                                compatibilityWarning = event.message,
+                                isSignatureMismatch = true,
+                                verifiedSha256 = true
+                            )
+                        } else {
+                            _appUpdateState.value = AppUpdateUiState.Error(
+                                message = event.message,
+                                kind = event.kind,
+                                howToFix = event.howToFix
+                            )
+                        }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             recentFiles.collect { items ->
                 scheduleRecentPageCountResolution(items)
+            }
+        }
+        viewModelScope.launch {
+            combine(_deviceDocuments, favoriteDocIds) { docs, favs ->
+                docs to favs
+            }.collect { (docs, favs) ->
+                if (!hasCompletedInitialScan) return@collect
+                val current = _docFilterCategory.value
+                if (current != DocumentFilterCategory.ALL) {
+                    val safe = DocumentFilterEngine.resolveSafeSelectedCategory(docs, favs, current)
+                    if (safe != current) {
+                        _docFilterCategory.value = safe
+                        prefsRepo.updateSettings { it.copy(lastHomeFilterCategory = safe) }
+                    }
+                }
             }
         }
     }
@@ -287,6 +432,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 documentScanner.scanAllDocuments()
             }.onSuccess { docs ->
                 _deviceDocuments.value = docs
+                val favs = runCatching { prefsRepo.favoriteDocIdsFlow.first() }.getOrDefault(favoriteDocIds.value)
+                if (!hasRestoredInitialFilter) {
+                    hasRestoredInitialFilter = true
+                    val savedCategory = runCatching {
+                        prefsRepo.settingsFlow.first().lastHomeFilterCategory
+                    }.getOrDefault(settings.value.lastHomeFilterCategory)
+                    val safe = DocumentFilterEngine.resolveSafeSelectedCategory(docs, favs, savedCategory)
+                    _docFilterCategory.value = safe
+                    if (safe != savedCategory) {
+                        prefsRepo.updateSettings { it.copy(lastHomeFilterCategory = safe) }
+                    }
+                } else {
+                    val current = _docFilterCategory.value
+                    val safe = DocumentFilterEngine.resolveSafeSelectedCategory(docs, favs, current)
+                    if (safe != current) {
+                        _docFilterCategory.value = safe
+                        prefsRepo.updateSettings { it.copy(lastHomeFilterCategory = safe) }
+                    }
+                }
+                hasCompletedInitialScan = true
                 scheduleDevicePageCountResolution(docs)
             }.onFailure {
                 showToast("Could not scan device documents.")
@@ -341,6 +506,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDocFilterCategory(category: DocumentFilterCategory) {
         _docFilterCategory.value = category
+        viewModelScope.launch {
+            prefsRepo.updateSettings { it.copy(lastHomeFilterCategory = category) }
+        }
     }
 
     fun setDocSearchQuery(query: String) {
@@ -1306,8 +1474,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (!target.filePath.isNullOrBlank()) {
                     _deviceDocuments.value = _deviceDocuments.value.map { d ->
-                        if (d.path == target.filePath) d.copy(name = finalName, path = updatedPath ?: d.path)
-                        else d
+                        if (d.path == target.filePath) {
+                            val newPath = updatedPath ?: d.path
+                            d.copy(id = newPath, name = finalName, path = newPath)
+                        } else d
                     }
                 }
                 val active = _activeSession.value
@@ -1846,6 +2016,122 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("All settings reset to default")
     }
 
+    fun setAutoCheckUpdatesOnLaunch(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(autoCheckUpdatesOnLaunch = enabled) }
+    }
+
+    fun setDownloadUpdatesOnWifiOnly(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(downloadUpdatesOnWifiOnly = enabled) }
+    }
+
+    fun markWhatsNewSeen() = viewModelScope.launch {
+        _showWhatsNewBadge.value = false
+        prefsRepo.updateSettings { it.copy(lastSeenChangelogVersionCode = BuildConfig.VERSION_CODE) }
+    }
+
+    fun dismissFreshRestorePrompt() = viewModelScope.launch {
+        prefsRepo.setDismissedFreshRestorePrompt(true)
+    }
+
+    fun exportSettingsBackup() = viewModelScope.launch {
+        runCatching {
+            val app = getApplication<Application>()
+            val jsonText = prefsRepo.exportBackupJson(
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE,
+                packageName = app.packageName
+            )
+            val tmpFile = File(fileHelper.exportsDir(), SettingsBackupService.BACKUP_FILE_NAME)
+            tmpFile.parentFile?.mkdirs()
+            tmpFile.writeText(jsonText, Charsets.UTF_8)
+            tmpFile
+        }.onSuccess { backupFile ->
+            requestSaveCopyKeepingName(
+                file = backupFile,
+                exactFileName = SettingsBackupService.BACKUP_FILE_NAME,
+                mimeType = "application/json"
+            )
+        }.onFailure { err ->
+            showToast(err.message ?: "Unable to export settings backup.")
+        }
+    }
+
+    fun restoreSettingsFromUri(uri: Uri) = viewModelScope.launch {
+        runCatching {
+            val app = getApplication<Application>()
+            val raw = withContext(Dispatchers.IO) {
+                app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("Could not read selected backup file.")
+            }
+            prefsRepo.restoreBackupJson(raw).getOrThrow()
+        }.onSuccess { backup ->
+            highestCommittedCounterInSession = maxOf(highestCommittedCounterInSession, backup.fileSaveCounter)
+            prefsRepo.setDismissedFreshRestorePrompt(true)
+            showToast("Restored settings & preferences (${backup.pinnedQuickTools.size} pinned tools, counter #${backup.fileSaveCounter})")
+        }.onFailure { err ->
+            showToast(err.message ?: "Selected file is not a valid Paperly settings backup.")
+        }
+    }
+
+    private suspend fun restorePendingDownloadIfPresent(pending: PendingUpdateDownload?) {
+        if (pending == null) return
+        val dest = File(pending.destPath)
+        val part = File("${pending.destPath}.part")
+        if (pending.versionCode > 0 && pending.versionCode <= BuildConfig.VERSION_CODE) {
+            withContext(Dispatchers.IO) {
+                runCatching { dest.delete() }
+                runCatching { part.delete() }
+            }
+            prefsRepo.savePendingUpdateDownload(null)
+            return
+        }
+        if (dest.exists() && dest.length() >= 64 * 1024L &&
+            UpdateCheckerService.verifyFileSha256(dest, pending.sha256.ifBlank { null })
+        ) {
+            val compat = UpdateCheckerService.inspectApkCompatibility(getApplication(), dest)
+            val isSigMismatch = compat is ApkCompatibilityResult.SignatureMismatch
+            val warning = compatibilityWarningText(compat)
+            _appUpdateState.value = AppUpdateUiState.ReadyToInstall(
+                latestVersion = pending.versionName,
+                releaseUrl = pending.releaseUrl,
+                apkFile = dest,
+                compatibilityWarning = warning,
+                isSignatureMismatch = isSigMismatch,
+                releaseNotes = pending.releaseNotes,
+                verifiedSha256 = pending.sha256.isNotBlank()
+            )
+        } else if (part.exists() && part.length() > 0L) {
+            _appUpdateState.value = AppUpdateUiState.Downloading(
+                latestVersion = pending.versionName,
+                releaseUrl = pending.releaseUrl,
+                apkDownloadUrl = pending.apkUrl,
+                apkFileName = pending.apkFileName,
+                downloadedBytes = part.length(),
+                totalBytes = pending.totalBytes,
+                speedBytesPerSec = 0L,
+                isPaused = true,
+                isResumable = true,
+                releaseNotes = pending.releaseNotes,
+                versionCode = pending.versionCode.takeIf { it > 0 },
+                sha256 = pending.sha256.takeIf { it.isNotBlank() },
+                releaseDate = pending.releaseDate,
+                mandatory = pending.mandatory
+            )
+        } else {
+            prefsRepo.savePendingUpdateDownload(null)
+        }
+    }
+
+    private fun compatibilityWarningText(compat: ApkCompatibilityResult): String? = when (compat) {
+        is ApkCompatibilityResult.CompatibleUpgrade -> null
+        is ApkCompatibilityResult.AlreadyCurrentOrOlder ->
+            "This release (v${compat.versionName}, build ${compat.versionCode}) is not newer than your installed version."
+        is ApkCompatibilityResult.SignatureMismatch -> compat.message
+        is ApkCompatibilityResult.PackageMismatch ->
+            "Package ID mismatch (${compat.archivePackageName}). Cannot update Paperly in-place."
+        is ApkCompatibilityResult.InvalidApk -> compat.message
+    }
+
     fun saveGithubRepo(
         rawInput: String,
         checkAfterSave: Boolean = false,
@@ -1869,28 +2155,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val savedRepo = runCatching { prefsRepo.githubRepoFlow.first() }.getOrDefault("")
             val targetRepo = savedRepo.ifBlank { SupportConstants.GITHUB_REPO }
             if (targetRepo.isBlank()) return@launch
+            val (cachedEtag, cachedJson) = runCatching { prefsRepo.getCachedUpdateHttpMeta() }
+                .getOrDefault(null to null)
+
             runCatching {
-                UpdateCheckerService.checkForUpdate(
+                UpdateCheckerService.checkForUpdateWithCaching(
+                    context = getApplication(),
                     repoInput = targetRepo,
                     currentVersionName = BuildConfig.VERSION_NAME,
-                    currentVersionCode = BuildConfig.VERSION_CODE
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    cachedEtag = cachedEtag,
+                    cachedReleaseJson = cachedJson
                 )
             }.onSuccess { result ->
                 when (result) {
                     is UpdateCheckResult.Available -> {
-                        _appUpdateState.value = AppUpdateUiState.Available(
-                            latestVersion = result.latestVersion,
-                            releaseUrl = result.releaseUrl,
-                            apkDownloadUrl = result.apkDownloadUrl,
-                            apkFileName = result.apkFileName,
-                            apkSizeBytes = result.apkSizeBytes,
-                            releaseNotes = result.releaseNotes
-                        )
+                        prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                        val available = result.toUiAvailable()
+                        lastUpdateCheckAttempt = available
+                        // Keep paused/ready downloads intact rather than overwriting progress on background checks
+                        if (_appUpdateState.value is AppUpdateUiState.Idle || _appUpdateState.value is AppUpdateUiState.NotAvailable) {
+                            _appUpdateState.value = available
+                        }
                     }
                     is UpdateCheckResult.NotAvailable -> {
-                        _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
+                        prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
                     }
-                    is UpdateCheckResult.Error -> Unit
+                    is UpdateCheckResult.Error -> Unit // Never show scary popup when silent check is offline
                 }
             }
         }
@@ -1917,49 +2210,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _appUpdateState.value = AppUpdateUiState.Checking
+            val (cachedEtag, cachedJson) = runCatching { prefsRepo.getCachedUpdateHttpMeta() }
+                .getOrDefault(null to null)
             runCatching {
-                UpdateCheckerService.checkForUpdate(
+                UpdateCheckerService.checkForUpdateWithCaching(
+                    context = getApplication(),
                     repoInput = targetRepo,
                     currentVersionName = BuildConfig.VERSION_NAME,
-                    currentVersionCode = BuildConfig.VERSION_CODE
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    cachedEtag = cachedEtag,
+                    cachedReleaseJson = cachedJson
                 )
             }.onSuccess { result ->
                 when (result) {
                     is UpdateCheckResult.Available -> {
-                        val available = AppUpdateUiState.Available(
-                            latestVersion = result.latestVersion,
-                            releaseUrl = result.releaseUrl,
-                            apkDownloadUrl = result.apkDownloadUrl,
-                            apkFileName = result.apkFileName,
-                            apkSizeBytes = result.apkSizeBytes,
-                            releaseNotes = result.releaseNotes
-                        )
+                        prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                        val available = result.toUiAvailable()
+                        lastUpdateCheckAttempt = available
                         _appUpdateState.value = available
                         prefsRepo.setLastSeenUpdateVersion(result.latestVersion)
                         showToast("Update ${result.latestVersion} available!")
                         onUpdateAvailable(available)
                     }
                     is UpdateCheckResult.NotAvailable -> {
+                        prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
                         _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
-                        showToast("Update not available")
                     }
                     is UpdateCheckResult.Error -> {
-                        _appUpdateState.value = AppUpdateUiState.Error(result.message)
-                        showToast(result.message)
+                        _appUpdateState.value = AppUpdateUiState.Error(
+                            message = result.message,
+                            kind = result.kind,
+                            howToFix = errorGuidanceFor(result.kind)
+                        )
                     }
                 }
             }.onFailure {
-                val msg = "Unable to check for updates. Check your internet connection."
-                _appUpdateState.value = AppUpdateUiState.Error(msg)
-                showToast(msg)
+                _appUpdateState.value = AppUpdateUiState.Error(
+                    message = "Unable to check for updates. Check your internet connection.",
+                    kind = UpdateErrorKind.OFFLINE,
+                    howToFix = errorGuidanceFor(UpdateErrorKind.OFFLINE)
+                )
             }
+        }
+    }
+
+    private fun UpdateCheckResult.Available.toUiAvailable(): AppUpdateUiState.Available {
+        return AppUpdateUiState.Available(
+            latestVersion = latestVersion,
+            releaseUrl = releaseUrl,
+            apkDownloadUrl = apkDownloadUrl,
+            apkFileName = apkFileName,
+            apkSizeBytes = apkSizeBytes,
+            releaseNotes = releaseNotes,
+            versionCode = versionCode,
+            sha256 = sha256,
+            minAndroid = minAndroid,
+            releaseDate = releaseDate,
+            mandatory = mandatory
+        )
+    }
+
+    private fun errorGuidanceFor(kind: UpdateErrorKind): String = when (kind) {
+        UpdateErrorKind.OFFLINE -> "Connect to Wi-Fi or mobile data and tap Retry."
+        UpdateErrorKind.RATE_LIMITED -> "GitHub limits anonymous checks. Wait a few minutes and tap Retry."
+        UpdateErrorKind.INSUFFICIENT_STORAGE -> "Free up at least 2x the update file size on your device and tap Retry."
+        UpdateErrorKind.CORRUPTED_DOWNLOAD -> "The partial file was removed for safety. Tap Retry to download a clean copy."
+        UpdateErrorKind.PERMISSION_NEEDED -> "Allow Paperly to install updates in Android Settings, then return to auto-continue."
+        UpdateErrorKind.SIGNATURE_MISMATCH -> "Back up settings first, uninstall old Paperly once, then install the new APK."
+        UpdateErrorKind.SERVER_ERROR, UpdateErrorKind.NETWORK_OR_UNKNOWN -> "Try again in a moment or open the GitHub Releases page."
+    }
+
+    fun dismissWifiDownloadPrompt() {
+        _pendingWifiPrompt.value = null
+        _pendingResumeWifiPrompt.value = false
+    }
+
+    fun dismissSignatureMismatchDialog() {
+        _signatureMismatchPrompt.value = null
+    }
+
+    fun dismissAvailableUpdate() {
+        val current = _appUpdateState.value
+        if (current is AppUpdateUiState.Available && !current.mandatory) {
+            _appUpdateState.value = AppUpdateUiState.Idle
         }
     }
 
     fun downloadAndPrepareAppUpdate(
         available: AppUpdateUiState.Available,
-        onFallbackOpenReleaseUrl: (String) -> Unit,
-        onReadyToInstall: (apkFile: File, compatibilityWarning: String?) -> Unit
+        allowMeteredBypass: Boolean = false,
+        onFallbackOpenReleaseUrl: (String) -> Unit = {},
+        onReadyToInstall: (apkFile: File, compatibilityWarning: String?, isSignatureMismatch: Boolean) -> Unit = { _, _, _ -> }
     ) {
         val apkUrl = available.apkDownloadUrl
         if (apkUrl.isNullOrBlank()) {
@@ -1968,53 +2311,315 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
-            val safeName = (available.apkFileName ?: "Paperly-${available.latestVersion}.apk")
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
-            val destFile = File(getApplication<Application>().cacheDir, "updates/$safeName")
+        val app = getApplication<Application>()
+        if (!UpdateCheckerService.isOnline(app)) {
+            _appUpdateState.value = AppUpdateUiState.Error(
+                message = "You're offline. Updates need internet once.",
+                kind = UpdateErrorKind.OFFLINE,
+                howToFix = errorGuidanceFor(UpdateErrorKind.OFFLINE)
+            )
+            return
+        }
 
+        if (settings.value.downloadUpdatesOnWifiOnly && !allowMeteredBypass && UpdateCheckerService.isMeteredConnection(app)) {
+            lastUpdateCheckAttempt = available
+            _pendingWifiPrompt.value = available
+            _pendingResumeWifiPrompt.value = false
+            return
+        }
+
+        _pendingWifiPrompt.value = null
+        _pendingResumeWifiPrompt.value = false
+
+        val updatesDir = UpdateCheckerService.resolveUpdatesDirectory(app)
+        if (!UpdateCheckerService.hasEnoughStorageForApk(updatesDir, available.apkSizeBytes ?: -1L)) {
+            _appUpdateState.value = AppUpdateUiState.Error(
+                message = "Not enough free storage space for this update (needs at least 2x APK size).",
+                kind = UpdateErrorKind.INSUFFICIENT_STORAGE,
+                howToFix = errorGuidanceFor(UpdateErrorKind.INSUFFICIENT_STORAGE)
+            )
+            return
+        }
+
+        val safeName = (available.apkFileName ?: "paperly-${available.latestVersion}.apk")
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+        val destFile = File(updatesDir, safeName)
+
+        launchResumableDownloadJob(
+            latestVersion = available.latestVersion,
+            releaseUrl = available.releaseUrl,
+            apkUrl = apkUrl,
+            apkFileName = safeName,
+            destFile = destFile,
+            expectedSizeBytes = available.apkSizeBytes ?: -1L,
+            sha256 = available.sha256,
+            versionCode = available.versionCode ?: 0,
+            releaseNotes = available.releaseNotes,
+            releaseDate = available.releaseDate,
+            mandatory = available.mandatory,
+            onReadyToInstall = onReadyToInstall
+        )
+    }
+
+    fun resumePausedUpdateDownload(
+        allowMeteredBypass: Boolean = false,
+        onReadyToInstall: (apkFile: File, compatibilityWarning: String?, isSignatureMismatch: Boolean) -> Unit = { _, _, _ -> }
+    ) {
+        val current = _appUpdateState.value as? AppUpdateUiState.Downloading ?: return
+        val app = getApplication<Application>()
+        if (!UpdateCheckerService.isOnline(app)) {
+            _appUpdateState.value = AppUpdateUiState.Error(
+                message = "You're offline. Connect to internet and tap Retry to resume.",
+                kind = UpdateErrorKind.OFFLINE,
+                howToFix = errorGuidanceFor(UpdateErrorKind.OFFLINE)
+            )
+            return
+        }
+        if (settings.value.downloadUpdatesOnWifiOnly && !allowMeteredBypass && UpdateCheckerService.isMeteredConnection(app)) {
+            _pendingResumeWifiPrompt.value = true
+            _pendingWifiPrompt.value = null
+            return
+        }
+        _pendingResumeWifiPrompt.value = false
+        _pendingWifiPrompt.value = null
+
+        viewModelScope.launch {
+            val pending = prefsRepo.getPendingUpdateDownload()
+            val updatesDir = UpdateCheckerService.resolveUpdatesDirectory(app)
+            val safeName = current.apkFileName.ifBlank { pending?.apkFileName ?: "paperly-${current.latestVersion}.apk" }
+            val destFile = pending?.destPath?.let { File(it) } ?: File(updatesDir, safeName)
+            val apkUrl = current.apkDownloadUrl.ifBlank { pending?.apkUrl.orEmpty() }
+            if (apkUrl.isBlank()) {
+                checkForAppUpdates()
+                return@launch
+            }
+            launchResumableDownloadJob(
+                latestVersion = current.latestVersion,
+                releaseUrl = current.releaseUrl.ifBlank { pending?.releaseUrl.orEmpty() },
+                apkUrl = apkUrl,
+                apkFileName = safeName,
+                destFile = destFile,
+                expectedSizeBytes = current.totalBytes.takeIf { it > 0L } ?: (pending?.totalBytes ?: -1L),
+                sha256 = current.sha256 ?: pending?.sha256,
+                versionCode = current.versionCode ?: (pending?.versionCode ?: 0),
+                releaseNotes = current.releaseNotes.ifBlank { pending?.releaseNotes.orEmpty() },
+                releaseDate = current.releaseDate.ifBlank { pending?.releaseDate.orEmpty() },
+                mandatory = current.mandatory,
+                onReadyToInstall = onReadyToInstall
+            )
+        }
+    }
+
+    private fun launchResumableDownloadJob(
+        latestVersion: String,
+        releaseUrl: String,
+        apkUrl: String,
+        apkFileName: String,
+        destFile: File,
+        expectedSizeBytes: Long,
+        sha256: String?,
+        versionCode: Int,
+        releaseNotes: String,
+        releaseDate: String,
+        mandatory: Boolean,
+        onReadyToInstall: (apkFile: File, compatibilityWarning: String?, isSignatureMismatch: Boolean) -> Unit
+    ) {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            prefsRepo.savePendingUpdateDownload(
+                PendingUpdateDownload(
+                    versionName = latestVersion,
+                    versionCode = versionCode,
+                    releaseUrl = releaseUrl,
+                    apkUrl = apkUrl,
+                    apkFileName = apkFileName,
+                    destPath = destFile.absolutePath,
+                    sha256 = sha256.orEmpty(),
+                    totalBytes = expectedSizeBytes,
+                    releaseNotes = releaseNotes,
+                    releaseDate = releaseDate,
+                    mandatory = mandatory
+                )
+            )
+
+            val initialDownloaded = File("${destFile.absolutePath}.part").takeIf { it.exists() }?.length() ?: 0L
             _appUpdateState.value = AppUpdateUiState.Downloading(
-                latestVersion = available.latestVersion,
-                progressFraction = 0f,
-                downloadedBytes = 0L,
-                totalBytes = available.apkSizeBytes ?: -1L
+                latestVersion = latestVersion,
+                releaseUrl = releaseUrl,
+                apkDownloadUrl = apkUrl,
+                apkFileName = apkFileName,
+                downloadedBytes = initialDownloaded,
+                totalBytes = expectedSizeBytes,
+                speedBytesPerSec = 0L,
+                isPaused = false,
+                isResumable = true,
+                releaseNotes = releaseNotes,
+                versionCode = versionCode.takeIf { it > 0 },
+                sha256 = sha256,
+                releaseDate = releaseDate,
+                mandatory = mandatory
             )
 
             runCatching {
-                UpdateCheckerService.downloadApkToFile(
+                UpdateCheckerService.downloadApkResumable(
                     apkUrl = apkUrl,
                     destFile = destFile,
-                    expectedSizeBytes = available.apkSizeBytes
-                ) { downloaded, total ->
-                    val fraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    expectedSizeBytes = expectedSizeBytes.takeIf { it > 0L },
+                    expectedSha256 = sha256,
+                    allowResume = true
+                ) { downloaded, total, speed ->
                     _appUpdateState.value = AppUpdateUiState.Downloading(
-                        latestVersion = available.latestVersion,
-                        progressFraction = fraction,
+                        latestVersion = latestVersion,
+                        releaseUrl = releaseUrl,
+                        apkDownloadUrl = apkUrl,
+                        apkFileName = apkFileName,
                         downloadedBytes = downloaded,
-                        totalBytes = total
+                        totalBytes = total,
+                        speedBytesPerSec = speed,
+                        isPaused = false,
+                        isResumable = true,
+                        releaseNotes = releaseNotes,
+                        versionCode = versionCode.takeIf { it > 0 },
+                        sha256 = sha256,
+                        releaseDate = releaseDate,
+                        mandatory = mandatory
                     )
                 }
             }.onSuccess { apkFile ->
-                val warning = when (val compat = UpdateCheckerService.inspectApkCompatibility(getApplication(), apkFile)) {
-                    is ApkCompatibilityResult.CompatibleUpgrade -> null
-                    is ApkCompatibilityResult.AlreadyCurrentOrOlder ->
-                        "This release (v${compat.versionName}, build ${compat.versionCode}) is not newer than your installed version."
-                    is ApkCompatibilityResult.SignatureMismatch -> compat.message
-                    is ApkCompatibilityResult.PackageMismatch ->
-                        "Package ID mismatch (${compat.archivePackageName}). Cannot update Paperly in-place."
-                    is ApkCompatibilityResult.InvalidApk -> compat.message
-                }
+                val compat = UpdateCheckerService.inspectApkCompatibility(getApplication(), apkFile)
+                val warning = compatibilityWarningText(compat)
+                val isSigMismatch = compat is ApkCompatibilityResult.SignatureMismatch
                 _appUpdateState.value = AppUpdateUiState.ReadyToInstall(
-                    latestVersion = available.latestVersion,
-                    releaseUrl = available.releaseUrl,
+                    latestVersion = latestVersion,
+                    releaseUrl = releaseUrl,
                     apkFile = apkFile,
-                    compatibilityWarning = warning
+                    compatibilityWarning = warning,
+                    isSignatureMismatch = isSigMismatch,
+                    releaseNotes = releaseNotes,
+                    verifiedSha256 = !sha256.isNullOrBlank()
                 )
-                onReadyToInstall(apkFile, warning)
+                if (isSigMismatch && warning != null) {
+                    _signatureMismatchPrompt.value = apkFile to warning
+                }
+                onReadyToInstall(apkFile, warning, isSigMismatch)
             }.onFailure { err ->
-                _appUpdateState.value = available
-                showToast(err.message ?: "Failed to download update APK.")
+                if (err is CancellationException) {
+                    // User tapped Pause — keep .part and switch state to paused cleanly
+                    return@onFailure
+                }
+                val kind = when (err) {
+                    is CorruptedDownloadException -> UpdateErrorKind.CORRUPTED_DOWNLOAD
+                    is InsufficientStorageException -> UpdateErrorKind.INSUFFICIENT_STORAGE
+                    is java.io.IOException -> UpdateErrorKind.OFFLINE
+                    else -> UpdateErrorKind.NETWORK_OR_UNKNOWN
+                }
+                if (kind == UpdateErrorKind.CORRUPTED_DOWNLOAD) {
+                    prefsRepo.savePendingUpdateDownload(null)
+                }
+                _appUpdateState.value = AppUpdateUiState.Error(
+                    message = err.message ?: "Failed to download update APK.",
+                    kind = kind,
+                    howToFix = errorGuidanceFor(kind)
+                )
+            }
+        }
+    }
+
+    fun pauseUpdateDownload() {
+        val current = _appUpdateState.value as? AppUpdateUiState.Downloading ?: return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _appUpdateState.value = current.copy(isPaused = true, speedBytesPerSec = 0L)
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        val current = _appUpdateState.value as? AppUpdateUiState.Downloading
+        viewModelScope.launch {
+            val pending = prefsRepo.getPendingUpdateDownload()
+            withContext(Dispatchers.IO) {
+                pending?.destPath?.let { path ->
+                    runCatching { File(path).delete() }
+                    runCatching { File("$path.part").delete() }
+                }
+                UpdateCheckerService.cleanupOldUpdates(getApplication(), keepFilePath = null, maxAgeDays = 0L)
+            }
+            prefsRepo.savePendingUpdateDownload(null)
+            val fallbackAvailable = lastUpdateCheckAttempt ?: current?.let {
+                AppUpdateUiState.Available(
+                    latestVersion = it.latestVersion,
+                    releaseUrl = it.releaseUrl,
+                    apkDownloadUrl = it.apkDownloadUrl.ifBlank { null },
+                    apkFileName = it.apkFileName.ifBlank { null },
+                    apkSizeBytes = it.totalBytes.takeIf { b -> b > 0L },
+                    releaseNotes = it.releaseNotes,
+                    versionCode = it.versionCode,
+                    sha256 = it.sha256,
+                    releaseDate = it.releaseDate,
+                    mandatory = it.mandatory
+                )
+            }
+            _appUpdateState.value = fallbackAvailable ?: AppUpdateUiState.Idle
+        }
+    }
+
+    fun queueInstallAfterPermissionGrant(apkFile: File) {
+        pendingPermissionInstallApk = apkFile
+    }
+
+    fun onAppResumedForPendingUpdate() {
+        val queued = pendingPermissionInstallApk ?: return
+        val app = getApplication<Application>()
+        if (AppUpdaterInstaller.canInstallPackages(app)) {
+            pendingPermissionInstallApk = null
+            installVerifiedApkInPlace(queued)
+        }
+    }
+
+    fun installVerifiedApkInPlace(
+        apkFile: File,
+        onNeedInstallPermission: (File) -> Unit = {}
+    ) {
+        val app = getApplication<Application>()
+        val compat = UpdateCheckerService.inspectApkCompatibility(app, apkFile)
+        if (compat is ApkCompatibilityResult.SignatureMismatch) {
+            _signatureMismatchPrompt.value = apkFile to compat.message
+            return
+        }
+        if (compat is ApkCompatibilityResult.PackageMismatch) {
+            _appUpdateState.value = AppUpdateUiState.Error(
+                message = "Package ID mismatch (${compat.archivePackageName}). Cannot update Paperly in-place.",
+                kind = UpdateErrorKind.SIGNATURE_MISMATCH,
+                howToFix = errorGuidanceFor(UpdateErrorKind.SIGNATURE_MISMATCH)
+            )
+            return
+        }
+        if (compat is ApkCompatibilityResult.InvalidApk) {
+            _appUpdateState.value = AppUpdateUiState.Error(
+                message = compat.message,
+                kind = UpdateErrorKind.CORRUPTED_DOWNLOAD,
+                howToFix = errorGuidanceFor(UpdateErrorKind.CORRUPTED_DOWNLOAD)
+            )
+            return
+        }
+        if (!AppUpdaterInstaller.canInstallPackages(app)) {
+            pendingPermissionInstallApk = apkFile
+            onNeedInstallPermission(apkFile)
+            return
+        }
+
+        val ver = (_appUpdateState.value as? AppUpdateUiState.ReadyToInstall)?.latestVersion
+            ?: BuildConfig.VERSION_NAME
+        _appUpdateState.value = AppUpdateUiState.Installing(latestVersion = ver, apkFile = apkFile)
+        viewModelScope.launch {
+            AppUpdaterInstaller.installApk(app, apkFile).onFailure { err ->
+                _appUpdateState.value = AppUpdateUiState.Error(
+                    message = err.message ?: "Unable to start Android package installer.",
+                    kind = UpdateErrorKind.PERMISSION_NEEDED,
+                    howToFix = errorGuidanceFor(UpdateErrorKind.PERMISSION_NEEDED)
+                )
             }
         }
     }
