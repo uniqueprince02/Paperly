@@ -14,8 +14,10 @@ import com.example.composer.model.ComposerCropRect
 import com.example.composer.model.ComposerFitMode
 import com.example.composer.model.ComposerHistorySnapshot
 import com.example.composer.model.ComposerImageObject
+import com.example.composer.model.ComposerLayerType
 import com.example.composer.model.ComposerPage
 import com.example.composer.model.ComposerStroke
+import com.example.composer.model.ComposerTextData
 import com.example.composer.model.EdgeHitFlags
 import com.example.composer.model.GroupAlignType
 import com.example.composer.model.PageComposerConstants
@@ -276,8 +278,54 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
         ensureBitmapsLoaded(_uiState.value.pages)
     }
 
+    fun addTextObject(textData: ComposerTextData) {
+        val snapshot = currentSnapshot()
+        val state = _uiState.value
+        val (pageW, pageH) = PageComposerEngine.pageDimensionsMm(state.landscape)
+        val activePage = state.activePage
+        val maxZ = (activePage.images.maxOfOrNull { it.zIndex } ?: -1) + 1
+        val textObj = PageComposerEngine.createDefaultTextObject(
+            textData = textData,
+            indexOffset = activePage.images.size,
+            zIndex = maxZ,
+            pageWidthMm = pageW,
+            pageHeightMm = pageH,
+            marginMm = state.marginMm
+        )
+        pushUndoSnapshot(snapshot)
+        updateActivePageImages { existing -> existing + textObj }
+        _uiState.update { it.copy(selectedIds = setOf(textObj.id), multiSelectMode = false) }
+        rememberRecentColor(textData.textColorArgb)
+        rememberRecentColor(textData.borderColorArgb)
+    }
+
+    fun updateTextObject(id: String, textData: ComposerTextData) {
+        val target = _uiState.value.activePage.images.find { it.id == id && it.layerType == ComposerLayerType.TEXT }
+            ?: return
+        pushUndoSnapshot(currentSnapshot())
+        val displayTitle = textData.text.trim().lineSequence().firstOrNull()?.take(26).orEmpty().ifBlank { "Text" }
+        updateActivePageImages { list ->
+            list.map { obj ->
+                if (obj.id == target.id) {
+                    obj.copy(
+                        displayName = displayTitle,
+                        textData = textData
+                    )
+                } else {
+                    obj
+                }
+            }
+        }
+        rememberRecentColor(textData.textColorArgb)
+        rememberRecentColor(textData.borderColorArgb)
+    }
+
     private fun ensureBitmapsLoaded(pages: List<ComposerPage>) {
-        val paths = pages.flatMap { p -> p.images.map { it.sourcePath } }.distinct()
+        val paths = pages.flatMap { p ->
+            p.images
+                .filter { it.layerType == ComposerLayerType.IMAGE && it.sourcePath.isNotBlank() }
+                .map { it.sourcePath }
+        }.distinct()
         val currentCache = _previewBitmaps.value
         val missing = paths.filter { it !in currentCache }
         if (missing.isEmpty()) return
@@ -1373,7 +1421,8 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                     pages = s.pages,
                     landscape = s.landscape,
                     outputFile = outFile,
-                    applyWatermark = applyWatermark
+                    applyWatermark = applyWatermark,
+                    context = getApplication()
                 ) { cur, total ->
                     _uiState.update { it.copy(exportProgressText = "Rendering page $cur of $total at 300 DPI...") }
                 }
@@ -1405,7 +1454,8 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                     asPng = asPng,
                     outputDir = fileHelper.exportsDir(),
                     baseName = safeBase,
-                    applyWatermark = applyWatermark
+                    applyWatermark = applyWatermark,
+                    context = getApplication()
                 ) { cur, total ->
                     _uiState.update { it.copy(exportProgressText = "Rendering page $cur of $total at 300 DPI...") }
                 }

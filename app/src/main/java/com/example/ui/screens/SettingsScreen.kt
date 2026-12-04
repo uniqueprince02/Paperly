@@ -48,7 +48,6 @@ import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Restore
@@ -71,11 +70,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,29 +86,18 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import java.io.File
 import com.example.model.CompressionMode
-import com.example.model.DocumentFilterCategory
-import com.example.model.HomeDocViewMode
-import com.example.model.HomeSortField
 import com.example.model.OcrLanguage
 import com.example.model.PdfPageSize
 import com.example.model.ThemeMode
-import com.example.scanner.ui.ScannerCropBottomActionRow
-import com.example.scanner.ui.ScannerCropTopBar
 import com.example.service.AppUpdaterInstaller
-import com.example.service.FilterChipSpec
-import com.example.ui.components.AdaptiveSaveSheetActionRow
 import com.example.ui.components.AppUpdatesGlassCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
@@ -153,7 +138,6 @@ fun SettingsScreen(
     var showClearRecentsConfirm by remember { mutableStateOf(false) }
     var showResetSettingsConfirm by remember { mutableStateOf(false) }
     var showGithubRepoDialog by remember { mutableStateOf(false) }
-    var showLayoutStressDialog by remember { mutableStateOf(false) }
     var showWhatsNewDialog by remember { mutableStateOf(false) }
     var pendingInstallApk by remember { mutableStateOf<File?>(null) }
     var showInstallPermissionDialog by remember { mutableStateOf(false) }
@@ -1083,41 +1067,6 @@ fun SettingsScreen(
                     )
                 }
 
-                if (BuildConfig.DEBUG) {
-                    GlassCard(
-                        isDark = isDark,
-                        reduceTransparency = a11y.reduceTransparency
-                    ) {
-                        GlassRow(
-                            title = "Developer: Layout Stress Preview",
-                            subtitle = "Test Device B widths (280–480 dp) & font scales (85%–200%)",
-                            accessibilityLabel = "Open developer layout stress preview",
-                            isDark = isDark,
-                            reduceMotion = a11y.reduceMotion,
-                            reduceTransparency = a11y.reduceTransparency,
-                            onClick = { showLayoutStressDialog = true },
-                            leadingContent = {
-                                GlassIconBadge(isDark = isDark, tint = accent) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Edit,
-                                        contentDescription = null,
-                                        tint = accent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            },
-                            trailingChevron = {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            modifier = Modifier.testTag("settings_layout_stress_row")
-                        )
-                    }
-                }
-
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -1358,197 +1307,6 @@ fun SettingsScreen(
                 }
             }
         )
-    }
-
-    if (BuildConfig.DEBUG && showLayoutStressDialog) {
-        LayoutStressPreviewDialog(
-            isDark = isDark,
-            accent = accent,
-            onDismiss = { showLayoutStressDialog = false }
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LayoutStressPreviewDialog(
-    isDark: Boolean,
-    accent: Color,
-    onDismiss: () -> Unit
-) {
-    val fontScales = listOf(0.85f, 1.0f, 1.15f, 1.3f, 1.5f, 1.75f, 2.0f)
-    val widthsDp = listOf(280, 320, 360, 412, 480)
-    var selectedScale by remember { mutableFloatStateOf(1.5f) }
-    var selectedWidthDp by remember { mutableIntStateOf(320) }
-    var previewGridMode by remember { mutableStateOf(HomeDocViewMode.LIST) }
-    var previewSortMenu by remember { mutableStateOf(false) }
-    var previewSelectedCat by remember { mutableStateOf(DocumentFilterCategory.ALL) }
-    var previewWarped by remember { mutableStateOf(false) }
-    val baseDensity = LocalDensity.current
-
-    val sampleChips = remember {
-        listOf(
-            FilterChipSpec(DocumentFilterCategory.ALL, "All", 190, 190, isDimmed = false),
-            FilterChipSpec(DocumentFilterCategory.STARRED, "Starred", 6, 6, isDimmed = false),
-            FilterChipSpec(DocumentFilterCategory.PDF, "PDF", 120, 120, isDimmed = false),
-            FilterChipSpec(DocumentFilterCategory.DOCX, "DOCX", 34, 34, isDimmed = false),
-            FilterChipSpec(DocumentFilterCategory.SLIDES, "Slides", 14, 14, isDimmed = false),
-            FilterChipSpec(DocumentFilterCategory.TEXT, "Text", 16, 16, isDimmed = false)
-        )
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Layout Stress Preview (Debug)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(onClick = onDismiss) {
-                        Text("Close")
-                    }
-                }
-
-                Text("Font Scale", style = MaterialTheme.typography.labelLarge, color = accent)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    fontScales.forEach { scale ->
-                        GlassChip(
-                            label = "${(scale * 100).toInt()}%",
-                            selected = selectedScale == scale,
-                            isDark = isDark,
-                            reduceMotion = true,
-                            reduceTransparency = false,
-                            onClick = { selectedScale = scale }
-                        )
-                    }
-                }
-
-                Text("Viewport Width", style = MaterialTheme.typography.labelLarge, color = accent)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    widthsDp.forEach { w ->
-                        GlassChip(
-                            label = "${w}dp",
-                            selected = selectedWidthDp == w,
-                            isDark = isDark,
-                            reduceMotion = true,
-                            reduceTransparency = false,
-                            onClick = { selectedWidthDp = w }
-                        )
-                    }
-                }
-
-                HorizontalDivider()
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    CompositionLocalProvider(
-                        LocalDensity provides Density(
-                            density = baseDensity.density,
-                            fontScale = selectedScale
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .width(selectedWidthDp.dp)
-                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            AdaptiveDocumentsHeader(
-                                storagePermissionGranted = true,
-                                documentCount = 190,
-                                homeDocViewMode = previewGridMode,
-                                homeSortField = HomeSortField.DATE_MODIFIED,
-                                homeSortAscending = false,
-                                showSortMenu = previewSortMenu,
-                                onShowSortMenuChange = { previewSortMenu = it },
-                                onChangeHomeSort = { _, _ -> },
-                                onToggleDocViewMode = {
-                                    previewGridMode = if (previewGridMode == HomeDocViewMode.GRID) {
-                                        HomeDocViewMode.LIST
-                                    } else {
-                                        HomeDocViewMode.GRID
-                                    }
-                                },
-                                onRefreshDocuments = {}
-                            )
-
-                            AdaptiveOpenFileButtons(
-                                onOpenSingle = {},
-                                onOpenMultiple = {}
-                            )
-
-                            DynamicFilterChipsBar(
-                                chips = sampleChips,
-                                selectedCategory = previewSelectedCat,
-                                hasSearchQuery = false,
-                                onSelectCategory = { previewSelectedCat = it }
-                            )
-
-                            AdaptiveSaveSheetActionRow(
-                                canConfirm = true,
-                                onDismiss = {},
-                                onRenameClick = {},
-                                onSaveClick = {}
-                            )
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF1E1916))
-                            ) {
-                                ScannerCropTopBar(
-                                    showWarpedPreview = previewWarped,
-                                    onRetake = {},
-                                    onTogglePreview = { previewWarped = !previewWarped },
-                                    applyStatusBarPadding = false
-                                )
-                                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                    ScannerCropBottomActionRow(
-                                        onAutoCrop = {},
-                                        onFullCrop = {},
-                                        onRotate90 = {},
-                                        onNext = {}
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

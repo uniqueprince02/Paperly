@@ -348,4 +348,36 @@ class PageComposerEngineTest {
         val avgFrameMs = elapsedMs / frames
         assertTrue("Expected < 2ms per drag snap calculation across 12 images, got $avgFrameMs ms", avgFrameMs < 2.0)
     }
+
+    @Test
+    fun textLayer_creationSupportsFontsColorsBorders_andAlwaysReports300Dpi() {
+        val textObj = PageComposerEngine.createDefaultTextObject(
+            textData = com.example.composer.model.ComposerTextData(
+                text = "Certified Copy",
+                font = com.example.composer.model.ComposerTextFont.FRAUNCES,
+                textColorArgb = 0xFFC4501BL,
+                backgroundColorArgb = 0xFFFFF8F3L,
+                borderStyle = com.example.composer.model.ComposerTextBorderStyle.DASHED,
+                borderColorArgb = 0xFFC4501BL,
+                borderWidthPt = 2.5f,
+                cornerRadiusMm = 4f
+            ),
+            indexOffset = 0,
+            zIndex = 0,
+            pageWidthMm = PageComposerConstants.A4_WIDTH_MM,
+            pageHeightMm = PageComposerConstants.A4_HEIGHT_MM,
+            marginMm = 10f
+        )
+
+        assertEquals(com.example.composer.model.ComposerLayerType.TEXT, textObj.layerType)
+        assertFalse(textObj.lockAspectRatio)
+        assertEquals(300, PageComposerEngine.computeEffectiveDpi(textObj))
+        assertFalse(PageComposerEngine.isLowResolution(textObj))
+
+        val strokeBounds = PageComposerEngine.computeRotatedStrokeBoundsMm(textObj)
+        assertTrue(strokeBounds.left < textObj.xMm)
+        assertTrue(strokeBounds.right > textObj.rightMm)
+        assertEquals(com.example.composer.model.ComposerTextFont.FRAUNCES, textObj.textData?.font)
+        assertEquals(com.example.composer.model.ComposerTextBorderStyle.DASHED, textObj.textData?.borderStyle)
+    }
 }

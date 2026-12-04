@@ -245,5 +245,7 @@ class DocxServiceTest {
         assertTrue(htmlOut.html.contains("#1D4ED8"))
         assertTrue(htmlOut.html.contains("#FFF59D"))
         assertTrue(htmlOut.html.contains("<img"))
+        assertTrue(!htmlOut.html.contains("initial-scale=1.0"))
+        assertTrue(htmlOut.viewportCssWidthPx > 700)
     }
 }

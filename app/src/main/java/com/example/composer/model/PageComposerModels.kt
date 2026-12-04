@@ -148,12 +148,56 @@ data class ComposerStroke(
     val shadowColorArgb: Long = 0x55000000L
 )
 
+enum class ComposerLayerType {
+    IMAGE,
+    TEXT
+}
+
+enum class ComposerTextFont(val label: String) {
+    PLUS_JAKARTA("Sans"),
+    FRAUNCES("Serif"),
+    JETBRAINS_MONO("Mono"),
+    SYSTEM_SANS("Clean"),
+    SYSTEM_SERIF("Classic"),
+    CURSIVE("Script")
+}
+
+enum class ComposerTextAlign(val label: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right")
+}
+
+enum class ComposerTextBorderStyle(val label: String) {
+    NONE("None"),
+    SOLID("Solid"),
+    DASHED("Dashed"),
+    DOTTED("Dotted"),
+    DOUBLE("Double")
+}
+
+data class ComposerTextData(
+    val text: String = "Tap Edit to customize",
+    val font: ComposerTextFont = ComposerTextFont.PLUS_JAKARTA,
+    val fontSizePt: Float = 22f,
+    val textColorArgb: Long = 0xFF1F1A17L,
+    val backgroundColorArgb: Long? = null,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val align: ComposerTextAlign = ComposerTextAlign.CENTER,
+    val borderStyle: ComposerTextBorderStyle = ComposerTextBorderStyle.SOLID,
+    val borderColorArgb: Long = 0xFFC4501BL,
+    val borderWidthPt: Float = 2f,
+    val cornerRadiusMm: Float = 4f,
+    val paddingMm: Float = 4f
+)
+
 data class ComposerImageObject(
     val id: String = UUID.randomUUID().toString(),
-    val sourcePath: String,
-    val displayName: String,
-    val sourceWidthPx: Int,
-    val sourceHeightPx: Int,
+    val sourcePath: String = "",
+    val displayName: String = "",
+    val sourceWidthPx: Int = 1000,
+    val sourceHeightPx: Int = 1000,
     val xMm: Float,
     val yMm: Float,
     val widthMm: Float,
@@ -167,7 +211,9 @@ data class ComposerImageObject(
     val zIndex: Int = 0,
     val fitMode: ComposerFitMode = ComposerFitMode.FILL,
     val crop: ComposerCropRect = ComposerCropRect(),
-    val stroke: ComposerStroke = ComposerStroke()
+    val stroke: ComposerStroke = ComposerStroke(),
+    val layerType: ComposerLayerType = ComposerLayerType.IMAGE,
+    val textData: ComposerTextData? = null
 ) {
     val centerXMm: Float get() = xMm + widthMm / 2f
     val centerYMm: Float get() = yMm + heightMm / 2f

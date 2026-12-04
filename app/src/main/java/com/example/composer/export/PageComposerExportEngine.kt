@@ -1,5 +1,6 @@
 package com.example.composer.export
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BlurMaskFilter
@@ -11,12 +12,22 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import androidx.core.content.res.ResourcesCompat
 import androidx.exifinterface.media.ExifInterface
+import com.example.R
 import com.example.composer.engine.PageComposerEngine
 import com.example.composer.model.ComposerFitMode
 import com.example.composer.model.ComposerImageObject
+import com.example.composer.model.ComposerLayerType
 import com.example.composer.model.ComposerPage
 import com.example.composer.model.ComposerStrokeStyle
+import com.example.composer.model.ComposerTextAlign
+import com.example.composer.model.ComposerTextBorderStyle
+import com.example.composer.model.ComposerTextFont
 import com.example.composer.model.PageComposerConstants
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -115,15 +126,229 @@ object PageComposerExportEngine {
         }
     }
 
-    fun drawObjectToCanvas(
+    fun resolveComposerTypeface(
+        context: Context?,
+        font: ComposerTextFont,
+        isBold: Boolean,
+        isItalic: Boolean
+    ): Typeface {
+        val style = when {
+            isBold && isItalic -> Typeface.BOLD_ITALIC
+            isBold -> Typeface.BOLD
+            isItalic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        val base = when (font) {
+            ComposerTextFont.PLUS_JAKARTA -> context?.let {
+                runCatching { ResourcesCompat.getFont(it, R.font.plus_jakarta_sans) }.getOrNull()
+            } ?: Typeface.SANS_SERIF
+            ComposerTextFont.FRAUNCES -> context?.let {
+                runCatching { ResourcesCompat.getFont(it, R.font.fraunces) }.getOrNull()
+            } ?: Typeface.SERIF
+            ComposerTextFont.JETBRAINS_MONO -> context?.let {
+                runCatching { ResourcesCompat.getFont(it, R.font.jetbrains_mono) }.getOrNull()
+            } ?: Typeface.MONOSPACE
+            ComposerTextFont.SYSTEM_SANS -> Typeface.SANS_SERIF
+            ComposerTextFont.SYSTEM_SERIF -> Typeface.SERIF
+            ComposerTextFont.CURSIVE -> Typeface.create("cursive", style)
+        }
+        return Typeface.create(base, style)
+    }
+
+    fun drawTextObjectToCanvas(
         canvas: Canvas,
         obj: ComposerImageObject,
-        bitmap: Bitmap,
         pxPerMm: Float,
         dpi: Float,
+        context: Context? = null,
         suppressShadow: Boolean = false
     ) {
         if (!obj.isVisible) return
+        val td = obj.textData ?: return
+
+        val xPx = obj.xMm * pxPerMm
+        val yPx = obj.yMm * pxPerMm
+        val wPx = obj.widthMm * pxPerMm
+        val hPx = obj.heightMm * pxPerMm
+        val cx = xPx + wPx / 2f
+        val cy = yPx + hPx / 2f
+        val halfW = wPx / 2f
+        val halfH = hPx / 2f
+
+        val localRect = RectF(-halfW, -halfH, halfW, halfH)
+        val cornerPx = (td.cornerRadiusMm * pxPerMm).coerceAtMost(min(wPx, hPx) / 2f)
+        val boxPath = Path().apply {
+            if (cornerPx > 0.5f) {
+                addRoundRect(localRect, cornerPx, cornerPx, Path.Direction.CW)
+            } else {
+                addRect(localRect, Path.Direction.CW)
+            }
+        }
+        val ptToPx = dpi / 72f
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(obj.rotationDegrees)
+        if (obj.flipHorizontal || obj.flipVertical) {
+            canvas.scale(if (obj.flipHorizontal) -1f else 1f, if (obj.flipVertical) -1f else 1f)
+        }
+
+        // 1. Optional drop shadow
+        if (!suppressShadow && obj.stroke.shadowEnabled) {
+            val shadowBlurPx = (obj.stroke.shadowBlurPt * ptToPx).coerceAtLeast(1f)
+            val offX = obj.stroke.shadowOffsetXPt * ptToPx
+            val offY = obj.stroke.shadowOffsetYPt * ptToPx
+            val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = obj.stroke.shadowColorArgb.toInt()
+                maskFilter = BlurMaskFilter(shadowBlurPx, BlurMaskFilter.Blur.NORMAL)
+            }
+            canvas.save()
+            canvas.translate(offX, offY)
+            canvas.drawPath(boxPath, shadowPaint)
+            canvas.restore()
+        }
+
+        // 2. Optional card fill background + clipped typography
+        canvas.save()
+        canvas.clipPath(boxPath)
+
+        td.backgroundColorArgb?.let { bgArgb ->
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = bgArgb.toInt()
+            }
+            canvas.drawPath(boxPath, bgPaint)
+        }
+
+        val padPx = (td.paddingMm * pxPerMm).coerceIn(2f, min(halfW, halfH) * 0.45f)
+        val availW = (wPx - padPx * 2f).roundToInt().coerceAtLeast(8)
+        val availH = (hPx - padPx * 2f).coerceAtLeast(8f)
+        val displayText = td.text.ifBlank { " " }
+
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = td.textColorArgb.toInt()
+            textSize = (td.fontSizePt * ptToPx).coerceAtLeast(4f)
+            typeface = resolveComposerTypeface(context, td.font, td.isBold, td.isItalic)
+        }
+        val alignment = when (td.align) {
+            ComposerTextAlign.LEFT -> Layout.Alignment.ALIGN_NORMAL
+            ComposerTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
+            ComposerTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+        }
+        val layout = StaticLayout.Builder
+            .obtain(displayText, 0, displayText.length, textPaint, availW)
+            .setAlignment(alignment)
+            .setLineSpacing(0f, 1.15f)
+            .setIncludePad(false)
+            .build()
+
+        val offsetY = -availH / 2f + ((availH - layout.height) / 2f).coerceAtLeast(0f)
+        canvas.save()
+        canvas.translate(-availW / 2f, offsetY)
+        layout.draw(canvas)
+        canvas.restore()
+        canvas.restore() // end clip
+
+        // 3. Crisp Text Border (Solid / Dashed / Dotted / Double)
+        if (td.borderStyle != ComposerTextBorderStyle.NONE && td.borderWidthPt > 0.05f) {
+            val strokePx = (td.borderWidthPt * ptToPx).coerceAtLeast(1f)
+            val borderColorInt = td.borderColorArgb.toInt()
+
+            if (td.borderStyle == ComposerTextBorderStyle.DOUBLE) {
+                val linePx = (strokePx * 0.44f).coerceAtLeast(1f)
+                val gapPx = (strokePx * 0.85f).coerceAtLeast(2f)
+                val doublePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = linePx
+                    color = borderColorInt
+                    strokeJoin = Paint.Join.ROUND
+                }
+                val outerInset = linePx / 2f
+                val outerRect = RectF(
+                    localRect.left + outerInset,
+                    localRect.top + outerInset,
+                    localRect.right - outerInset,
+                    localRect.bottom - outerInset
+                )
+                val outerR = (cornerPx - outerInset).coerceAtLeast(0f)
+                canvas.drawRoundRect(outerRect, outerR, outerR, doublePaint)
+
+                val innerInset = outerInset + linePx + gapPx
+                if (wPx > innerInset * 2f + 4f && hPx > innerInset * 2f + 4f) {
+                    val innerRect = RectF(
+                        localRect.left + innerInset,
+                        localRect.top + innerInset,
+                        localRect.right - innerInset,
+                        localRect.bottom - innerInset
+                    )
+                    val innerR = (cornerPx - innerInset).coerceAtLeast(0f)
+                    canvas.drawRoundRect(innerRect, innerR, innerR, doublePaint)
+                }
+            } else {
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = strokePx
+                    color = borderColorInt
+                    strokeJoin = Paint.Join.ROUND
+                    strokeCap = when (td.borderStyle) {
+                        ComposerTextBorderStyle.DOTTED -> Paint.Cap.ROUND
+                        ComposerTextBorderStyle.DASHED -> Paint.Cap.BUTT
+                        else -> Paint.Cap.SQUARE
+                    }
+                    pathEffect = when (td.borderStyle) {
+                        ComposerTextBorderStyle.DASHED -> DashPathEffect(
+                            floatArrayOf(strokePx * 2.6f, strokePx * 1.5f),
+                            0f
+                        )
+                        ComposerTextBorderStyle.DOTTED -> DashPathEffect(
+                            floatArrayOf(strokePx * 0.25f, strokePx * 2.1f),
+                            0f
+                        )
+                        else -> null
+                    }
+                }
+                val inset = strokePx / 2f
+                val rRect = RectF(
+                    localRect.left + inset,
+                    localRect.top + inset,
+                    localRect.right - inset,
+                    localRect.bottom - inset
+                )
+                val adjR = (cornerPx - inset).coerceAtLeast(0f)
+                if (adjR > 0.5f) {
+                    canvas.drawRoundRect(rRect, adjR, adjR, borderPaint)
+                } else {
+                    canvas.drawRect(rRect, borderPaint)
+                }
+            }
+        }
+
+        canvas.restore()
+    }
+
+    fun drawObjectToCanvas(
+        canvas: Canvas,
+        obj: ComposerImageObject,
+        bitmap: Bitmap?,
+        pxPerMm: Float,
+        dpi: Float,
+        suppressShadow: Boolean = false,
+        context: Context? = null
+    ) {
+        if (!obj.isVisible) return
+        if (obj.layerType == ComposerLayerType.TEXT) {
+            drawTextObjectToCanvas(
+                canvas = canvas,
+                obj = obj,
+                pxPerMm = pxPerMm,
+                dpi = dpi,
+                context = context,
+                suppressShadow = suppressShadow
+            )
+            return
+        }
+        if (bitmap == null || bitmap.isRecycled) return
 
         val xPx = obj.xMm * pxPerMm
         val yPx = obj.yMm * pxPerMm
@@ -277,7 +502,8 @@ object PageComposerExportEngine {
         landscape: Boolean,
         dpi: Float = PageComposerConstants.EXPORT_DPI,
         applyWatermark: Boolean = true,
-        bitmapCache: MutableMap<String, Bitmap> = mutableMapOf()
+        bitmapCache: MutableMap<String, Bitmap> = mutableMapOf(),
+        context: Context? = null
     ): Bitmap = withContext(Dispatchers.IO) {
         val (pageWMm, pageHMm) = PageComposerEngine.pageDimensionsMm(landscape)
         val outW = PageComposerEngine.mmToPx(pageWMm, dpi)
@@ -292,10 +518,14 @@ object PageComposerExportEngine {
         for (obj in ordered) {
             coroutineContext.ensureActive()
             if (!obj.isVisible) continue
-            val bmp = bitmapCache.getOrPut(obj.sourcePath) {
-                decodeBitmapWithExif(File(obj.sourcePath), maxDimension = 3200)
+            if (obj.layerType == ComposerLayerType.TEXT) {
+                drawTextObjectToCanvas(canvas, obj, pxPerMm, dpi, context = context)
+            } else if (obj.sourcePath.isNotBlank()) {
+                val bmp = bitmapCache.getOrPut(obj.sourcePath) {
+                    decodeBitmapWithExif(File(obj.sourcePath), maxDimension = 3200)
+                }
+                drawObjectToCanvas(canvas, obj, bmp, pxPerMm, dpi, context = context)
             }
-            drawObjectToCanvas(canvas, obj, bmp, pxPerMm, dpi)
         }
         if (applyWatermark) {
             com.example.watermark.PaperlyWatermarkRenderer.drawOnAndroidCanvas(
@@ -314,6 +544,7 @@ object PageComposerExportEngine {
         landscape: Boolean,
         outputFile: File,
         applyWatermark: Boolean = true,
+        context: Context? = null,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): ComposerExportResult = withContext(Dispatchers.IO) {
         val bitmapCache = mutableMapOf<String, Bitmap>()
@@ -332,7 +563,8 @@ object PageComposerExportEngine {
                         landscape = landscape,
                         dpi = PageComposerConstants.EXPORT_DPI,
                         applyWatermark = applyWatermark,
-                        bitmapCache = bitmapCache
+                        bitmapCache = bitmapCache,
+                        context = context
                     )
                     val pdPage = PDPage(PDRectangle(pageWPt, pageHPt))
                     doc.addPage(pdPage)
@@ -374,6 +606,7 @@ object PageComposerExportEngine {
         outputDir: File,
         baseName: String,
         applyWatermark: Boolean = true,
+        context: Context? = null,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): ComposerExportResult = withContext(Dispatchers.IO) {
         val bitmapCache = mutableMapOf<String, Bitmap>()
@@ -390,7 +623,8 @@ object PageComposerExportEngine {
                     landscape = landscape,
                     dpi = PageComposerConstants.EXPORT_DPI,
                     applyWatermark = applyWatermark,
-                    bitmapCache = bitmapCache
+                    bitmapCache = bitmapCache,
+                    context = context
                 )
                 FileOutputStream(outFile).use { fos ->
                     rendered.compress(compressFormat, quality, fos)
@@ -413,7 +647,8 @@ object PageComposerExportEngine {
                             landscape = landscape,
                             dpi = PageComposerConstants.EXPORT_DPI,
                             applyWatermark = applyWatermark,
-                            bitmapCache = bitmapCache
+                            bitmapCache = bitmapCache,
+                            context = context
                         )
                         val bytes = ByteArrayOutputStream().use { bos ->
                             rendered.compress(compressFormat, quality, bos)

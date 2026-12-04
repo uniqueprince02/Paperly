@@ -114,6 +114,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1581,8 +1582,11 @@ private fun DocxWebPageViewer(
     onScrollMetricsChanged: (scrollY: Int, contentHeightPx: Int, viewWidthPx: Int, viewHeightPx: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var baseScale by remember(renderedHtml.html, fitLandscape) { mutableFloatStateOf(0f) }
-    var pageFinished by remember(renderedHtml.html, fitLandscape) { mutableStateOf(false) }
+    var baseScale by remember { mutableFloatStateOf(0f) }
+    var pageFinished by remember { mutableStateOf(false) }
+    var awaitingOverviewFit by remember { mutableStateOf(false) }
+    val latestRendered by rememberUpdatedState(renderedHtml)
+    val latestFitLandscape by rememberUpdatedState(fitLandscape)
 
     fun reportScrollMetrics(view: WebView) {
         @Suppress("DEPRECATION")
@@ -1600,6 +1604,7 @@ private fun DocxWebPageViewer(
             WebView(ctx).apply {
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 isVerticalScrollBarEnabled = true
+                setInitialScale(0)
                 settings.apply {
                     javaScriptEnabled = false
                     allowFileAccess = true
@@ -1609,6 +1614,7 @@ private fun DocxWebPageViewer(
                     setSupportZoom(true)
                     useWideViewPort = true
                     loadWithOverviewMode = true
+                    textZoom = 100
                 }
                 setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
                     onSearchMatchesUpdated(activeMatchOrdinal, numberOfMatches)
@@ -1620,17 +1626,38 @@ private fun DocxWebPageViewer(
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         val v = view ?: return
-                        @Suppress("DEPRECATION")
-                        val initial = v.scale.coerceAtLeast(0.1f)
-                        baseScale = initial
-                        pageFinished = true
-                        onScaleRatioChanged(1f, initial, initial)
-                        v.post { reportScrollMetrics(v) }
+                        v.post {
+                            @Suppress("DEPRECATION")
+                            val cur = v.scale.coerceAtLeast(0.1f)
+                            val cssW = latestRendered.viewportCssWidthPx
+                            if (!latestFitLandscape && cssW > 0 && v.width > 0) {
+                                val expectedFit = (v.width.toFloat() / cssW.toFloat()).coerceIn(0.2f, 2.5f)
+                                if (cur > expectedFit * 1.12f) {
+                                    awaitingOverviewFit = true
+                                    baseScale = expectedFit
+                                    onScaleRatioChanged(1f, expectedFit, expectedFit)
+                                    v.zoomBy((expectedFit / cur).coerceIn(0.15f, 1f))
+                                    reportScrollMetrics(v)
+                                    return@post
+                                }
+                            }
+                            awaitingOverviewFit = false
+                            baseScale = cur
+                            pageFinished = true
+                            onScaleRatioChanged(1f, cur, cur)
+                            reportScrollMetrics(v)
+                        }
                     }
 
                     override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
                         super.onScaleChanged(view, oldScale, newScale)
-                        if (!pageFinished || baseScale <= 0f) {
+                        if (awaitingOverviewFit) {
+                            awaitingOverviewFit = false
+                            val anchor = newScale.coerceAtLeast(0.1f)
+                            baseScale = anchor
+                            pageFinished = true
+                            onScaleRatioChanged(1f, anchor, anchor)
+                        } else if (!pageFinished || baseScale <= 0f) {
                             baseScale = newScale.coerceAtLeast(0.1f)
                             onScaleRatioChanged(1f, baseScale, newScale)
                         } else {
@@ -1649,6 +1676,10 @@ private fun DocxWebPageViewer(
             val newTag = renderedHtml.html.hashCode() * 31 + fitLandscape.hashCode()
             if (prevTag != newTag) {
                 webView.tag = newTag
+                baseScale = 0f
+                pageFinished = false
+                awaitingOverviewFit = false
+                webView.setInitialScale(0)
                 webView.loadDataWithBaseURL(
                     renderedHtml.baseUrl,
                     renderedHtml.html,

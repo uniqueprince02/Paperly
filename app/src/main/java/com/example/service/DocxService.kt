@@ -33,7 +33,8 @@ data class DocxRenderedHtml(
     val baseUrl: String?,
     val pageWidthPt: Float = 595f,
     val pageHeightPt: Float = 842f,
-    val pageCount: Int = 1
+    val pageCount: Int = 1,
+    val viewportCssWidthPx: Int = 817
 )
 
 class DocxService {
@@ -825,12 +826,14 @@ class DocxService {
             fitLandscape = fitLandscape
         )
 
+        val pageWidthPx = (pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
         DocxRenderedHtml(
             html = html,
             baseUrl = "file://${mediaDir.absolutePath}/",
             pageWidthPt = pageWidthPt,
             pageHeightPt = pageHeightPt,
-            pageCount = pageBodies.size.coerceAtLeast(1)
+            pageCount = pageBodies.size.coerceAtLeast(1),
+            viewportCssWidthPx = if (fitLandscape) 0 else pageWidthPx + 24
         )
     }
 
@@ -912,12 +915,14 @@ class DocxService {
             defaultFontFamilyCss = "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,sans-serif",
             fitLandscape = fitLandscape
         )
+        val pageWidthPx = (595f * 96f / 72f).roundToInt().coerceAtLeast(480)
         return DocxRenderedHtml(
             html = html,
             baseUrl = if (hasLocalImages) "file:///" else null,
             pageWidthPt = 595f,
             pageHeightPt = 842f,
-            pageCount = 1
+            pageCount = 1,
+            viewportCssWidthPx = if (fitLandscape) 0 else pageWidthPx + 24
         )
     }
 
@@ -936,15 +941,21 @@ class DocxService {
     ): String {
         val pageWidthPx = (pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
         val pageHeightPx = (pageHeightPt * 96f / 72f).roundToInt().coerceAtLeast(640)
+        val viewportWidthPx = pageWidthPx + 24
         val viewportMeta = if (fitLandscape) {
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes\"/>"
         } else {
-            "<meta name=\"viewport\" content=\"width=${pageWidthPx + 24}, initial-scale=1.0, minimum-scale=0.25, maximum-scale=5.0, user-scalable=yes\"/>"
+            "<meta name=\"viewport\" content=\"width=$viewportWidthPx, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes\"/>"
         }
         val pageSizeCss = if (fitLandscape) {
             "width:100%;max-width:100%;min-height:auto;"
         } else {
             "width:${pageWidthPx}px;min-height:${pageHeightPx}px;"
+        }
+        val resolvedPagePaddingCss = if (fitLandscape) {
+            "16pt 14pt"
+        } else {
+            "${marginTopPt}pt ${marginRightPt}pt ${marginBottomPt}pt ${marginLeftPt}pt"
         }
         val showCornerMarks = !fitLandscape &&
             marginTopPt >= 14f && marginRightPt >= 14f && marginBottomPt >= 14f && marginLeftPt >= 14f
@@ -962,7 +973,7 @@ class DocxService {
             append("html,body{margin:0;padding:0;background:transparent;font-family:$defaultFontFamilyCss;-webkit-text-size-adjust:100%;}")
             append(".page-wrap{padding:14px 12px 24px 12px;display:flex;flex-direction:column;align-items:center;gap:16px;}")
             append(".docx-page{position:relative;$pageSizeCss;background:#FFFFFF;color:#1F1A17;")
-            append("padding:${marginTopPt}pt ${marginRightPt}pt ${marginBottomPt}pt ${marginLeftPt}pt;")
+            append("padding:$resolvedPagePaddingCss;")
             append("border:1px solid #BDBDBD;border-radius:2px;box-shadow:0 6px 24px rgba(0,0,0,0.24);overflow-wrap:anywhere;}")
             if (showCornerMarks) {
                 append(".crop-mark{position:absolute;width:${armPt}pt;height:${armPt}pt;pointer-events:none;}")

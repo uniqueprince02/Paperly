@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.model.AppSettings
@@ -682,7 +683,7 @@ fun AppUpdatesGlassCard(
 
         // Toggle 1: Auto-check when app opens (default off)
         UpdaterToggleRow(
-            title = "Check automatically when the app opens",
+            title = "Auto-check on launch",
             subtitle = "Quietly checks GitHub Releases on launch when online",
             checked = settings.autoCheckUpdatesOnLaunch,
             onCheckedChange = onToggleAutoCheck,
@@ -728,7 +729,9 @@ private fun UpdaterToggleRow(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,

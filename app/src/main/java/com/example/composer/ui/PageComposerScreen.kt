@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -118,6 +119,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -135,6 +137,8 @@ import com.example.composer.model.ComposerCropPreset
 import com.example.composer.model.ComposerCropRect
 import com.example.composer.model.ComposerFitMode
 import com.example.composer.model.ComposerImageObject
+import com.example.composer.model.ComposerLayerType
+import com.example.composer.model.ComposerTextData
 import com.example.composer.model.EdgeHitFlags
 import com.example.composer.model.GroupAlignType
 import com.example.composer.model.PageComposerConstants
@@ -171,6 +175,7 @@ private enum class ComposerSheetType {
     REPLACE,
     LAYERS,
     AUTO_STACK,
+    TEXT_EDITOR,
     EXPORT
 }
 
@@ -206,6 +211,19 @@ fun PageComposerScreen(
     var liveStageTooltip by remember { mutableStateOf<String?>(null) }
     var pendingReplaceFitMode by remember { mutableStateOf(ComposerFitMode.FILL) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var editingTextTargetId by remember { mutableStateOf<String?>(null) }
+    var textEditorSection by remember { mutableStateOf(ComposerTextEditorSection.FONT) }
+
+    val openNewTextEditor: () -> Unit = {
+        editingTextTargetId = null
+        textEditorSection = ComposerTextEditorSection.FONT
+        activeSheet = ComposerSheetType.TEXT_EDITOR
+    }
+    val openEditTextEditor: (String, ComposerTextEditorSection) -> Unit = { id, section ->
+        editingTextTargetId = id
+        textEditorSection = section
+        activeSheet = ComposerSheetType.TEXT_EDITOR
+    }
 
     LaunchedEffect(initialImages) {
         composerVm.seedInitialImagesIfNeeded(initialImages)
@@ -439,7 +457,8 @@ fun PageComposerScreen(
                             onDeletePage = composerVm::deleteActivePage,
                             onToggleSnap = composerVm::toggleSnapEnabled,
                             onToggleMultiSelect = composerVm::toggleMultiSelectMode,
-                            onOpenLayouts = { activeSheet = ComposerSheetType.AUTO_STACK }
+                            onOpenLayouts = { activeSheet = ComposerSheetType.AUTO_STACK },
+                            onAddText = openNewTextEditor
                         )
 
                         // Interactive A4 Canvas Stage
@@ -451,17 +470,32 @@ fun PageComposerScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             if (state.pages.all { it.images.isEmpty() }) {
-                                EmptyStateView(
-                                    icon = Icons.Default.GridView,
-                                    title = "A4 Page Composer",
-                                    subtitle = "Add photos to arrange crisp collages, drag & snap with mm precision, resize, rotate, crop, and style borders.",
-                                    actionLabel = "Add Images",
-                                    onAction = {
-                                        addPhotosLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    EmptyStateView(
+                                        icon = Icons.Default.GridView,
+                                        title = "A4 Page Composer",
+                                        subtitle = "Add photos or styled text boxes with custom fonts, colors, and borders.",
+                                        actionLabel = "Add Images",
+                                        onAction = {
+                                            addPhotosLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        }
+                                    )
+                                    OutlinedButton(
+                                        onClick = openNewTextEditor,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("composer_empty_add_text_button")
+                                    ) {
+                                        Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Add Text")
                                     }
-                                )
+                                }
                             } else {
                                 InteractiveA4CanvasStage(
                                     objects = state.activePage.images,
@@ -577,12 +611,14 @@ fun PageComposerScreen(
                                 enter = androidx.compose.animation.fadeIn(tween(swapAnimDuration)),
                                 exit = androidx.compose.animation.fadeOut(tween(swapAnimDuration))
                             ) {
+                                val isPrimaryText = primary?.layerType == ComposerLayerType.TEXT
                                 ContextualSelectionToolbar(
                                     isDark = isDark,
                                     reduceTransparency = a11y.reduceTransparency,
                                     isLocked = isLocked,
                                     ratioLocked = ratioLocked,
                                     hasClipboard = state.clipboard.isNotEmpty(),
+                                    isTextSelected = isPrimaryText,
                                     activePanel = activeBottomPanel,
                                     onPosition = {
                                         if (activeBottomPanel == ComposerBottomPanel.POSITION) {
@@ -607,6 +643,13 @@ fun PageComposerScreen(
                                             composerVm.beginPanelSession()
                                             activeBottomPanel = ComposerBottomPanel.RELATIVE_POSITION
                                         }
+                                    },
+                                    onEditText = {
+                                        if (activeBottomPanel != ComposerBottomPanel.NONE) {
+                                            composerVm.commitPanelSession()
+                                            activeBottomPanel = ComposerBottomPanel.NONE
+                                        }
+                                        primary?.id?.let { openEditTextEditor(it, ComposerTextEditorSection.FONT) }
                                     },
                                     onReplace = {
                                         if (activeBottomPanel != ComposerBottomPanel.NONE) {
@@ -641,7 +684,11 @@ fun PageComposerScreen(
                                             composerVm.commitPanelSession()
                                             activeBottomPanel = ComposerBottomPanel.NONE
                                         }
-                                        activeSheet = ComposerSheetType.STROKE
+                                        if (isPrimaryText && primary != null) {
+                                            openEditTextEditor(primary.id, ComposerTextEditorSection.BORDER)
+                                        } else {
+                                            activeSheet = ComposerSheetType.STROKE
+                                        }
                                     },
                                     onCopy = { composerVm.duplicateSelected() },
                                     onDelete = { composerVm.requestDeleteSelected() },
@@ -662,6 +709,7 @@ fun PageComposerScreen(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
+                                onAddText = openNewTextEditor,
                                 onAutoStack = { activeSheet = ComposerSheetType.AUTO_STACK },
                                 onLayers = { activeSheet = ComposerSheetType.LAYERS },
                                 onPaste = { composerVm.pasteClipboard() },
@@ -795,6 +843,25 @@ fun PageComposerScreen(
                 onDismiss = { activeSheet = ComposerSheetType.NONE }
             )
         }
+        ComposerSheetType.TEXT_EDITOR -> {
+            val editTarget = editingTextTargetId?.let { tid ->
+                state.activePage.images.find { it.id == tid && it.layerType == ComposerLayerType.TEXT }
+            }
+            AddEditTextSheet(
+                isEditing = editTarget != null,
+                initialData = editTarget?.textData ?: ComposerTextData(text = ""),
+                initialSection = textEditorSection,
+                recentColors = state.recentColors,
+                onConfirm = { newData ->
+                    if (editTarget != null) {
+                        composerVm.updateTextObject(editTarget.id, newData)
+                    } else {
+                        composerVm.addTextObject(newData)
+                    }
+                },
+                onDismiss = { activeSheet = ComposerSheetType.NONE }
+            )
+        }
         ComposerSheetType.EXPORT -> {
             ComposerExportSheet(
                 pageCount = state.pages.size,
@@ -845,7 +912,8 @@ private fun PageComposerStatusStrip(
     onDeletePage: () -> Unit,
     onToggleSnap: () -> Unit,
     onToggleMultiSelect: () -> Unit,
-    onOpenLayouts: () -> Unit
+    onOpenLayouts: () -> Unit,
+    onAddText: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -889,6 +957,14 @@ private fun PageComposerStatusStrip(
             leadingIcon = { Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(16.dp)) },
             label = { Text("Layouts") },
             modifier = Modifier.testTag("composer_layouts_chip")
+        )
+
+        FilterChip(
+            selected = false,
+            onClick = onAddText,
+            leadingIcon = { Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            label = { Text("Add Text") },
+            modifier = Modifier.testTag("composer_strip_add_text_chip")
         )
 
         repeat(pageCount) { idx ->
@@ -949,6 +1025,7 @@ private fun InteractiveA4CanvasStage(
     val (pageWMm, pageHMm) = PageComposerEngine.pageDimensionsMm(landscape)
     val pageRatio = pageWMm / pageHMm
     val density = LocalDensity.current
+    val stageContext = LocalContext.current
 
     // Always-fresh snapshots for pointerInput so dragging/resizing never restarts mid-gesture
     val latestObjects by rememberUpdatedState(objects)
@@ -1312,29 +1389,42 @@ private fun InteractiveA4CanvasStage(
                         } else {
                             obj
                         }
-                        val bmp = if (isDraggingBody) {
-                            dragThumbs[obj.sourcePath] ?: bitmaps[obj.sourcePath]
-                        } else {
-                            bitmaps[obj.sourcePath]
-                        }
-                        if (bmp != null && !bmp.isRecycled) {
+                        if (renderObj.layerType == ComposerLayerType.TEXT) {
                             PageComposerExportEngine.drawObjectToCanvas(
                                 canvas = canvas.nativeCanvas,
                                 obj = renderObj,
-                                bitmap = bmp,
+                                bitmap = null,
                                 pxPerMm = canvasPxPerMm,
                                 dpi = previewDpi,
-                                suppressShadow = isDraggingBody && obj.id in selectedIds && !obj.isLocked
+                                suppressShadow = isDraggingBody && obj.id in selectedIds && !obj.isLocked,
+                                context = stageContext
                             )
                         } else {
-                            val l = renderObj.xMm * canvasPxPerMm
-                            val t = renderObj.yMm * canvasPxPerMm
-                            val w = renderObj.widthMm * canvasPxPerMm
-                            val h = renderObj.heightMm * canvasPxPerMm
-                            canvas.nativeCanvas.drawRect(
-                                l, t, l + w, t + h,
-                                android.graphics.Paint().apply { color = android.graphics.Color.LTGRAY }
-                            )
+                            val bmp = if (isDraggingBody) {
+                                dragThumbs[obj.sourcePath] ?: bitmaps[obj.sourcePath]
+                            } else {
+                                bitmaps[obj.sourcePath]
+                            }
+                            if (bmp != null && !bmp.isRecycled) {
+                                PageComposerExportEngine.drawObjectToCanvas(
+                                    canvas = canvas.nativeCanvas,
+                                    obj = renderObj,
+                                    bitmap = bmp,
+                                    pxPerMm = canvasPxPerMm,
+                                    dpi = previewDpi,
+                                    suppressShadow = isDraggingBody && obj.id in selectedIds && !obj.isLocked,
+                                    context = stageContext
+                                )
+                            } else {
+                                val l = renderObj.xMm * canvasPxPerMm
+                                val t = renderObj.yMm * canvasPxPerMm
+                                val w = renderObj.widthMm * canvasPxPerMm
+                                val h = renderObj.heightMm * canvasPxPerMm
+                                canvas.nativeCanvas.drawRect(
+                                    l, t, l + w, t + h,
+                                    android.graphics.Paint().apply { color = android.graphics.Color.LTGRAY }
+                                )
+                            }
                         }
                     }
                 }
@@ -1611,9 +1701,11 @@ private fun ContextualSelectionToolbar(
     isLocked: Boolean,
     ratioLocked: Boolean,
     hasClipboard: Boolean,
+    isTextSelected: Boolean,
     activePanel: ComposerBottomPanel,
     onPosition: () -> Unit,
     onRelativePosition: () -> Unit,
+    onEditText: () -> Unit,
     onReplace: () -> Unit,
     onCrop: () -> Unit,
     onRotate: () -> Unit,
@@ -1673,8 +1765,12 @@ private fun ContextualSelectionToolbar(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ComposerToolbarButton("Replace", Icons.Default.FindReplace, false, "toolbar_replace", onReplace)
-            ComposerToolbarButton("Crop", Icons.Default.Crop, false, "toolbar_crop", onCrop)
+            if (isTextSelected) {
+                ComposerToolbarButton("Edit Text", Icons.Default.TextFields, false, "toolbar_edit_text", onEditText)
+            } else {
+                ComposerToolbarButton("Replace", Icons.Default.FindReplace, false, "toolbar_replace", onReplace)
+                ComposerToolbarButton("Crop", Icons.Default.Crop, false, "toolbar_crop", onCrop)
+            }
             ComposerToolbarButton("Rotate", Icons.AutoMirrored.Filled.RotateRight, false, "toolbar_rotate", onRotate)
             ComposerToolbarButton("Resize", Icons.Default.PhotoSizeSelectLarge, false, "toolbar_resize", onResize)
             ComposerCustomToolbarButton(
@@ -1693,7 +1789,13 @@ private fun ContextualSelectionToolbar(
             ) { tint ->
                 RelativeInwardArrowsIcon(tint = tint, modifier = Modifier.size(20.dp))
             }
-            ComposerToolbarButton("Stroke", Icons.Default.BorderStyle, false, "toolbar_stroke", onStroke)
+            ComposerToolbarButton(
+                label = if (isTextSelected) "Border" else "Stroke",
+                icon = Icons.Default.BorderStyle,
+                active = false,
+                tag = "toolbar_stroke",
+                onClick = onStroke
+            )
             ComposerToolbarButton("Copy", Icons.Default.ContentCopy, false, "toolbar_copy", onCopy)
             ComposerToolbarButton("Delete", Icons.Default.Delete, false, "toolbar_delete", onDelete)
             ComposerToolbarButton("To Front", Icons.Default.FlipToFront, false, "toolbar_to_front", onToFront)
@@ -1746,6 +1848,7 @@ private fun EmptySelectionToolbar(
     reduceTransparency: Boolean,
     hasClipboard: Boolean,
     onAddImages: () -> Unit,
+    onAddText: () -> Unit,
     onAutoStack: () -> Unit,
     onLayers: () -> Unit,
     onPaste: () -> Unit,
@@ -1767,6 +1870,7 @@ private fun EmptySelectionToolbar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         ComposerToolbarButton("Add Photos", Icons.Default.Add, true, "toolbar_add_photos", onAddImages)
+        ComposerToolbarButton("Add Text", Icons.Default.TextFields, false, "toolbar_add_text", onAddText)
         ComposerToolbarButton("Auto Layout", Icons.Default.GridView, false, "toolbar_autostack", onAutoStack)
         ComposerToolbarButton("Layers", Icons.Default.Layers, false, "toolbar_layers", onLayers)
         if (hasClipboard) {

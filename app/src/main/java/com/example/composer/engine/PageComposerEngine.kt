@@ -4,7 +4,10 @@ import com.example.composer.model.AutoStackLayout
 import com.example.composer.model.ComposerCropPreset
 import com.example.composer.model.ComposerCropRect
 import com.example.composer.model.ComposerImageObject
+import com.example.composer.model.ComposerLayerType
 import com.example.composer.model.ComposerPage
+import com.example.composer.model.ComposerTextBorderStyle
+import com.example.composer.model.ComposerTextData
 import com.example.composer.model.EdgeHitFlags
 import com.example.composer.model.GroupAlignType
 import com.example.composer.model.ObjectVisualBoundsMm
@@ -72,11 +75,21 @@ object PageComposerEngine {
         val rad = Math.toRadians(obj.rotationDegrees.toDouble())
         val cosA = abs(cos(rad)).toFloat()
         val sinA = abs(sin(rad)).toFloat()
-        val strokePadMm = if (obj.stroke.enabled && obj.stroke.widthPt > 0.05f && obj.stroke.opacity > 0.01f) {
+        val imageStrokePadMm = if (obj.stroke.enabled && obj.stroke.widthPt > 0.05f && obj.stroke.opacity > 0.01f) {
             ((obj.stroke.widthPt * PageComposerConstants.MM_PER_INCH) / 72f) * 0.5f
         } else {
             0f
         }
+        val textBorderPadMm = if (obj.layerType == ComposerLayerType.TEXT &&
+            obj.textData != null &&
+            obj.textData.borderStyle != ComposerTextBorderStyle.NONE &&
+            obj.textData.borderWidthPt > 0.05f
+        ) {
+            ((obj.textData.borderWidthPt * PageComposerConstants.MM_PER_INCH) / 72f) * 0.5f
+        } else {
+            0f
+        }
+        val strokePadMm = max(imageStrokePadMm, textBorderPadMm)
         val halfBoxW = hw * cosA + hh * sinA + strokePadMm
         val halfBoxH = hw * sinA + hh * cosA + strokePadMm
         val cx = obj.centerXMm
@@ -106,6 +119,7 @@ object PageComposerEngine {
     }
 
     fun computeEffectiveDpi(obj: ComposerImageObject): Int {
+        if (obj.layerType == ComposerLayerType.TEXT) return 300
         val effW = obj.sourceWidthPx * obj.crop.widthFraction
         val effH = obj.sourceHeightPx * obj.crop.heightFraction
         val inchesW = (obj.widthMm / PageComposerConstants.MM_PER_INCH).coerceAtLeast(0.05f)
@@ -661,11 +675,43 @@ object PageComposerEngine {
         pageHeightMm: Float,
         marginMm: Float
     ): ComposerImageObject {
+        val availW = (pageWidthMm - marginMm * 2f).coerceAtLeast(PageComposerConstants.MIN_SIZE_MM)
+        val availH = (pageHeightMm - marginMm * 2f).coerceAtLeast(PageComposerConstants.MIN_SIZE_MM)
+        if (obj.layerType == ComposerLayerType.TEXT) {
+            return when (target) {
+                "FIT_WIDTH" -> {
+                    val w = availW
+                    val h = obj.heightMm.coerceIn(PageComposerConstants.MIN_SIZE_MM, availH)
+                    obj.copy(
+                        xMm = (pageWidthMm - w) / 2f,
+                        yMm = (pageHeightMm - h) / 2f,
+                        widthMm = w,
+                        heightMm = h
+                    )
+                }
+                "FIT_PAGE" -> {
+                    obj.copy(
+                        xMm = marginMm,
+                        yMm = marginMm,
+                        widthMm = availW,
+                        heightMm = availH
+                    )
+                }
+                else -> {
+                    val w = obj.widthMm.coerceIn(PageComposerConstants.MIN_SIZE_MM, availW)
+                    val h = obj.heightMm.coerceIn(PageComposerConstants.MIN_SIZE_MM, availH)
+                    obj.copy(
+                        xMm = (pageWidthMm - w) / 2f,
+                        yMm = (pageHeightMm - h) / 2f,
+                        widthMm = w,
+                        heightMm = h
+                    )
+                }
+            }
+        }
         val effW = obj.sourceWidthPx * obj.crop.widthFraction
         val effH = obj.sourceHeightPx * obj.crop.heightFraction
         val aspect = (effW / effH.coerceAtLeast(1f)).coerceIn(0.1f, 10f)
-        val availW = (pageWidthMm - marginMm * 2f).coerceAtLeast(PageComposerConstants.MIN_SIZE_MM)
-        val availH = (pageHeightMm - marginMm * 2f).coerceAtLeast(PageComposerConstants.MIN_SIZE_MM)
 
         return when (target) {
             "FIT_WIDTH" -> {
@@ -1005,6 +1051,52 @@ object PageComposerEngine {
         )
     }
 
+    fun createDefaultTextObject(
+        textData: ComposerTextData,
+        indexOffset: Int,
+        zIndex: Int,
+        pageWidthMm: Float,
+        pageHeightMm: Float,
+        marginMm: Float
+    ): ComposerImageObject {
+        val usableW = (pageWidthMm - marginMm * 2f).coerceAtLeast(48f)
+        val usableH = (pageHeightMm - marginMm * 2f).coerceAtLeast(48f)
+        val wMm = (usableW * 0.72f).coerceIn(55f, usableW)
+        val lineCount = textData.text.trim().lines().size.coerceAtLeast(1)
+        val fontMm = (textData.fontSizePt * PageComposerConstants.MM_PER_INCH) / 72f
+        val estimatedWrappedLines = max(
+            lineCount,
+            ceil(textData.text.trim().length.coerceAtLeast(1) * fontMm * 0.55f / (wMm - textData.paddingMm * 2f).coerceAtLeast(16f)).toInt()
+        )
+        val hMm = (estimatedWrappedLines * fontMm * 1.45f + textData.paddingMm * 2f + 10f)
+            .coerceIn(22f, usableH * 0.65f)
+        val step = (indexOffset % 5) * 6f
+        val (x, y) = clampPositionToPage(
+            xMm = ((pageWidthMm - wMm) / 2f) + step - 12f,
+            yMm = ((pageHeightMm - hMm) / 2f) + step - 12f,
+            widthMm = wMm,
+            heightMm = hMm,
+            pageWidthMm = pageWidthMm,
+            pageHeightMm = pageHeightMm,
+            allowOverflow = false
+        )
+        val displayTitle = textData.text.trim().lineSequence().firstOrNull()?.take(26).orEmpty().ifBlank { "Text" }
+        return ComposerImageObject(
+            sourcePath = "",
+            displayName = displayTitle,
+            sourceWidthPx = 1200,
+            sourceHeightPx = 600,
+            xMm = x,
+            yMm = y,
+            widthMm = wMm,
+            heightMm = hMm,
+            lockAspectRatio = false,
+            zIndex = zIndex,
+            layerType = ComposerLayerType.TEXT,
+            textData = textData
+        )
+    }
+
     fun buildAutoStackPages(
         allObjects: List<ComposerImageObject>,
         layout: AutoStackLayout,
@@ -1094,9 +1186,13 @@ object PageComposerEngine {
                 val sy = rect[1]
                 val sw = rect[2]
                 val sh = rect[3]
-                val effW = obj.sourceWidthPx * obj.crop.widthFraction
-                val effH = obj.sourceHeightPx * obj.crop.heightFraction
-                val aspect = (effW / effH.coerceAtLeast(1f)).coerceIn(0.1f, 10f)
+                val aspect = if (obj.layerType == ComposerLayerType.TEXT) {
+                    (obj.widthMm / obj.heightMm.coerceAtLeast(1f)).coerceIn(0.2f, 8f)
+                } else {
+                    val effW = obj.sourceWidthPx * obj.crop.widthFraction
+                    val effH = obj.sourceHeightPx * obj.crop.heightFraction
+                    (effW / effH.coerceAtLeast(1f)).coerceIn(0.1f, 10f)
+                }
                 val scale = min(sw / aspect, sh)
                 val w = (aspect * scale).coerceAtLeast(PageComposerConstants.MIN_SIZE_MM)
                 val h = scale.coerceAtLeast(PageComposerConstants.MIN_SIZE_MM)
