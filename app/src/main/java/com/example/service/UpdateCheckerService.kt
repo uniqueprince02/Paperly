@@ -19,7 +19,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -292,43 +291,35 @@ object UpdateCheckerService {
             )
         }
 
+        val cleanLocalVersion = currentVersionName.trim().removePrefix("v").removePrefix("V")
         var responseEtag = fetchResult.etag
         var usedCache = false
-        var releaseJson: JSONObject? = when {
+        val releaseJson: JSONObject? = when {
             fetchResult.notModified && !cachedReleaseJson.isNullOrBlank() -> {
                 usedCache = true
                 runCatching { JSONObject(cachedReleaseJson) }.getOrNull()
             }
             fetchResult.json != null -> fetchResult.json
-            else -> runCatching {
-                fetchFirstReleaseFromList("https://api.github.com/repos/$owner/$repo/releases?per_page=1")
-            }.getOrNull()
+            else -> null
         }
 
         if (releaseJson == null) {
             return@withContext UpdateCheckResult.NotAvailable(
-                message = "You have the latest version (v$currentVersionName)",
+                message = "You have the latest version (v$cleanLocalVersion)",
                 etag = responseEtag,
                 rawReleaseJson = null
             )
         }
 
-        if (releaseJson.optBoolean("draft", false)) {
+        if (releaseJson.optBoolean("draft", false) || releaseJson.optBoolean("prerelease", false)) {
             return@withContext UpdateCheckResult.NotAvailable(
-                message = "You have the latest version (v$currentVersionName)",
+                message = "You have the latest version (v$cleanLocalVersion)",
                 etag = responseEtag,
                 rawReleaseJson = releaseJson.toString()
             )
         }
 
         val rawReleaseString = releaseJson.toString()
-        val tagName = releaseJson.optString("tag_name", "").trim()
-        val releaseName = releaseJson.optString("name", "").trim()
-        val htmlUrl = releaseJson.optString("html_url", "").ifBlank { releasesFallbackUrl }
-        val publishedAt = releaseJson.optString("published_at", "").trim()
-        val bodyNotes = releaseJson.optString("body", "").trim()
-
-        // Prefer structured update.json asset when published alongside the APK
         val manifestAsset = extractNamedAssetFromRawJson(rawReleaseString, "update.json")
         val manifest = manifestAsset?.let { asset ->
             runCatching { fetchTextFromUrl(asset.downloadUrl) }
@@ -339,65 +330,132 @@ object UpdateCheckerService {
         val apkAsset = extractApkAssetFromRawJson(rawReleaseString)
         val shaAsset = extractSha256AssetFromRawJson(rawReleaseString)
 
-        val effectiveVersionCode = manifest?.versionCode
-        val effectiveApkUrl = manifest?.apkUrl?.takeIf { it.isNotBlank() } ?: apkAsset?.downloadUrl
-        val effectiveApkFileName = apkAsset?.fileName
-            ?: manifest?.apkUrl?.substringAfterLast('/')?.substringBefore('?')?.takeIf { it.endsWith(".apk", true) }
-        val effectiveSizeBytes = manifest?.sizeBytes?.takeIf { it > 0L } ?: apkAsset?.sizeBytes?.takeIf { it > 0L }
-        val effectiveNotes = manifest?.notes?.takeIf { it.isNotBlank() } ?: bodyNotes
-        val effectiveMinAndroid = manifest?.minAndroid ?: 24
-        val effectiveMandatory = manifest?.mandatory ?: false
-
-        var resolvedSha256 = manifest?.sha256?.trim()?.lowercase()?.takeIf { isValidSha256Hex(it) }
-        if (resolvedSha256 == null && shaAsset != null) {
-            val rawSha = runCatching { fetchTextFromUrl(shaAsset.downloadUrl) }.getOrNull()
-            if (!rawSha.isNullOrBlank()) {
-                resolvedSha256 = parseSha256Text(rawSha, effectiveApkFileName)
+        val resolvedSha256 = manifest?.sha256?.trim()?.lowercase()?.takeIf { isValidSha256Hex(it) }
+            ?: shaAsset?.let { asset ->
+                val rawSha = runCatching { fetchTextFromUrl(asset.downloadUrl) }.getOrNull()
+                if (!rawSha.isNullOrBlank()) {
+                    parseSha256Text(rawSha, apkAsset?.fileName)
+                } else {
+                    null
+                }
             }
-        }
 
-        if (androidApiLevel < effectiveMinAndroid) {
-            return@withContext UpdateCheckResult.NotAvailable(
-                message = "Newest release requires Android API $effectiveMinAndroid+",
-                etag = responseEtag,
-                rawReleaseJson = rawReleaseString
-            )
-        }
-
-        val isNewer = isRemoteVersionHigher(
-            remoteVersionCode = effectiveVersionCode,
-            tagName = manifest?.versionName ?: tagName,
-            releaseName = releaseName,
-            currentVersionName = currentVersionName,
-            currentVersionCode = currentVersionCode
+        evaluateStableReleaseWithManifest(
+            releaseJson = releaseJson,
+            manifest = manifest,
+            fallbackHtmlUrl = releasesFallbackUrl,
+            apkAsset = apkAsset,
+            resolvedSha256 = resolvedSha256,
+            currentVersionName = cleanLocalVersion,
+            currentVersionCode = currentVersionCode,
+            androidApiLevel = androidApiLevel,
+            usedCache = usedCache,
+            responseEtag = responseEtag
         )
+    }
 
-        if (isNewer) {
-            val displayLabel = manifest?.versionName?.takeIf { it.isNotBlank() }
-                ?: tagName.ifBlank { releaseName.ifBlank { "New Release" } }
-            UpdateCheckResult.Available(
-                latestVersion = displayLabel,
-                releaseUrl = htmlUrl,
-                apkDownloadUrl = effectiveApkUrl,
-                apkFileName = effectiveApkFileName,
-                apkSizeBytes = effectiveSizeBytes,
-                releaseNotes = effectiveNotes,
-                versionCode = effectiveVersionCode,
-                sha256 = resolvedSha256,
-                minAndroid = effectiveMinAndroid,
-                releaseDate = formatReleaseDate(publishedAt),
-                mandatory = effectiveMandatory,
-                fromCache = usedCache,
+    /**
+     * Evaluates a stable GitHub Release strictly using its parsed [UpdateManifest] (`update.json`)
+     * and numeric [versionCode]. Missing or invalid manifest data is treated as "You have the latest version".
+     */
+    fun evaluateStableReleaseWithManifest(
+        releaseJson: JSONObject,
+        manifest: UpdateManifest?,
+        fallbackHtmlUrl: String,
+        apkAsset: ApkReleaseAsset?,
+        resolvedSha256: String?,
+        currentVersionName: String,
+        currentVersionCode: Int,
+        androidApiLevel: Int = Build.VERSION.SDK_INT,
+        usedCache: Boolean = false,
+        responseEtag: String? = null
+    ): UpdateCheckResult = evaluateStableReleaseFromRawJson(
+        rawReleaseJson = releaseJson.toString(),
+        manifest = manifest,
+        fallbackHtmlUrl = fallbackHtmlUrl,
+        apkAsset = apkAsset,
+        resolvedSha256 = resolvedSha256,
+        currentVersionName = currentVersionName,
+        currentVersionCode = currentVersionCode,
+        androidApiLevel = androidApiLevel,
+        usedCache = usedCache,
+        responseEtag = responseEtag
+    )
+
+    fun evaluateStableReleaseFromRawJson(
+        rawReleaseJson: String,
+        manifest: UpdateManifest?,
+        fallbackHtmlUrl: String,
+        apkAsset: ApkReleaseAsset?,
+        resolvedSha256: String?,
+        currentVersionName: String,
+        currentVersionCode: Int,
+        androidApiLevel: Int = 24,
+        usedCache: Boolean = false,
+        responseEtag: String? = null
+    ): UpdateCheckResult {
+        val cleanLocalVersion = currentVersionName.trim().removePrefix("v").removePrefix("V")
+        val root = runCatching { Json.parseToJsonElement(rawReleaseJson).jsonObject }.getOrNull()
+        val isDraft = runCatching { root?.get("draft")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false
+        val isPrerelease = runCatching { root?.get("prerelease")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false
+        if (root == null || isDraft || isPrerelease) {
+            return UpdateCheckResult.NotAvailable(
+                message = "You have the latest version (v$cleanLocalVersion)",
                 etag = responseEtag,
-                rawReleaseJson = rawReleaseString
-            )
-        } else {
-            UpdateCheckResult.NotAvailable(
-                message = "You have the latest version (v$currentVersionName)",
-                etag = responseEtag,
-                rawReleaseJson = rawReleaseString
+                rawReleaseJson = rawReleaseJson
             )
         }
+
+        if (manifest == null || manifest.versionCode <= 0 || manifest.versionName.isBlank() || manifest.apkUrl.isBlank()) {
+            return UpdateCheckResult.NotAvailable(
+                message = "You have the latest version (v$cleanLocalVersion)",
+                etag = responseEtag,
+                rawReleaseJson = rawReleaseJson
+            )
+        }
+
+        if (androidApiLevel < manifest.minAndroid) {
+            return UpdateCheckResult.NotAvailable(
+                message = "Newest release requires Android API ${manifest.minAndroid}+",
+                etag = responseEtag,
+                rawReleaseJson = rawReleaseJson
+            )
+        }
+
+        if (!isRemoteVersionHigher(remoteVersionCode = manifest.versionCode, currentVersionCode = currentVersionCode)) {
+            return UpdateCheckResult.NotAvailable(
+                message = "You have the latest version (v$cleanLocalVersion)",
+                etag = responseEtag,
+                rawReleaseJson = rawReleaseJson
+            )
+        }
+
+        val htmlUrl = runCatching { root["html_url"]?.jsonPrimitive?.content?.trim() }.getOrNull()
+            .orEmpty().ifBlank { fallbackHtmlUrl }
+        val publishedAt = runCatching { root["published_at"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+        val bodyNotes = runCatching { root["body"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+        val cleanRemoteVersion = manifest.versionName.trim().removePrefix("v").removePrefix("V")
+        val effectiveApkFileName = apkAsset?.fileName
+            ?: manifest.apkUrl.substringAfterLast('/').substringBefore('?').takeIf { it.endsWith(".apk", true) }
+        val effectiveSizeBytes = manifest.sizeBytes.takeIf { it > 0L } ?: apkAsset?.sizeBytes?.takeIf { it > 0L }
+        val effectiveNotes = manifest.notes.takeIf { it.isNotBlank() } ?: bodyNotes
+
+        return UpdateCheckResult.Available(
+            latestVersion = cleanRemoteVersion,
+            releaseUrl = htmlUrl,
+            apkDownloadUrl = manifest.apkUrl,
+            apkFileName = effectiveApkFileName,
+            apkSizeBytes = effectiveSizeBytes,
+            releaseNotes = effectiveNotes,
+            versionCode = manifest.versionCode,
+            sha256 = resolvedSha256,
+            minAndroid = manifest.minAndroid,
+            releaseDate = formatReleaseDate(publishedAt),
+            mandatory = manifest.mandatory,
+            fromCache = usedCache,
+            etag = responseEtag,
+            rawReleaseJson = rawReleaseJson
+        )
     }
 
     /**
@@ -796,12 +854,9 @@ object UpdateCheckerService {
             if (installedCerts.isNotEmpty() && archiveCerts.isNotEmpty() &&
                 installedCerts.intersect(archiveCerts).isEmpty()
             ) {
-                val installedShort = installedCerts.first().take(8)
-                val archiveShort = archiveCerts.first().take(8)
                 return ApkCompatibilityResult.SignatureMismatch(
-                    "This update (key $archiveShort…) was signed with a different key than your installed app (key $installedShort…), so Android cannot update over it. " +
-                        "Back up your settings, uninstall Paperly once, and install the new APK. " +
-                        "After that, updates signed with the same key will install normally."
+                    "This update was signed with a different key, so Android cannot update over the installed app. " +
+                        "Uninstall Paperly once, then install this version. Future updates will install normally."
                 )
             }
 
@@ -1011,53 +1066,18 @@ object UpdateCheckerService {
 
     fun isRemoteVersionHigher(
         remoteVersionCode: Int?,
-        tagName: String,
-        releaseName: String,
-        currentVersionName: String,
         currentVersionCode: Int
     ): Boolean {
-        if (remoteVersionCode != null && remoteVersionCode > 0) {
-            return remoteVersionCode > currentVersionCode
-        }
-        return isRemoteNewer(tagName, releaseName, currentVersionName, currentVersionCode)
+        return remoteVersionCode != null && remoteVersionCode > 0 && remoteVersionCode > currentVersionCode
     }
 
-    fun isRemoteNewer(
-        tagName: String,
-        releaseName: String,
-        currentVersionName: String,
+    fun isRemoteVersionHigher(
+        remoteVersionCode: Int?,
+        @Suppress("UNUSED_PARAMETER") tagName: String,
+        @Suppress("UNUSED_PARAMETER") releaseName: String,
+        @Suppress("UNUSED_PARAMETER") currentVersionName: String,
         currentVersionCode: Int
-    ): Boolean {
-        val remoteSemver = extractSemver(tagName) ?: extractSemver(releaseName)
-        val localSemver = extractSemver(currentVersionName)
-        if (remoteSemver != null && localSemver != null) {
-            return compareVersionLists(remoteSemver, localSemver) > 0
-        }
-
-        // Fallback for CI workflow tags like "debug-apk-build-<runNumber>-<attempt>"
-        val buildRegex = Regex("""(?:debug-apk-build-|build[-_#]?)(\d+)""", RegexOption.IGNORE_CASE)
-        val remoteBuild = buildRegex.find(tagName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: buildRegex.find(releaseName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        if (remoteBuild != null) {
-            return remoteBuild > currentVersionCode
-        }
-        return false
-    }
-
-    internal fun extractSemver(raw: String): List<Int>? {
-        val match = Regex("""v?(\d+(?:\.\d+)+)""", RegexOption.IGNORE_CASE).find(raw.trim()) ?: return null
-        return match.groupValues[1].split('.').mapNotNull { it.toIntOrNull() }.takeIf { it.isNotEmpty() }
-    }
-
-    private fun compareVersionLists(remote: List<Int>, local: List<Int>): Int {
-        val maxLen = maxOf(remote.size, local.size)
-        for (i in 0 until maxLen) {
-            val r = remote.getOrElse(i) { 0 }
-            val l = local.getOrElse(i) { 0 }
-            if (r != l) return r.compareTo(l)
-        }
-        return 0
-    }
+    ): Boolean = isRemoteVersionHigher(remoteVersionCode, currentVersionCode)
 
     private fun formatReleaseDate(isoTimestamp: String): String {
         if (isoTimestamp.isBlank()) return ""
@@ -1133,30 +1153,6 @@ object UpdateCheckerService {
             }
         } finally {
             conn?.disconnect()
-        }
-    }
-
-    private fun fetchFirstReleaseFromList(urlString: String): JSONObject? {
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 9000
-            readTimeout = 9000
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "Paperly-Android")
-        }
-        return try {
-            val code = conn.responseCode
-            if (code in 200..299) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val arr = JSONArray(body)
-                if (arr.length() > 0) arr.optJSONObject(0) else null
-            } else if (code == 404) {
-                null
-            } else {
-                throw IllegalStateException("Update server returned HTTP $code")
-            }
-        } finally {
-            conn.disconnect()
         }
     }
 }

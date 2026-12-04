@@ -43,14 +43,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Translate
@@ -89,9 +87,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.BuildConfig
 import java.io.File
 import com.example.model.CompressionMode
 import com.example.model.OcrLanguage
@@ -144,14 +140,6 @@ fun SettingsScreen(
     var compatibilityWarningDialog by remember { mutableStateOf<Pair<File, String>?>(null) }
     val effectiveGithubRepo = savedGithubRepo.ifBlank { SupportConstants.GITHUB_REPO }
 
-    val restoreBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            mainVm.restoreSettingsFromUri(uri)
-        }
-    }
-
     val startInPlaceInstall: (File) -> Unit = { apkFile ->
         mainVm.installVerifiedApkInPlace(apkFile) { neededFile ->
             pendingInstallApk = neededFile
@@ -183,7 +171,9 @@ fun SettingsScreen(
     BackHandler(onBack = onNavigateBack)
 
     val accent = MaterialTheme.colorScheme.primary
-    val versionName = BuildConfig.VERSION_NAME.ifBlank { "1.0" }
+    val installedVersion = remember(context) { AppUpdaterInstaller.getInstalledVersion(context) }
+    val versionName = installedVersion.versionName.trim().removePrefix("v").removePrefix("V").ifBlank { "1.0" }
+    val versionCode = installedVersion.versionCode
 
     val headerBg by animateColorAsState(
         targetValue = when {
@@ -500,62 +490,6 @@ fun SettingsScreen(
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    GlassRow(
-                        title = "Back up settings",
-                        subtitle = "Save Paperly-settings-backup.json (prefs, stars, recents & counter)",
-                        accessibilityLabel = "Back up settings to Paperly-settings-backup.json",
-                        isDark = isDark,
-                        reduceMotion = a11y.reduceMotion,
-                        reduceTransparency = a11y.reduceTransparency,
-                        onClick = { mainVm.exportSettingsBackup() },
-                        leadingContent = {
-                            GlassIconBadge(isDark = isDark, tint = accent) {
-                                Icon(
-                                    Icons.Outlined.Backup,
-                                    contentDescription = null,
-                                    tint = accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        },
-                        trailingChevron = {
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        modifier = Modifier.testTag("settings_backup_button")
-                    )
-
-                    GlassRow(
-                        title = "Restore settings",
-                        subtitle = "Import preferences & counter from Paperly-settings-backup.json",
-                        accessibilityLabel = "Restore settings from backup JSON file",
-                        isDark = isDark,
-                        reduceMotion = a11y.reduceMotion,
-                        reduceTransparency = a11y.reduceTransparency,
-                        onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                        leadingContent = {
-                            GlassIconBadge(isDark = isDark, tint = accent) {
-                                Icon(
-                                    Icons.Outlined.Restore,
-                                    contentDescription = null,
-                                    tint = accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        },
-                        trailingChevron = {
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        modifier = Modifier.testTag("settings_restore_button")
-                    )
 
                     val clearShape = RoundedCornerShape(16.dp)
                     Surface(
@@ -948,8 +882,7 @@ fun SettingsScreen(
                         }
                     },
                     onEditGithubRepo = { showGithubRepoDialog = true },
-                    onOpenWhatsNew = { showWhatsNewDialog = true },
-                    onOpenBackupSettings = { mainVm.exportSettingsBackup() }
+                    onOpenWhatsNew = { showWhatsNewDialog = true }
                 )
 
                 // 9. About Paperly Card
@@ -984,7 +917,7 @@ fun SettingsScreen(
                                     modifier = Modifier.align(Alignment.CenterVertically)
                                 ) {
                                     Text(
-                                        text = "Version $versionName (Build ${BuildConfig.VERSION_CODE})",
+                                        text = "Version $versionName (Build $versionCode)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = accent,
                                         maxLines = 1,
@@ -1257,10 +1190,6 @@ fun SettingsScreen(
         val (apkFile, _) = sigMismatch
         SignatureMismatchDialog(
             accent = accent,
-            onBackupSettings = {
-                mainVm.dismissSignatureMismatchDialog()
-                mainVm.exportSettingsBackup()
-            },
             onOpenInstallFile = {
                 mainVm.dismissSignatureMismatchDialog()
                 AppUpdaterInstaller.openApkWithSystemViewer(context, apkFile).onFailure { err ->

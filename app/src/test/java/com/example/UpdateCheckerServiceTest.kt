@@ -34,21 +34,88 @@ class UpdateCheckerServiceTest {
     }
 
     @Test
-    fun isRemoteNewer_comparesSemverAndBuildTags() {
-        assertTrue(UpdateCheckerService.isRemoteNewer("v1.3", "Paperly 1.3", "1.2", 3))
-        assertTrue(UpdateCheckerService.isRemoteNewer("1.2.1", "", "1.2", 3))
-        assertFalse(UpdateCheckerService.isRemoteNewer("v1.2", "", "1.2", 3))
-        assertFalse(UpdateCheckerService.isRemoteNewer("v1.1", "", "1.2", 3))
+    fun isRemoteVersionHigher_enforcesStrictNumericVersionCodeOnly() {
+        assertTrue(UpdateCheckerService.isRemoteVersionHigher(18, 17))
+        assertTrue(UpdateCheckerService.isRemoteVersionHigher(11800, 18))
+        assertFalse(UpdateCheckerService.isRemoteVersionHigher(18, 18))
+        assertFalse(UpdateCheckerService.isRemoteVersionHigher(17, 18))
+        assertFalse(UpdateCheckerService.isRemoteVersionHigher(null, 18))
+        assertFalse(UpdateCheckerService.isRemoteVersionHigher(0, 18))
 
-        assertTrue(UpdateCheckerService.isRemoteNewer("debug-apk-build-4-1", "Debug APK Build #4", "1.2", 3))
-        assertFalse(UpdateCheckerService.isRemoteNewer("debug-apk-build-3-1", "Debug APK Build #3", "1.2", 3))
+        // Tag/release names are ignored when numeric versionCode matches installed
+        assertFalse(UpdateCheckerService.isRemoteVersionHigher(18, "v99.0.0", "Paperly v99", "1.17.0", 18))
     }
 
     @Test
-    fun isRemoteVersionHigher_enforcesStrictVersionCodeIncrease() {
-        assertTrue(UpdateCheckerService.isRemoteVersionHigher(18, "v1.17.0", "", "1.16.0", 17))
-        assertFalse(UpdateCheckerService.isRemoteVersionHigher(17, "v1.17.0", "", "1.16.0", 17))
-        assertFalse(UpdateCheckerService.isRemoteVersionHigher(16, "v1.15", "", "1.16.0", 17))
+    fun evaluateStableReleaseWithManifest_handlesUpgradesSameVersionMissingManifestAndPrerelease() {
+        val stableRawJson =
+            """{"tag_name":"v1.18.0","html_url":"https://github.com/uniqueprince02/Paperly/releases/tag/v1.18.0","published_at":"2026-12-04T10:00:00Z","prerelease":false,"draft":false}"""
+        val upgradeManifest = com.example.service.UpdateManifest(
+            versionName = "1.18.0",
+            versionCode = 11800,
+            apkUrl = "https://github.com/uniqueprince02/Paperly/releases/download/v1.18.0/paperly-1.18.0-11800.apk",
+            sha256 = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+            sizeBytes = 24000000L,
+            minAndroid = 24,
+            notes = "- Fixed in-place updates"
+        )
+        val avail = UpdateCheckerService.evaluateStableReleaseFromRawJson(
+            rawReleaseJson = stableRawJson,
+            manifest = upgradeManifest,
+            fallbackHtmlUrl = "https://github.com/uniqueprince02/Paperly/releases",
+            apkAsset = null,
+            resolvedSha256 = upgradeManifest.sha256,
+            currentVersionName = "1.17.0",
+            currentVersionCode = 18,
+            androidApiLevel = 34
+        )
+        assertTrue(avail is com.example.service.UpdateCheckResult.Available)
+        val availableResult = avail as com.example.service.UpdateCheckResult.Available
+        assertEquals("1.18.0", availableResult.latestVersion)
+        assertEquals(11800, availableResult.versionCode)
+
+        // Installed app already matches remote versionCode (same update must NOT show after install)
+        val sameCodeResult = UpdateCheckerService.evaluateStableReleaseFromRawJson(
+            rawReleaseJson = stableRawJson,
+            manifest = upgradeManifest,
+            fallbackHtmlUrl = "https://github.com/uniqueprince02/Paperly/releases",
+            apkAsset = null,
+            resolvedSha256 = upgradeManifest.sha256,
+            currentVersionName = "1.18.0",
+            currentVersionCode = 11800,
+            androidApiLevel = 34
+        )
+        assertTrue(sameCodeResult is com.example.service.UpdateCheckResult.NotAvailable)
+
+        // Missing update.json (e.g. old debug-apk-build-20-1 release) must NOT prompt an update
+        val debugTagRawJson =
+            """{"tag_name":"debug-apk-build-20-1","name":"debug-apk-build-20-1","prerelease":false,"draft":false}"""
+        val noManifestResult = UpdateCheckerService.evaluateStableReleaseFromRawJson(
+            rawReleaseJson = debugTagRawJson,
+            manifest = null,
+            fallbackHtmlUrl = "https://github.com/uniqueprince02/Paperly/releases",
+            apkAsset = null,
+            resolvedSha256 = null,
+            currentVersionName = "1.17.0",
+            currentVersionCode = 18,
+            androidApiLevel = 34
+        )
+        assertTrue(noManifestResult is com.example.service.UpdateCheckResult.NotAvailable)
+
+        // Prerelease must be skipped
+        val preRawJson =
+            """{"tag_name":"v1.19.0-rc1","prerelease":true,"draft":false}"""
+        val preResult = UpdateCheckerService.evaluateStableReleaseFromRawJson(
+            rawReleaseJson = preRawJson,
+            manifest = upgradeManifest.copy(versionCode = 11900, versionName = "1.19.0"),
+            fallbackHtmlUrl = "https://github.com/uniqueprince02/Paperly/releases",
+            apkAsset = null,
+            resolvedSha256 = null,
+            currentVersionName = "1.18.0",
+            currentVersionCode = 11800,
+            androidApiLevel = 34
+        )
+        assertTrue(preResult is com.example.service.UpdateCheckResult.NotAvailable)
     }
 
     @Test

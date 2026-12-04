@@ -140,8 +140,6 @@ fun PaperlyRootApp(
     val showSettingsUpdateDot by mainVm.showSettingsUpdateDot.collectAsStateWithLifecycle()
     val pinnedQuickToolIds by mainVm.pinnedQuickToolIds.collectAsStateWithLifecycle()
     val hasSeenTour by mainVm.hasSeenOnboardingTour.collectAsStateWithLifecycle()
-    val hasExistingSettings by mainVm.hasExistingSettings.collectAsStateWithLifecycle()
-    val dismissedFreshRestorePrompt by mainVm.dismissedFreshRestorePrompt.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -217,16 +215,6 @@ fun PaperlyRootApp(
                     mainVm.showToast("Unable to launch Android installer prompt.")
                 }
             }
-        }
-    }
-
-    val restoreBackupOnLaunchLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            mainVm.restoreSettingsFromUri(uri)
-        } else {
-            mainVm.dismissFreshRestorePrompt()
         }
     }
 
@@ -387,34 +375,6 @@ fun PaperlyRootApp(
                 dismissButton = {
                     TextButton(onClick = { showStoragePromptDialog = false }) {
                         Text("Not Now")
-                    }
-                }
-            )
-        }
-
-        val showFreshRestoreOffer = !showSplashOverlay &&
-            !launchedFromExternalIntent &&
-            !showStoragePromptDialog &&
-            hasSeenTour == true &&
-            hasExistingSettings == false &&
-            !dismissedFreshRestorePrompt
-        if (showFreshRestoreOffer) {
-            AlertDialog(
-                onDismissRequest = { mainVm.dismissFreshRestorePrompt() },
-                title = { Text("Restore from backup?") },
-                text = {
-                    Text("Have a Paperly-settings-backup.json file from an earlier version? Restore your preferences, pinned tools, starred documents, recent list, and file counter now.")
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        restoreBackupOnLaunchLauncher.launch(arrayOf("application/json", "*/*"))
-                    }) {
-                        Text("Restore")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { mainVm.dismissFreshRestorePrompt() }) {
-                        Text("Start fresh")
                     }
                 }
             )

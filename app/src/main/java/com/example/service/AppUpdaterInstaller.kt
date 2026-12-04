@@ -192,8 +192,8 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                 AppUpdaterInstaller.emitStatusEvent(
                     InstallStatusEvent.Failure(
                         kind = UpdateErrorKind.SIGNATURE_MISMATCH,
-                        message = "This update was signed with a different key, so Android cannot update over the current app.",
-                        howToFix = "Back up your settings, uninstall Paperly once, and install the new APK."
+                        message = "This update was signed with a different key, so Android cannot update over the installed app.",
+                        howToFix = "Uninstall Paperly once, then install this version. Future updates will install normally."
                     )
                 )
             }

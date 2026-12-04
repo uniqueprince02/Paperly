@@ -7,21 +7,22 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to publish (e.g. v1.16.0)"
-        required: false
-        default: ""
+        description: "Release tag to publish (e.g. v1.18.0)"
+        required: true
 
 permissions:
   contents: write
 
 jobs:
   release-apk:
-    name: Build Signed Release APK
+    name: Build, Sign & Verify Release APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Temurin Java 17
         uses: actions/setup-java@v4
@@ -34,7 +35,22 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Decode release keystore from CI secrets
+      - name: Verify locked applicationId matches PACKAGE_NAME
+        run: |
+          set -euo pipefail
+          if [ ! -f PACKAGE_NAME ]; then
+            echo "::error::PACKAGE_NAME file is missing at repository root."
+            exit 1
+          fi
+          LOCKED_PKG="$(tr -d ' \t\r\n' < PACKAGE_NAME)"
+          GRADLE_PKG="$(grep -E '^\s*applicationId\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ -z "$LOCKED_PKG" ] || [ "$LOCKED_PKG" != "$GRADLE_PKG" ]; then
+            echo "::error::applicationId mismatch! PACKAGE_NAME='$LOCKED_PKG', app/build.gradle.kts='$GRADLE_PKG'"
+            exit 1
+          fi
+          echo "Verified locked applicationId: $LOCKED_PKG"
+
+      - name: Restore fixed release keystore from CI secrets
         id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -44,68 +60,122 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
-            echo "::error::Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). Never auto-generate a new release key."
+            echo "::error::Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). Never fall back to debug signing."
             exit 1
           fi
-          KS_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-ks.XXXXXX")"
-          KS_PATH="${KS_DIR}/paperly-release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KS_PATH"
+          KS_PATH="${RUNNER_TEMP}/paperly-release.jks"
+          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KS_PATH"
           if [ ! -s "$KS_PATH" ]; then
             echo "::error::Decoded release keystore is empty."
             exit 1
           fi
           echo "keystore_path=${KS_PATH}" >> "$GITHUB_OUTPUT"
-          echo "Release keystore ready."
+          echo "Fixed release keystore ready at ${KS_PATH}"
 
-      - name: Read app version metadata
+      - name: Compute monotonic versionName and versionCode from git tag
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
-          VERSION_CODE="$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g')"
-          VERSION_NAME="$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          MIN_SDK="$(grep -E '^\s*minSdk\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g')"
-          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
-            echo "::error::Could not parse versionCode / versionName from app/build.gradle.kts"
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          else
+            TAG_NAME="${INPUT_TAG}"
+          fi
+          if [[ ! "$TAG_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Release tag '$TAG_NAME' must match vMAJOR.MINOR.PATCH (e.g. v1.18.0)"
             exit 1
           fi
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}"
+          BASE_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          VERSION_CODE=$(( BASE_CODE + GITHUB_RUN_NUMBER ))
+
+          if [ "$VERSION_CODE" -le 18 ]; then
+            echo "::error::Computed versionCode ($VERSION_CODE) must be strictly greater than 18."
+            exit 1
+          fi
+
+          # Ensure strictly higher than the previous latest release's versionCode if update.json exists
+          PREV_CODE=0
+          LATEST_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO_SLUG}/releases/latest" || true)"
+          if [ -n "$LATEST_JSON" ]; then
+            UPDATE_URL="$(python3 -c '
+          import json, sys
+          data = json.loads(sys.stdin.read() or "{}")
+          for a in data.get("assets", []):
+              if a.get("name") == "update.json":
+                  print(a.get("browser_download_url", ""))
+                  break
+          ' <<< "$LATEST_JSON" || true)"
+            if [ -n "$UPDATE_URL" ]; then
+              PREV_CODE="$(curl -fsSL "$UPDATE_URL" | python3 -c '
+          import json, sys
+          try:
+              print(int(json.loads(sys.stdin.read()).get("versionCode", 0)))
+          except Exception:
+              print(0)
+          ' || echo 0)"
+            fi
+          fi
+          if [ "$PREV_CODE" -gt 0 ] && [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::Computed versionCode ($VERSION_CODE) is not higher than previous release versionCode ($PREV_CODE)."
+            exit 1
+          fi
+
+          MIN_SDK="$(grep -E '^\s*minSdk\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g')"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "min_android=${MIN_SDK:-24}" >> "$GITHUB_OUTPUT"
-          echo "Version: ${VERSION_NAME} (${VERSION_CODE}), minSdk=${MIN_SDK:-24}"
+          echo "Release metadata: tag=${TAG_NAME}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE} (prev=${PREV_CODE})"
 
       - name: Build release APK
         env:
-          KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH_SECRET: ${{ steps.keystore.outputs.keystore_path }}
+          KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           set -euo pipefail
-          # If KEY_ALIAS matches "upload", Gradle's release signingConfig signs directly.
-          # Otherwise assembleRelease runs and apksigner applies KEY_ALIAS below.
-          gradle :app:assembleRelease --stacktrace --no-daemon
+          if [ "$KEY_ALIAS_SECRET" = "upload" ]; then
+            export KEYSTORE_PATH="$KEYSTORE_PATH_SECRET"
+            export STORE_PASSWORD="$KEYSTORE_PASSWORD_SECRET"
+            export KEY_PASSWORD="$KEY_PASSWORD_SECRET"
+          fi
+          gradle :app:assembleRelease \
+            -PPAPERLY_VERSION_NAME="$VERSION_NAME" \
+            -PPAPERLY_VERSION_CODE="$VERSION_CODE" \
+            --stacktrace --no-daemon
 
-      - name: Verify or apply release signature and prepare release assets
+      - name: Sign (v2 + v3), verify APK & generate update.json
         id: assets
         env:
           KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.EXPECTED_CERT_SHA256 }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
           MIN_ANDROID: ${{ steps.version.outputs.min_android }}
-          INPUT_TAG: ${{ github.event.inputs.release_tag }}
         run: |
           set -euo pipefail
           SOURCE_APK="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$SOURCE_APK" ] || [ ! -s "$SOURCE_APK" ]; then
-            UNSIGNED_APK="$(find app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1 || true)"
-            if [ -n "$UNSIGNED_APK" ]; then
-              SOURCE_APK="$UNSIGNED_APK"
-            else
-              echo "::error::Release APK not found in app/build/outputs/apk/release"
-              exit 1
-            fi
+            SOURCE_APK="$(find app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1 || true)"
+          fi
+          if [ -z "$SOURCE_APK" ] || [ ! -f "$SOURCE_APK" ]; then
+            echo "::error::Release APK not found in app/build/outputs/apk/release"
+            exit 1
           fi
 
           OUT_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/paperly-release.XXXXXX")"
@@ -113,34 +183,73 @@ jobs:
           APK_PATH="${OUT_DIR}/${APK_NAME}"
           cp "$SOURCE_APK" "$APK_PATH"
 
-          APKSIGNER_BIN="$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1 || true)"
-          if [ -z "$APKSIGNER_BIN" ]; then
-            echo "::error::apksigner binary not found in ANDROID_SDK_ROOT build-tools"
+          BUILD_TOOLS_DIR="$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+          APKSIGNER_BIN="${BUILD_TOOLS_DIR}/apksigner"
+          AAPT2_BIN="${BUILD_TOOLS_DIR}/aapt2"
+          if [ ! -x "$APKSIGNER_BIN" ] || [ ! -x "$AAPT2_BIN" ]; then
+            echo "::error::Android build-tools (apksigner / aapt2) not found in ${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools"
             exit 1
           fi
 
-          if [ "$KEY_ALIAS" != "upload" ] || [[ "$SOURCE_APK" == *"-unsigned.apk" ]]; then
-            "$APKSIGNER_BIN" sign \
-              --ks "$KEYSTORE_PATH" \
-              --ks-pass "env:KEYSTORE_PASSWORD" \
-              --ks-key-alias "$KEY_ALIAS" \
-              --key-pass "env:KEY_PASSWORD" \
-              "$APK_PATH"
+          "$APKSIGNER_BIN" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --ks "$KEYSTORE_PATH" \
+            --ks-pass "env:KEYSTORE_PASSWORD" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "env:KEY_PASSWORD" \
+            "$APK_PATH"
+
+          VERIFY_OUT="$("$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH")"
+          echo "$VERIFY_OUT"
+          if ! printf '%s\n' "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"; then
+            echo "::error::APK Signature Scheme v2 verification failed."
+            exit 1
           fi
-          "$APKSIGNER_BIN" verify --print-certs "$APK_PATH"
+          if ! printf '%s\n' "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"; then
+            echo "::error::APK Signature Scheme v3 verification failed."
+            exit 1
+          fi
+
+          CERT_SHA256="$(printf '%s\n' "$VERIFY_OUT" | sed -n 's/.*Signer #1 certificate SHA-256 digest: //p' | head -n 1 | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::Unable to extract Signer #1 certificate SHA-256 digest."
+            exit 1
+          fi
+          echo "Release signing certificate SHA-256: $CERT_SHA256"
+
+          if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
+            EXPECTED_NORM="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+            if [ "$CERT_SHA256" != "$EXPECTED_NORM" ]; then
+              echo "::error::Signing certificate SHA-256 ($CERT_SHA256) does not match EXPECTED_CERT_SHA256 ($EXPECTED_NORM)!"
+              exit 1
+            fi
+            echo "Certificate matches EXPECTED_CERT_SHA256."
+          fi
+
+          # Inspect built APK metadata: package name, versionCode, not debuggable
+          BADGING="$("$AAPT2_BIN" dump badging "$APK_PATH")"
+          LOCKED_PKG="$(tr -d ' \t\r\n' < PACKAGE_NAME)"
+          APK_PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
+          APK_VCODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)"
+          if [ "$APK_PKG" != "$LOCKED_PKG" ]; then
+            echo "::error::Built APK package '$APK_PKG' differs from PACKAGE_NAME '$LOCKED_PKG'"
+            exit 1
+          fi
+          if [ "$APK_VCODE" != "$VERSION_CODE" ]; then
+            echo "::error::Built APK versionCode '$APK_VCODE' differs from expected '$VERSION_CODE'"
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::Built release APK is marked debuggable! Refusing to publish."
+            exit 1
+          fi
 
           SHA_VALUE="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           SHA_FILE="${APK_PATH}.sha256"
           printf '%s  %s\n' "$SHA_VALUE" "$APK_NAME" > "$SHA_FILE"
           SIZE_BYTES="$(wc -c < "$APK_PATH" | tr -d ' ')"
-
-          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
-            TAG_NAME="${GITHUB_REF#refs/tags/}"
-          elif [ -n "${INPUT_TAG:-}" ]; then
-            TAG_NAME="$INPUT_TAG"
-          else
-            TAG_NAME="v${VERSION_NAME}"
-          fi
 
           REPO_SLUG="${GITHUB_REPOSITORY:-uniqueprince02/Paperly}"
           APK_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG_NAME}/${APK_NAME}"
@@ -152,7 +261,7 @@ jobs:
             NOTES="$(git log -n 15 --pretty=format:'- %s')"
           fi
           if [ -z "$NOTES" ]; then
-            NOTES="- Signed release v${VERSION_NAME} (build ${VERSION_CODE})"
+            NOTES="- Signed release v${VERSION_NAME} (versionCode ${VERSION_CODE})"
           fi
 
           UPDATE_JSON_PATH="${OUT_DIR}/update.json"
@@ -173,30 +282,36 @@ jobs:
               json.dump(payload, f, indent=2)
           PY
 
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
           echo "sha_path=${SHA_FILE}" >> "$GITHUB_OUTPUT"
           echo "update_json_path=${UPDATE_JSON_PATH}" >> "$GITHUB_OUTPUT"
-          echo "notes=${NOTES//$'\n'/\\n}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release with APK, SHA-256, and update.json
+      - name: Publish stable GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.assets.outputs.tag_name }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
           APK_PATH: ${{ steps.assets.outputs.apk_path }}
           SHA_PATH: ${{ steps.assets.outputs.sha_path }}
           UPDATE_JSON_PATH: ${{ steps.assets.outputs.update_json_path }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          CERT_SHA256: ${{ steps.assets.outputs.cert_sha256 }}
         run: |
           set -euo pipefail
           NOTES_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/notes.XXXXXX.md")"
-          python3 - "$UPDATE_JSON_PATH" "$NOTES_FILE" "$VERSION_NAME" "$VERSION_CODE" <<'PY'
+          python3 - "$UPDATE_JSON_PATH" "$NOTES_FILE" "$VERSION_NAME" "$VERSION_CODE" "$CERT_SHA256" <<'PY'
           import json, sys
-          update_json_path, notes_path, ver_name, ver_code = sys.argv[1:]
+          update_json_path, notes_path, ver_name, ver_code, cert_sha = sys.argv[1:]
           with open(update_json_path, "r", encoding="utf-8") as f:
               data = json.load(f)
-          body = f"## Paperly v{ver_name} (Build {ver_code})\n\n{data['notes']}\n\n- **SHA-256:** `{data['sha256']}`\n"
+          body = (
+              f"## Paperly v{ver_name}\n\n"
+              f"{data['notes']}\n\n"
+              f"- **Version Code:** `{ver_code}`\n"
+              f"- **APK SHA-256:** `{data['sha256']}`\n"
+              f"- **Signing Cert SHA-256:** `{cert_sha}`\n"
+          )
           with open(notes_path, "w", encoding="utf-8") as f:
               f.write(body)
           PY
@@ -206,7 +321,7 @@ jobs:
           else
             gh release create "$TAG_NAME" "$APK_PATH" "$SHA_PATH" "$UPDATE_JSON_PATH" \
               --target "$GITHUB_SHA" \
-              --title "Paperly v${VERSION_NAME} (Build ${VERSION_CODE})" \
+              --title "Paperly v${VERSION_NAME}" \
               --notes-file "$NOTES_FILE" \
               --latest
           fi

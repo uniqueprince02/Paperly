@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
 
 private val Context.paperlyDataStore: DataStore<Preferences> by preferencesDataStore(name = "paperly_prefs")
 
@@ -47,7 +46,6 @@ class PreferencesRepository(private val context: Context) {
         val UPDATE_ETAG = stringPreferencesKey("update_etag")
         val UPDATE_CACHED_JSON = stringPreferencesKey("update_cached_json")
         val PENDING_UPDATE_DOWNLOAD = stringPreferencesKey("pending_update_download")
-        val DISMISSED_FRESH_RESTORE_PROMPT = booleanPreferencesKey("dismissed_fresh_restore_prompt")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -97,25 +95,8 @@ class PreferencesRepository(private val context: Context) {
         (prefs[Keys.FILE_SAVE_COUNTER] ?: 0).coerceAtLeast(0)
     }
 
-    val hasExistingSettingsFlow: Flow<Boolean> = context.paperlyDataStore.data.map { prefs ->
-        !prefs[Keys.SETTINGS].isNullOrBlank() ||
-            !prefs[Keys.RECENT_FILES].isNullOrBlank() ||
-            !prefs[Keys.FAVORITE_DOC_IDS].isNullOrBlank() ||
-            (prefs[Keys.FILE_SAVE_COUNTER] ?: 0) > 0
-    }
-
-    val dismissedFreshRestorePromptFlow: Flow<Boolean> = context.paperlyDataStore.data.map { prefs ->
-        prefs[Keys.DISMISSED_FRESH_RESTORE_PROMPT] ?: false
-    }
-
     val lastInstalledVersionCodeFlow: Flow<Int> = context.paperlyDataStore.data.map { prefs ->
         prefs[Keys.LAST_INSTALLED_VERSION_CODE] ?: 0
-    }
-
-    suspend fun setDismissedFreshRestorePrompt(dismissed: Boolean) {
-        context.paperlyDataStore.edit { prefs ->
-            prefs[Keys.DISMISSED_FRESH_RESTORE_PROMPT] = dismissed
-        }
     }
 
     suspend fun getCachedUpdateHttpMeta(): Pair<String?, String?> {
@@ -127,6 +108,15 @@ class PreferencesRepository(private val context: Context) {
         context.paperlyDataStore.edit { prefs ->
             if (!etag.isNullOrBlank()) prefs[Keys.UPDATE_ETAG] = etag
             if (!rawReleaseJson.isNullOrBlank()) prefs[Keys.UPDATE_CACHED_JSON] = rawReleaseJson
+        }
+    }
+
+    suspend fun clearUpdateCacheAndPending() {
+        context.paperlyDataStore.edit { prefs ->
+            prefs.remove(Keys.UPDATE_ETAG)
+            prefs.remove(Keys.UPDATE_CACHED_JSON)
+            prefs.remove(Keys.PENDING_UPDATE_DOWNLOAD)
+            prefs.remove(Keys.LAST_SEEN_UPDATE_VERSION)
         }
     }
 
@@ -168,7 +158,7 @@ class PreferencesRepository(private val context: Context) {
             }
 
             prevVersion = prefs[Keys.LAST_INSTALLED_VERSION_CODE] ?: 0
-            if (prevVersion < currentVersionCode) {
+            if (prevVersion != currentVersionCode) {
                 prefs[Keys.LAST_INSTALLED_VERSION_CODE] = currentVersionCode
             }
         }
@@ -178,97 +168,6 @@ class PreferencesRepository(private val context: Context) {
             upgradedFromOlderVersion = prevVersion in 1 until currentVersionCode,
             hasExistingData = hasExistingData
         )
-    }
-
-    suspend fun exportBackupJson(
-        versionName: String,
-        versionCode: Int,
-        packageName: String
-    ): String {
-        val prefs = context.paperlyDataStore.data.first()
-        val migrated = SettingsMigrationEngine.migrateRawSettings(prefs[Keys.SETTINGS])
-        val settingsObj = runCatching {
-            json.parseToJsonElement(migrated.migratedRawJson).jsonObject
-        }.getOrElse {
-            json.parseToJsonElement(json.encodeToString(migrated.settings)).jsonObject
-        }
-        val recents = prefs[Keys.RECENT_FILES]?.let {
-            runCatching { json.decodeFromString<List<RecentFileItem>>(it) }.getOrNull()
-        } ?: emptyList()
-        val favorites = prefs[Keys.FAVORITE_DOC_IDS]?.let {
-            runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
-        } ?: emptySet()
-        val pinned = prefs[Keys.PINNED_QUICK_TOOLS]?.let {
-            runCatching { json.decodeFromString<List<String>>(it) }.getOrNull()
-        } ?: emptyList()
-        val counter = (prefs[Keys.FILE_SAVE_COUNTER] ?: 0).coerceAtLeast(0)
-
-        val backup = PaperlySettingsBackup(
-            backupFormatVersion = 1,
-            appName = "Paperly",
-            appPackage = packageName,
-            exportedAtMs = System.currentTimeMillis(),
-            exportedFromVersionName = versionName,
-            exportedFromVersionCode = versionCode,
-            settingsJson = settingsObj,
-            pinnedQuickTools = pinned,
-            favoriteDocIds = favorites,
-            recentFiles = recents,
-            fileSaveCounter = counter,
-            githubRepo = prefs[Keys.GITHUB_REPO].orEmpty(),
-            hasSeenOnboardingTour = prefs[Keys.HAS_SEEN_ONBOARDING_TOUR] ?: false
-        )
-        return SettingsBackupService.encodeBackup(backup)
-    }
-
-    suspend fun restoreBackupJson(rawJson: String): Result<PaperlySettingsBackup> {
-        val decoded = SettingsBackupService.decodeAndValidateBackup(rawJson)
-        if (decoded.isFailure) {
-            return Result.failure(decoded.exceptionOrNull() ?: IllegalArgumentException("Invalid backup file"))
-        }
-        val backup = decoded.getOrThrow()
-        context.paperlyDataStore.edit { prefs ->
-            if (backup.settingsJson.isNotEmpty()) {
-                val migrated = SettingsMigrationEngine.migrateRawSettings(backup.settingsJson.toString())
-                prefs[Keys.SETTINGS] = migrated.migratedRawJson
-            }
-            if (backup.pinnedQuickTools.isNotEmpty()) {
-                val existingPinned = prefs[Keys.PINNED_QUICK_TOOLS]?.let {
-                    runCatching { json.decodeFromString<List<String>>(it) }.getOrNull()
-                } ?: emptyList()
-                val mergedPinned = (existingPinned + backup.pinnedQuickTools).distinct()
-                prefs[Keys.PINNED_QUICK_TOOLS] = json.encodeToString(mergedPinned)
-            }
-            if (backup.favoriteDocIds.isNotEmpty()) {
-                val existingFavs = prefs[Keys.FAVORITE_DOC_IDS]?.let {
-                    runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
-                } ?: emptySet()
-                prefs[Keys.FAVORITE_DOC_IDS] = json.encodeToString(existingFavs + backup.favoriteDocIds)
-            }
-            if (backup.recentFiles.isNotEmpty()) {
-                val existingRecents = prefs[Keys.RECENT_FILES]?.let {
-                    runCatching { json.decodeFromString<List<RecentFileItem>>(it) }.getOrNull()
-                } ?: emptyList()
-                val mergedRecents = (backup.recentFiles + existingRecents)
-                    .distinctBy { "${it.name}|${it.sizeBytes}|${it.uriString}" }
-                    .sortedByDescending { it.lastOpenedMs }
-                    .take(15)
-                prefs[Keys.RECENT_FILES] = json.encodeToString(mergedRecents)
-            }
-            val currentCounter = (prefs[Keys.FILE_SAVE_COUNTER] ?: 0).coerceAtLeast(0)
-            val safeCounter = maxOf(currentCounter, backup.fileSaveCounter.coerceAtLeast(0))
-            if (safeCounter > 0) {
-                prefs[Keys.FILE_SAVE_COUNTER] = safeCounter
-            }
-            if (backup.githubRepo.isNotBlank()) {
-                prefs[Keys.GITHUB_REPO] = backup.githubRepo.trim()
-            }
-            if (backup.hasSeenOnboardingTour) {
-                prefs[Keys.HAS_SEEN_ONBOARDING_TOUR] = true
-            }
-            prefs[Keys.DISMISSED_FRESH_RESTORE_PROMPT] = true
-        }
-        return Result.success(backup)
     }
 
     suspend fun setGithubRepo(repo: String) {

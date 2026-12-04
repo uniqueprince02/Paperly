@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,11 +51,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -62,8 +70,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.BuildConfig
 import com.example.model.AppSettings
+import com.example.service.AppUpdaterInstaller
 import com.example.service.UpdateErrorKind
 import com.example.viewmodel.AppUpdateUiState
 import java.io.File
@@ -90,11 +98,13 @@ fun AppUpdatesGlassCard(
     onOpenSignatureMismatchDialog: (File, String) -> Unit,
     onOpenReleaseBrowser: (String) -> Unit,
     onEditGithubRepo: () -> Unit,
-    onOpenWhatsNew: () -> Unit,
-    onOpenBackupSettings: () -> Unit
+    onOpenWhatsNew: () -> Unit
 ) {
+    val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
-    val versionName = BuildConfig.VERSION_NAME.ifBlank { "1.0" }
+    val installedVersion = remember(context) { AppUpdaterInstaller.getInstalledVersion(context) }
+    val versionName = installedVersion.versionName.trim().removePrefix("v").removePrefix("V").ifBlank { "1.0" }
+    val installedVersionCode = installedVersion.versionCode
     val lastCheckedLabel = remember(settings.lastUpdateCheckMs) {
         formatLastCheckedLabel(settings.lastUpdateCheckMs)
     }
@@ -139,11 +149,12 @@ fun AppUpdatesGlassCard(
                             modifier = Modifier.align(Alignment.CenterVertically)
                         ) {
                             Text(
-                                text = "v$versionName (${BuildConfig.VERSION_CODE})",
+                                text = "Installed: v$versionName ($installedVersionCode)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent,
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
@@ -308,8 +319,9 @@ fun AppUpdatesGlassCard(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                val cleanAvailableVersion = updateState.latestVersion.trim().removePrefix("v").removePrefix("V")
                                 Text(
-                                    text = "Update ${updateState.latestVersion} available",
+                                    text = "Update v$cleanAvailableVersion available",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = accent
@@ -343,21 +355,12 @@ fun AppUpdatesGlassCard(
                         }
 
                         if (updateState.releaseNotes.isNotBlank()) {
-                            Surface(
-                                color = if (isDark) Color.Black.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.65f),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    text = updateState.releaseNotes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 132.dp)
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(10.dp)
-                                )
-                            }
+                            ReleaseNotesBox(
+                                notes = updateState.releaseNotes,
+                                versionKey = updateState.latestVersion,
+                                isDark = isDark,
+                                accent = accent
+                            )
                         }
 
                         FlowRow(
@@ -550,12 +553,6 @@ fun AppUpdatesGlassCard(
                                 ) {
                                     Text("How to update")
                                 }
-                                OutlinedButton(
-                                    onClick = onOpenBackupSettings,
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text("Back up settings")
-                                }
                             } else {
                                 Button(
                                     onClick = { onInstallApk(updateState.apkFile) },
@@ -665,14 +662,6 @@ fun AppUpdatesGlassCard(
                             ) {
                                 Text("Retry")
                             }
-                            if (updateState.kind == UpdateErrorKind.SIGNATURE_MISMATCH) {
-                                OutlinedButton(
-                                    onClick = onOpenBackupSettings,
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text("Back up settings")
-                                }
-                            }
                         }
                     }
                 }
@@ -748,9 +737,90 @@ private fun UpdaterToggleRow(
 }
 
 @Composable
+private fun ReleaseNotesBox(
+    notes: String,
+    versionKey: String,
+    isDark: Boolean,
+    accent: Color
+) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val collapsedMax = (screenHeightDp * 0.30f).coerceIn(132f, 240f).dp
+    val expandedMax = (screenHeightDp * 0.56f).coerceIn(240f, 440f).dp
+    var expanded by remember(versionKey, notes) { mutableStateOf(false) }
+    var isOverflowing by remember(versionKey, notes) { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(scrollState.maxValue) {
+        if (scrollState.maxValue > 0) {
+            isOverflowing = true
+        }
+    }
+
+    val containerBg = if (isDark) Color(0xFF161A22) else Color(0xFFF6F7FB)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(
+            color = containerBg,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(
+                1.dp,
+                if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = if (expanded) expandedMax else collapsedMax)
+            ) {
+                Text(
+                    text = notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(10.dp)
+                )
+                if (!expanded && scrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        containerBg.copy(alpha = 0f),
+                                        containerBg
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
+        }
+        if (isOverflowing || expanded) {
+            TextButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_release_notes_toggle")
+            ) {
+                Text(
+                    text = if (expanded) "Show less" else "Show more",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun SignatureMismatchDialog(
     accent: Color,
-    onBackupSettings: () -> Unit,
     onOpenInstallFile: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -788,22 +858,13 @@ fun SignatureMismatchDialog(
                     )
                 }
                 Text(
-                    text = "This update was signed with a different key, so Android cannot update over the current app. You can back up your settings, uninstall Paperly once, and install the new version. After that, all future updates install normally.",
+                    text = "This update was signed with a different key, so Android cannot update over the installed app. Uninstall Paperly once, then install this version. Future updates will install normally.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
-                    onClick = onBackupSettings,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("sig_mismatch_backup_button")
-                ) {
-                    Text("Back up settings")
-                }
-                OutlinedButton(
                     onClick = onOpenInstallFile,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -830,18 +891,15 @@ fun WhatsNewDialog(
     accent: Color,
     onDismiss: () -> Unit
 ) {
+    val cleanVersion = versionName.trim().removePrefix("v").removePrefix("V")
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("What's new in Paperly v$versionName") },
+        title = { Text("What's new in Paperly v$cleanVersion") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "• In-app Download & Update in Settings with resumable downloads, SHA-256 verification, and PackageInstaller support (preserves all settings & files).",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    text = "• Back up & restore your settings, pinned tools, starred items, recent list, and Paperly file counter anytime via Paperly-settings-backup.json.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(

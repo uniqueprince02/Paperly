@@ -17,8 +17,10 @@ android {
     applicationId = "com.aistudio.paperly.k7m2xq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 18
-    versionName = "1.17.0"
+    val ciVersionCode = providers.gradleProperty("PAPERLY_VERSION_CODE").orNull?.toIntOrNull()
+    val ciVersionName = providers.gradleProperty("PAPERLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+    versionCode = ciVersionCode ?: 19
+    versionName = ciVersionName ?: "1.17.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
