@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.paperly.k7m2xq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "1.16.0"
+    versionCode = 18
+    versionName = "1.17.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

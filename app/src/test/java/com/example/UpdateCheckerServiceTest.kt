@@ -134,4 +134,70 @@ class UpdateCheckerServiceTest {
         val noApkJson = """{"tag_name":"v1.14","assets":[{"name":"notes.txt","size":10,"browser_download_url":"https://example.com/notes.txt"}]}"""
         assertNull(UpdateCheckerService.extractApkAssetFromRawJson(noApkJson))
     }
+
+    @Test
+    fun extractApkArchiveSignerDigests_readsV2SigningBlockCertSha256() {
+        val fakeCert = byteArrayOf(0x30, 0x82.toByte(), 0x01, 0x0A, 0x02, 0x01, 0x01, 0x7F)
+        val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fakeCert)
+            .joinToString("") { "%02x".format(it) }
+
+        fun lenPrefixed(bytes: ByteArray): ByteArray {
+            val out = java.nio.ByteBuffer.allocate(4 + bytes.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            out.putInt(bytes.size)
+            out.put(bytes)
+            return out.array()
+        }
+
+        val certsSeq = lenPrefixed(lenPrefixed(fakeCert))
+        val digestsSeq = ByteArray(0)
+        val signedDataContent = lenPrefixed(digestsSeq) + certsSeq
+        val signerBytes = lenPrefixed(lenPrefixed(signedDataContent))
+        val v2SchemeValue = lenPrefixed(signerBytes)
+
+        val pairLen = 4L + v2SchemeValue.size
+        val pairsSize = 8 + pairLen.toInt()
+        val blockSizeFieldValue = pairsSize + 24L // pairs + footer (8 size + 16 magic)
+        val totalSigBlockSize = (8 + blockSizeFieldValue).toInt()
+        val sigBlock = java.nio.ByteBuffer.allocate(totalSigBlockSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        sigBlock.putLong(blockSizeFieldValue)
+        sigBlock.putLong(pairLen)
+        sigBlock.putInt(0x7109871a)
+        sigBlock.put(v2SchemeValue)
+        sigBlock.putLong(blockSizeFieldValue)
+        sigBlock.put("APK Sig Block 42".toByteArray(Charsets.US_ASCII))
+
+        val prefixPadding = ByteArray(16)
+        val cdOffset = prefixPadding.size + totalSigBlockSize
+        val eocd = java.nio.ByteBuffer.allocate(22).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x06054b50)
+            putShort(0)
+            putShort(0)
+            putShort(0)
+            putShort(0)
+            putInt(0)
+            putInt(cdOffset)
+            putShort(0)
+        }.array()
+
+        val tempApk = File.createTempFile("v2_sig_test", ".apk")
+        try {
+            tempApk.writeBytes(prefixPadding + sigBlock.array() + eocd)
+            val digests = UpdateCheckerService.extractApkArchiveSignerDigests(tempApk)
+            assertEquals(setOf(expectedSha), digests)
+        } finally {
+            tempApk.delete()
+        }
+
+        val localBuiltApk = listOf(
+            File(".build-outputs/app-debug.apk"),
+            File("../.build-outputs/app-debug.apk")
+        ).firstOrNull { it.exists() }
+        if (localBuiltApk != null) {
+            val builtDigests = UpdateCheckerService.extractApkArchiveSignerDigests(localBuiltApk)
+            assertTrue(
+                builtDigests.contains("933008b706986f83e4e7f8e0e7e49f012b53774acc65acecd4b9cc769960c12c")
+            )
+        }
+    }
 }

@@ -25,10 +25,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.jar.JarFile
 import kotlin.coroutines.coroutineContext
 
 data class ApkReleaseAsset(
@@ -751,10 +755,10 @@ object UpdateCheckerService {
         }
 
         val pm = context.packageManager
+        @Suppress("DEPRECATION")
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         } else {
-            @Suppress("DEPRECATION")
             PackageManager.GET_SIGNATURES
         }
 
@@ -786,14 +790,18 @@ object UpdateCheckerService {
 
         if (installedInfo != null) {
             val installedCerts = extractSignerDigests(installedInfo)
-            val archiveCerts = extractSignerDigests(archiveInfo)
+            val archiveCerts = extractSignerDigests(archiveInfo).ifEmpty {
+                extractApkArchiveSignerDigests(apkFile)
+            }
             if (installedCerts.isNotEmpty() && archiveCerts.isNotEmpty() &&
                 installedCerts.intersect(archiveCerts).isEmpty()
             ) {
+                val installedShort = installedCerts.first().take(8)
+                val archiveShort = archiveCerts.first().take(8)
                 return ApkCompatibilityResult.SignatureMismatch(
-                    "This update was signed with a different key, so Android cannot update over the current app. " +
-                        "You can back up your settings, uninstall Paperly once, and install the new version. " +
-                        "After that, all future updates install normally."
+                    "This update (key $archiveShort…) was signed with a different key than your installed app (key $installedShort…), so Android cannot update over it. " +
+                        "Back up your settings, uninstall Paperly once, and install the new APK. " +
+                        "After that, updates signed with the same key will install normally."
                 )
             }
 
@@ -813,17 +821,21 @@ object UpdateCheckerService {
     }
 
     fun extractSignerDigests(pkgInfo: PackageInfo): Set<String> {
-        val rawSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = pkgInfo.signingInfo ?: return emptySet()
-            val list = if (signingInfo.hasMultipleSigners()) {
-                signingInfo.apkContentsSigners
-            } else {
-                signingInfo.signingCertificateHistory
+        val rawSignatures = mutableListOf<ByteArray>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo
+            if (signingInfo != null) {
+                val list = if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+                list?.forEach { rawSignatures.add(it.toByteArray()) }
             }
-            list?.map { it.toByteArray() } ?: emptyList()
-        } else {
+        }
+        if (rawSignatures.isEmpty()) {
             @Suppress("DEPRECATION")
-            pkgInfo.signatures?.map { it.toByteArray() } ?: emptyList()
+            pkgInfo.signatures?.forEach { rawSignatures.add(it.toByteArray()) }
         }
 
         if (rawSignatures.isEmpty()) return emptySet()
@@ -832,6 +844,169 @@ object UpdateCheckerService {
             md.reset()
             md.digest(bytes).joinToString("") { "%02x".format(it) }
         }.toSet()
+    }
+
+    /**
+     * Pure-Kotlin fallback for extracting SHA-256 certificate digests directly from an APK file
+     * (APK Signature Scheme v2/v3 signing block, then JAR v1 certificates) when Android's
+     * getPackageArchiveInfo omits signingInfo/signatures.
+     */
+    fun extractApkArchiveSignerDigests(apkFile: File): Set<String> {
+        if (!apkFile.exists() || !apkFile.isFile || apkFile.length() < 22L) return emptySet()
+        val v2OrV3 = runCatching { extractApkSigBlockV2V3CertDigests(apkFile) }.getOrDefault(emptySet())
+        if (v2OrV3.isNotEmpty()) return v2OrV3
+        return runCatching { extractJarV1CertDigests(apkFile) }.getOrDefault(emptySet())
+    }
+
+    private fun extractApkSigBlockV2V3CertDigests(apkFile: File): Set<String> {
+        RandomAccessFile(apkFile, "r").use { raf ->
+            val len = raf.length()
+            if (len < 64L) return emptySet()
+
+            // Locate ZIP End of Central Directory (0x06054b50)
+            val maxSearch = minOf(len, 65557L).toInt()
+            val tail = ByteArray(maxSearch)
+            raf.seek(len - maxSearch)
+            raf.readFully(tail)
+
+            var eocdIdx = -1
+            for (i in maxSearch - 22 downTo 0) {
+                if (tail[i] == 0x50.toByte() &&
+                    tail[i + 1] == 0x4B.toByte() &&
+                    tail[i + 2] == 0x05.toByte() &&
+                    tail[i + 3] == 0x06.toByte()
+                ) {
+                    val commentLen = ((tail[i + 20].toInt() and 0xFF) or
+                        ((tail[i + 21].toInt() and 0xFF) shl 8))
+                    if (i + 22 + commentLen == maxSearch) {
+                        eocdIdx = i
+                        break
+                    }
+                }
+            }
+            if (eocdIdx < 0) return emptySet()
+
+            val cdOffset = ByteBuffer.wrap(tail, eocdIdx + 16, 4)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .int
+                .toLong() and 0xFFFFFFFFL
+            if (cdOffset < 32L || cdOffset > len) return emptySet()
+
+            // Verify "APK Sig Block 42" magic right before Central Directory
+            val footer = ByteArray(24)
+            raf.seek(cdOffset - 24L)
+            raf.readFully(footer)
+            val magic = "APK Sig Block 42".toByteArray(Charsets.US_ASCII)
+            for (m in magic.indices) {
+                if (footer[8 + m] != magic[m]) return emptySet()
+            }
+            val blockSizeFooter = ByteBuffer.wrap(footer, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+            if (blockSizeFooter < 24L || blockSizeFooter > cdOffset - 8L) return emptySet()
+
+            val blockStart = cdOffset - 8L - blockSizeFooter
+            val totalBlockBytes = (cdOffset - blockStart).toInt()
+            if (totalBlockBytes <= 32 || totalBlockBytes > 4 * 1024 * 1024) return emptySet()
+
+            val blockBuf = ByteArray(totalBlockBytes)
+            raf.seek(blockStart)
+            raf.readFully(blockBuf)
+            val bb = ByteBuffer.wrap(blockBuf).order(ByteOrder.LITTLE_ENDIAN)
+            val blockSizeHeader = bb.long
+            if (blockSizeHeader != blockSizeFooter) return emptySet()
+
+            val pairsEnd = totalBlockBytes - 24
+            val digests = linkedSetOf<String>()
+            val md = MessageDigest.getInstance("SHA-256")
+
+            while (bb.position() + 12 <= pairsEnd) {
+                val pairLen = bb.long
+                if (pairLen < 4L || bb.position() + pairLen > pairsEnd) break
+                val id = bb.int
+                val valueLen = (pairLen - 4L).toInt()
+                val valueStart = bb.position()
+                if (id == 0x7109871a || id == 0xf05368c0.toInt() || id == 0x1b93ad61) {
+                    val valueSlice = ByteBuffer.wrap(blockBuf, valueStart, valueLen).order(ByteOrder.LITTLE_ENDIAN)
+                    parseV2V3SignersCertificates(valueSlice, md, digests)
+                }
+                bb.position(valueStart + valueLen)
+            }
+            return digests
+        }
+    }
+
+    private fun parseV2V3SignersCertificates(
+        schemeBlock: ByteBuffer,
+        md: MessageDigest,
+        outDigests: MutableSet<String>
+    ) {
+        if (schemeBlock.remaining() < 4) return
+        val signersLen = schemeBlock.int
+        if (signersLen <= 0 || signersLen > schemeBlock.remaining()) return
+        val signersEnd = schemeBlock.position() + signersLen
+
+        while (schemeBlock.position() + 4 <= signersEnd) {
+            val signerLen = schemeBlock.int
+            if (signerLen <= 0 || schemeBlock.position() + signerLen > signersEnd) break
+            val signerEnd = schemeBlock.position() + signerLen
+
+            // signed-data length-prefixed block is first inside signer
+            if (schemeBlock.position() + 4 <= signerEnd) {
+                val signedDataLen = schemeBlock.int
+                if (signedDataLen > 0 && schemeBlock.position() + signedDataLen <= signerEnd) {
+                    val signedDataStart = schemeBlock.position()
+                    // Skip digests length-prefixed sequence
+                    if (schemeBlock.remaining() >= 4) {
+                        val digestsLen = schemeBlock.int
+                        if (digestsLen >= 0 && schemeBlock.position() + digestsLen <= signedDataStart + signedDataLen) {
+                            schemeBlock.position(schemeBlock.position() + digestsLen)
+                            // Read certificates length-prefixed sequence
+                            if (schemeBlock.position() + 4 <= signedDataStart + signedDataLen) {
+                                val certsLen = schemeBlock.int
+                                val certsEnd = schemeBlock.position() + certsLen
+                                if (certsLen > 0 && certsEnd <= signedDataStart + signedDataLen) {
+                                    while (schemeBlock.position() + 4 <= certsEnd) {
+                                        val certLen = schemeBlock.int
+                                        if (certLen <= 0 || schemeBlock.position() + certLen > certsEnd) break
+                                        val certBytes = ByteArray(certLen)
+                                        schemeBlock.get(certBytes)
+                                        md.reset()
+                                        outDigests.add(md.digest(certBytes).joinToString("") { "%02x".format(it) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            schemeBlock.position(signerEnd)
+        }
+    }
+
+    private fun extractJarV1CertDigests(apkFile: File): Set<String> {
+        val digests = linkedSetOf<String>()
+        val md = MessageDigest.getInstance("SHA-256")
+        JarFile(apkFile, true).use { jar ->
+            val entries = jar.entries()
+            val buf = ByteArray(8192)
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory || entry.name.startsWith("META-INF/")) continue
+                jar.getInputStream(entry).use { stream ->
+                    while (stream.read(buf) != -1) {
+                        // reading exhausts stream so JarFile populates entry.certificates
+                    }
+                }
+                val certs = entry.certificates
+                if (!certs.isNullOrEmpty()) {
+                    certs.forEach { cert ->
+                        md.reset()
+                        digests.add(md.digest(cert.encoded).joinToString("") { "%02x".format(it) })
+                    }
+                    break
+                }
+            }
+        }
+        return digests
     }
 
     fun isRemoteVersionHigher(
