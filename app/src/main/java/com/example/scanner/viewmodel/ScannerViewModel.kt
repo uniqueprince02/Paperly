@@ -17,10 +17,10 @@ import com.example.scanner.filters.DocumentFilterEngine
 import com.example.scanner.model.AspectPreset
 import com.example.scanner.model.CameraAccessState
 import com.example.scanner.model.CameraGuidance
+import com.example.scanner.model.CropState
 import com.example.scanner.model.ExportedScanResult
 import com.example.scanner.model.PreviewCropDraft
 import com.example.scanner.model.ScanCategoryMode
-import com.example.scanner.model.ScanCorner
 import com.example.scanner.model.ScanExportFormat
 import com.example.scanner.model.ScanExportOptions
 import com.example.scanner.model.ScanFilterParams
@@ -32,6 +32,7 @@ import com.example.scanner.model.ScannerStep
 import com.example.scanner.perspective.PerspectiveTransformEngine
 import com.example.service.FileHelperService
 import com.example.service.OcrService
+import com.example.ui.components.MessageType
 import com.example.watermark.PaperlyWatermarkRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +106,11 @@ data class ScannerUiState(
         get() = pages.isNotEmpty() || cropDraft != null
 }
 
+data class ScannerToastEvent(
+    val message: String,
+    val type: MessageType = MessageType.INFO
+)
+
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val fileHelper = FileHelperService(application)
@@ -127,10 +133,15 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     )
     val state: StateFlow<ScannerUiState> = _state.asStateFlow()
 
+    // Dedicated high-frequency crop state flow in image pixel coordinates so pointer moves
+    // redraw only the Canvas without recomposing the rest of ScannerCropStepScreen.
+    private val _cropState = MutableStateFlow<CropState?>(null)
+    val cropState: StateFlow<CropState?> = _cropState.asStateFlow()
+
     private val _autoCaptureTrigger = Channel<Unit>(Channel.CONFLATED)
     val autoCaptureTrigger = _autoCaptureTrigger.receiveAsFlow()
 
-    private val _toast = Channel<String>(Channel.BUFFERED)
+    private val _toast = Channel<ScannerToastEvent>(Channel.BUFFERED)
     val toast = _toast.receiveAsFlow()
 
     private val isAnalyzingFrame = AtomicBoolean(false)
@@ -219,10 +230,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             detectedObjectType = if (enabled) (curMode.forcedType ?: ScanObjectType.UNKNOWN) else ScanObjectType.UNKNOWN,
             guidance = if (enabled) CameraGuidance.PLACE_DOC else CameraGuidance.PRO_SCAN_OFF
         )
-        _toast.trySend(
-            if (enabled) "Pro Scan On: auto edge detect & type ID active"
-            else "Pro Scan Off: manual full-frame capture"
-        )
     }
 
     fun setScanCategoryMode(mode: ScanCategoryMode) {
@@ -247,7 +254,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     fun toggleBatchMode() {
         val next = !_state.value.batchModeEnabled
         _state.value = _state.value.copy(batchModeEnabled = next)
-        _toast.trySend(if (next) "Batch mode on: captures go straight to your stack" else "Single-page review mode")
     }
 
     fun setZoomRatio(zoom: Float) {
@@ -437,7 +443,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             } catch (_: CancellationException) {
                 // Cancelled
             } catch (e: Exception) {
-                _toast.trySend(e.message ?: "Failed to import gallery images.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Failed to import gallery images.", MessageType.ERROR))
             } finally {
                 _state.value = _state.value.copy(isBusy = false)
             }
@@ -466,6 +472,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             val page = buildProcessedPage(
                 rawFile = rawFile,
                 quad = quad,
+                lastAutoOrFullQuad = quad,
                 aspectPreset = preset,
                 detectedObjectType = objType,
                 rotationDegrees = 0,
@@ -477,10 +484,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 selectedPageIndex = nextPages.lastIndex,
                 isBusy = false
             )
-            _toast.trySend("Page ${nextPages.size} (${objType.label}) added to batch")
         } catch (e: Exception) {
             _state.value = _state.value.copy(isBusy = false)
-            _toast.trySend(e.message ?: "Could not process captured page.")
+            _toast.trySend(ScannerToastEvent(e.message ?: "Could not process captured page.", MessageType.ERROR))
         }
     }
 
@@ -517,6 +523,16 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 AspectPreset.AUTO
             }
 
+            val initialCropState = CropState.fromNormalizedQuad(
+                quad = detectedQuad,
+                imageWidthPx = previewBmp.width.toFloat(),
+                imageHeightPx = previewBmp.height.toFloat(),
+                userEdited = false,
+                aspectLocked = false,
+                fixedRatioWidthOverHeight = initialPreset.ratioWidthOverHeight
+            )
+            _cropState.value = initialCropState
+
             _state.value = _state.value.copy(
                 isBusy = false,
                 step = ScannerStep.CROP_REVIEW,
@@ -526,15 +542,20 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     rawFile = rawFile,
                     previewBitmap = previewBmp,
                     quad = detectedQuad,
+                    cropState = initialCropState,
+                    lastAutoOrFullQuad = detectedQuad,
                     rotationDegrees = 0,
                     aspectPreset = initialPreset,
+                    aspectLocked = false,
+                    userEdited = false,
+                    cropResetRevision = 0,
                     detectedObjectType = initialType,
                     objectConfidence = initialConf,
                     editingPageId = null
                 )
             )
 
-            // Asynchronous fast OCR cue check (refines Book / ID Card / Receipt when Auto ID is on)
+            // Asynchronous fast OCR cue check (refines label only when user hasn't dragged/edited; never moves corners)
             if (smartEnabled && forcedType == null && detectedQuad != ScanQuad.FULL) {
                 viewModelScope.launch(Dispatchers.Default) {
                     val croppedForOcr = runCatching {
@@ -548,7 +569,13 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     if (txt.isNotBlank()) {
                         val refined = DocumentEdgeDetector.refineTypeWithOcrText(initialType, txt)
                         val curDraft = _state.value.cropDraft
-                        if (curDraft != null && curDraft.rawFile == rawFile && refined != curDraft.detectedObjectType) {
+                        val activeCrop = _cropState.value
+                        val hasUserEdited = curDraft?.userEdited == true || activeCrop?.userEdited == true
+                        if (curDraft != null &&
+                            curDraft.rawFile == rawFile &&
+                            !hasUserEdited &&
+                            refined != curDraft.detectedObjectType
+                        ) {
                             val refinedPreset = if (refined == ScanObjectType.ID_CARD && curDraft.aspectPreset == AspectPreset.AUTO) {
                                 AspectPreset.ID_CARD
                             } else curDraft.aspectPreset
@@ -565,7 +592,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             }
         } catch (e: Exception) {
             _state.value = _state.value.copy(isBusy = false)
-            _toast.trySend(e.message ?: "Failed to inspect captured image.")
+            _toast.trySend(ScannerToastEvent(e.message ?: "Failed to inspect captured image.", MessageType.ERROR))
         }
     }
 
@@ -584,6 +611,16 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     page.rotationDegrees,
                     1440
                 )
+                val lastRefQuad = page.lastAutoOrFullQuad ?: page.quad
+                val restoredCropState = CropState.fromNormalizedQuad(
+                    quad = page.quad,
+                    imageWidthPx = previewBmp.width.toFloat(),
+                    imageHeightPx = previewBmp.height.toFloat(),
+                    userEdited = true,
+                    aspectLocked = false,
+                    fixedRatioWidthOverHeight = page.aspectPreset.ratioWidthOverHeight
+                )
+                _cropState.value = restoredCropState
                 _state.value = _state.value.copy(
                     isBusy = false,
                     step = ScannerStep.CROP_REVIEW,
@@ -593,69 +630,128 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                         rawFile = page.rawFile,
                         previewBitmap = previewBmp,
                         quad = page.quad,
+                        cropState = restoredCropState,
+                        lastAutoOrFullQuad = lastRefQuad,
                         rotationDegrees = page.rotationDegrees,
                         aspectPreset = page.aspectPreset,
+                        aspectLocked = false,
+                        userEdited = true,
+                        cropResetRevision = 0,
                         detectedObjectType = page.detectedObjectType,
                         editingPageId = page.id
                     )
                 )
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isBusy = false)
-                _toast.trySend(e.message ?: "Unable to re-open page crop.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Unable to re-open page crop.", MessageType.ERROR))
             }
         }
     }
 
-    fun updateCropCorner(cornerIndex: Int, newNorm: ScanCorner, snapToEdge: Boolean = false) {
-        val draft = _state.value.cropDraft ?: return
-        val bmp = draft.previewBitmap
-        val clamped = ScanCorner(newNorm.x.coerceIn(0f, 1f), newNorm.y.coerceIn(0f, 1f))
-        val q = draft.quad
-        val updatedQuad = when (cornerIndex) {
-            0 -> q.copy(topLeft = clamped)
-            1 -> q.copy(topRight = clamped)
-            2 -> q.copy(bottomRight = clamped)
-            else -> q.copy(bottomLeft = clamped)
-        }
-        _state.value = _state.value.copy(cropDraft = draft.copy(quad = updatedQuad))
+    /**
+     * Called on every drag delta (60fps) — updates single-source CropState in image coordinates
+     * without triggering whole-screen recomposition.
+     */
+    fun updateCropStateDuringDrag(updated: CropState) {
+        _cropState.value = updated
+    }
 
-        if (snapToEdge && bmp != null) {
-            viewModelScope.launch {
-                val snapped = edgeDetector.snapCornerToStrongestEdge(bmp, clamped.x, clamped.y)
-                val latest = _state.value.cropDraft ?: return@launch
-                val lq = latest.quad
-                val finalQuad = when (cornerIndex) {
-                    0 -> lq.copy(topLeft = snapped)
-                    1 -> lq.copy(topRight = snapped)
-                    2 -> lq.copy(bottomRight = snapped)
-                    else -> lq.copy(bottomLeft = snapped)
-                }
-                _state.value = _state.value.copy(cropDraft = latest.copy(quad = finalQuad))
-                if (_state.value.showWarpedPreviewInCrop) refreshLiveWarpedCropPreview()
-            }
-        } else if (_state.value.showWarpedPreviewInCrop) {
+    /**
+     * Commits current image-coordinate CropState into CropDraft when gesture ends or before export/preview.
+     * Never snaps or overrides manual placement.
+     */
+    fun commitCropState(finalState: CropState? = _cropState.value) {
+        val draft = _state.value.cropDraft ?: return
+        val resolved = finalState ?: return
+        _cropState.value = resolved
+        _state.value = _state.value.copy(
+            cropDraft = draft.copy(
+                cropState = resolved,
+                quad = resolved.toNormalizedQuad(),
+                userEdited = resolved.userEdited,
+                aspectLocked = resolved.aspectLocked
+            )
+        )
+        if (_state.value.showWarpedPreviewInCrop) {
             refreshLiveWarpedCropPreview()
         }
     }
 
     fun setCropAspectPreset(preset: AspectPreset) {
         val draft = _state.value.cropDraft ?: return
-        _state.value = _state.value.copy(cropDraft = draft.copy(aspectPreset = preset))
+        val currentCrop = _cropState.value ?: draft.cropState
+        val shouldUnlock = preset == AspectPreset.AUTO
+        val nextLocked = if (shouldUnlock) false else draft.aspectLocked
+        val nextCrop = currentCrop?.let {
+            if (shouldUnlock) {
+                it.withAspectLock(locked = false, ratioWidthOverHeight = null)
+            } else if (nextLocked) {
+                it.withAspectLock(locked = true, ratioWidthOverHeight = preset.ratioWidthOverHeight)
+            } else {
+                // Output aspect preset only constrains output sizing unless user explicitly locked handles
+                it.copy(aspectLocked = false, fixedRatioWidthOverHeight = preset.ratioWidthOverHeight)
+            }
+        }
+        if (nextCrop != null) _cropState.value = nextCrop
+        _state.value = _state.value.copy(
+            cropDraft = draft.copy(
+                aspectPreset = preset,
+                aspectLocked = nextLocked,
+                cropState = nextCrop,
+                quad = nextCrop?.toNormalizedQuad() ?: draft.quad,
+                userEdited = nextCrop?.userEdited ?: draft.userEdited,
+                cropResetRevision = if (nextLocked && !shouldUnlock) draft.cropResetRevision + 1 else draft.cropResetRevision
+            )
+        )
+        if (_state.value.showWarpedPreviewInCrop) refreshLiveWarpedCropPreview()
+    }
+
+    fun toggleAspectLock() {
+        val draft = _state.value.cropDraft ?: return
+        val currentCrop = _cropState.value ?: draft.cropState ?: return
+        val targetLocked = !draft.aspectLocked
+        val ratio = if (targetLocked) {
+            draft.aspectPreset.ratioWidthOverHeight ?: run {
+                val pts = currentCrop.corners()
+                val w = (pts.maxOf { it.x } - pts.minOf { it.x }).coerceAtLeast(1f)
+                val h = (pts.maxOf { it.y } - pts.minOf { it.y }).coerceAtLeast(1f)
+                w / h
+            }
+        } else {
+            draft.aspectPreset.ratioWidthOverHeight
+        }
+        val nextCrop = currentCrop.withAspectLock(locked = targetLocked, ratioWidthOverHeight = ratio)
+        _cropState.value = nextCrop
+        _state.value = _state.value.copy(
+            cropDraft = draft.copy(
+                aspectLocked = targetLocked,
+                cropState = nextCrop,
+                quad = nextCrop.toNormalizedQuad(),
+                userEdited = nextCrop.userEdited,
+                cropResetRevision = draft.cropResetRevision + 1
+            )
+        )
         if (_state.value.showWarpedPreviewInCrop) refreshLiveWarpedCropPreview()
     }
 
     fun setCropObjectType(objectType: ScanObjectType) {
         val draft = _state.value.cropDraft ?: return
+        val currentCrop = _cropState.value ?: draft.cropState
         val nextPreset = when (objectType) {
             ScanObjectType.ID_CARD -> AspectPreset.ID_CARD
             ScanObjectType.BUSINESS_CARD -> AspectPreset.BUSINESS_CARD
             ScanObjectType.RECEIPT -> AspectPreset.RECEIPT
             else -> draft.aspectPreset
         }
+        val nextCrop = currentCrop?.copy(fixedRatioWidthOverHeight = nextPreset.ratioWidthOverHeight)
+        if (nextCrop != null) _cropState.value = nextCrop
         _state.value = _state.value.copy(
             cropDraft = draft.copy(
                 detectedObjectType = objectType,
                 aspectPreset = nextPreset,
+                cropState = nextCrop,
+                quad = nextCrop?.toNormalizedQuad() ?: draft.quad,
+                userEdited = nextCrop?.userEdited ?: draft.userEdited,
                 objectConfidence = 1f
             )
         )
@@ -669,17 +765,29 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             val forcedType = _state.value.scanCategoryMode.forcedType
             val res = edgeDetector.detectFromBitmap(bmp, forcedType = forcedType)
             val newQuad = res.quad ?: ScanQuad.DEFAULT_INSET
+            val nextCrop = CropState.fromNormalizedQuad(
+                quad = newQuad,
+                imageWidthPx = bmp.width.toFloat(),
+                imageHeightPx = bmp.height.toFloat(),
+                userEdited = false,
+                aspectLocked = false,
+                fixedRatioWidthOverHeight = draft.aspectPreset.ratioWidthOverHeight
+            )
+            _cropState.value = nextCrop
             _state.value = _state.value.copy(
                 cropDraft = draft.copy(
                     quad = newQuad,
+                    cropState = nextCrop,
+                    lastAutoOrFullQuad = newQuad,
+                    aspectLocked = false,
+                    userEdited = false,
+                    cropResetRevision = draft.cropResetRevision + 1,
                     detectedObjectType = if (res.quad != null) res.objectType else draft.detectedObjectType,
                     objectConfidence = res.objectConfidence
                 )
             )
             if (res.quad == null) {
-                _toast.trySend("No sharp edge found — drag corners manually")
-            } else {
-                _toast.trySend("${res.objectType.label} edges detected")
+                _toast.trySend(ScannerToastEvent("No sharp edge found — drag corners manually", MessageType.INFO))
             }
             if (_state.value.showWarpedPreviewInCrop) refreshLiveWarpedCropPreview()
         }
@@ -687,21 +795,84 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun setCropFullImage() {
         val draft = _state.value.cropDraft ?: return
-        _state.value = _state.value.copy(cropDraft = draft.copy(quad = ScanQuad.FULL))
+        val bmp = draft.previewBitmap
+        val nextCrop = if (bmp != null) {
+            CropState.fromNormalizedQuad(
+                quad = ScanQuad.FULL,
+                imageWidthPx = bmp.width.toFloat(),
+                imageHeightPx = bmp.height.toFloat(),
+                userEdited = false,
+                aspectLocked = false,
+                fixedRatioWidthOverHeight = draft.aspectPreset.ratioWidthOverHeight
+            )
+        } else null
+        if (nextCrop != null) _cropState.value = nextCrop
+        _state.value = _state.value.copy(
+            cropDraft = draft.copy(
+                quad = ScanQuad.FULL,
+                cropState = nextCrop,
+                lastAutoOrFullQuad = ScanQuad.FULL,
+                aspectLocked = false,
+                userEdited = false,
+                cropResetRevision = draft.cropResetRevision + 1
+            )
+        )
+        if (_state.value.showWarpedPreviewInCrop) refreshLiveWarpedCropPreview()
+    }
+
+    fun resetCropToLastAutoOrFull() {
+        val draft = _state.value.cropDraft ?: return
+        val bmp = draft.previewBitmap
+        val targetQuad = draft.lastAutoOrFullQuad
+        val nextCrop = if (bmp != null) {
+            CropState.fromNormalizedQuad(
+                quad = targetQuad,
+                imageWidthPx = bmp.width.toFloat(),
+                imageHeightPx = bmp.height.toFloat(),
+                userEdited = false,
+                aspectLocked = false,
+                fixedRatioWidthOverHeight = draft.aspectPreset.ratioWidthOverHeight
+            )
+        } else null
+        if (nextCrop != null) _cropState.value = nextCrop
+        _state.value = _state.value.copy(
+            cropDraft = draft.copy(
+                quad = targetQuad,
+                cropState = nextCrop,
+                aspectLocked = false,
+                userEdited = false,
+                cropResetRevision = draft.cropResetRevision + 1
+            )
+        )
         if (_state.value.showWarpedPreviewInCrop) refreshLiveWarpedCropPreview()
     }
 
     fun rotateCropDraft90Cw() {
         val draft = _state.value.cropDraft ?: return
+        val activeCrop = _cropState.value ?: draft.cropState
         viewModelScope.launch {
             val nextRot = (draft.rotationDegrees + 90) % 360
             val nextBmp = perspectiveEngine.loadOrientedBitmap(draft.rawFile, nextRot, 1440)
-            val nextQuad = perspectiveEngine.rotateQuad90Cw(draft.quad)
+            val rotatedRefQuad = perspectiveEngine.rotateQuad90Cw(draft.lastAutoOrFullQuad)
+            val rotatedQuad = activeCrop?.toNormalizedQuad()?.let { perspectiveEngine.rotateQuad90Cw(it) }
+                ?: perspectiveEngine.rotateQuad90Cw(draft.quad)
+            val nextCrop = CropState.fromNormalizedQuad(
+                quad = rotatedQuad,
+                imageWidthPx = nextBmp.width.toFloat(),
+                imageHeightPx = nextBmp.height.toFloat(),
+                userEdited = activeCrop?.userEdited ?: draft.userEdited,
+                aspectLocked = activeCrop?.aspectLocked ?: draft.aspectLocked,
+                fixedRatioWidthOverHeight = draft.aspectPreset.ratioWidthOverHeight
+            )
+            _cropState.value = nextCrop
             _state.value = _state.value.copy(
                 cropDraft = draft.copy(
                     previewBitmap = nextBmp,
                     rotationDegrees = nextRot,
-                    quad = nextQuad
+                    quad = rotatedQuad,
+                    cropState = nextCrop,
+                    lastAutoOrFullQuad = rotatedRefQuad,
+                    cropResetRevision = draft.cropResetRevision + 1
                 )
             )
             if (_state.value.showWarpedPreviewInCrop) refreshLiveWarpedCropPreview()
@@ -709,6 +880,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleCropWarpedPreview() {
+        commitCropState()
         val next = !_state.value.showWarpedPreviewInCrop
         _state.value = _state.value.copy(showWarpedPreviewInCrop = next)
         if (next) refreshLiveWarpedCropPreview()
@@ -717,11 +889,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private fun refreshLiveWarpedCropPreview() {
         val draft = _state.value.cropDraft ?: return
         val src = draft.previewBitmap ?: return
+        val liveQuad = _cropState.value?.toNormalizedQuad() ?: draft.quad
         cropPreviewJob?.cancel()
         cropPreviewJob = viewModelScope.launch {
             val warped = perspectiveEngine.warpPerspective(
                 sourceBitmap = src,
-                quad = draft.quad,
+                quad = liveQuad,
                 aspectPreset = draft.aspectPreset,
                 maxOutputLongSide = 960
             )
@@ -734,6 +907,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         if (draft?.editingPageId == null) {
             draft?.rawFile?.delete()
         }
+        _cropState.value = null
         _state.value = _state.value.copy(
             cropDraft = null,
             cropLiveWarpedBitmap = null,
@@ -743,7 +917,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun confirmCropAndProceedToEnhance() {
+        commitCropState()
         val draft = _state.value.cropDraft ?: return
+        val finalQuad = _cropState.value?.toNormalizedQuad() ?: draft.quad
         cancelActiveTask()
         activeTaskJob = viewModelScope.launch {
             _state.value = _state.value.copy(
@@ -760,7 +936,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
                 val built = buildProcessedPage(
                     rawFile = draft.rawFile,
-                    quad = draft.quad,
+                    quad = finalQuad,
+                    lastAutoOrFullQuad = draft.lastAutoOrFullQuad,
                     aspectPreset = draft.aspectPreset,
                     detectedObjectType = draft.detectedObjectType,
                     rotationDegrees = draft.rotationDegrees,
@@ -775,6 +952,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val newSelectedIdx = if (existingIdx >= 0) existingIdx else newPages.lastIndex
 
+                _cropState.value = null
                 _state.value = _state.value.copy(
                     isBusy = false,
                     pages = newPages,
@@ -789,7 +967,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 _state.value = _state.value.copy(isBusy = false)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isBusy = false)
-                _toast.trySend(e.message ?: "Perspective correction failed.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Perspective correction failed.", MessageType.ERROR))
             }
         }
     }
@@ -797,6 +975,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun buildProcessedPage(
         rawFile: File,
         quad: ScanQuad,
+        lastAutoOrFullQuad: ScanQuad? = quad,
         aspectPreset: AspectPreset,
         detectedObjectType: ScanObjectType = ScanObjectType.UNKNOWN,
         rotationDegrees: Int,
@@ -838,6 +1017,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             id = existingId ?: UUID.randomUUID().toString(),
             rawFile = rawFile,
             quad = quad,
+            lastAutoOrFullQuad = lastAutoOrFullQuad ?: quad,
             aspectPreset = aspectPreset,
             detectedObjectType = detectedObjectType,
             rotationDegrees = rotationDegrees,
@@ -870,9 +1050,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val nextRot = (page.rotationDegrees + 90) % 360
                 val nextQuad = perspectiveEngine.rotateQuad90Cw(page.quad)
+                val nextRef = page.lastAutoOrFullQuad?.let { perspectiveEngine.rotateQuad90Cw(it) }
                 val updated = buildProcessedPage(
                     rawFile = page.rawFile,
                     quad = nextQuad,
+                    lastAutoOrFullQuad = nextRef,
                     aspectPreset = page.aspectPreset,
                     detectedObjectType = page.detectedObjectType,
                     rotationDegrees = nextRot,
@@ -884,7 +1066,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 loadEnhancePreviewsForSelectedPage()
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isBusy = false)
-                _toast.trySend(e.message ?: "Rotation failed.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Rotation failed.", MessageType.ERROR))
             }
         }
     }
@@ -980,7 +1162,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 _state.value = _state.value.copy(isApplyingFilter = false)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isApplyingFilter = false)
-                _toast.trySend(e.message ?: "Filter failed.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Filter failed.", MessageType.ERROR))
             }
         }
     }
@@ -990,7 +1172,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         val targetParams = current.filterParams
         val allPages = _state.value.pages
         if (allPages.size <= 1) {
-            _toast.trySend("Filter applied!")
             return
         }
         cancelActiveTask()
@@ -1010,6 +1191,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     buildProcessedPage(
                         rawFile = p.rawFile,
                         quad = p.quad,
+                        lastAutoOrFullQuad = p.lastAutoOrFullQuad,
                         aspectPreset = p.aspectPreset,
                         detectedObjectType = p.detectedObjectType,
                         rotationDegrees = p.rotationDegrees,
@@ -1019,12 +1201,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _state.value = _state.value.copy(isBusy = false, pages = updated)
                 loadEnhancePreviewsForSelectedPage()
-                _toast.trySend("Applied ${targetParams.filterType.label} to all ${updated.size} pages")
             } catch (_: CancellationException) {
                 _state.value = _state.value.copy(isBusy = false)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isBusy = false)
-                _toast.trySend(e.message ?: "Failed applying filter to all pages.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Failed applying filter to all pages.", MessageType.ERROR))
             }
         }
     }
@@ -1074,7 +1255,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     fun runExport(onReady: ((ExportedScanResult) -> Unit)? = null) {
         val pages = _state.value.pages
         if (pages.isEmpty()) {
-            _toast.trySend("Scan at least one page first.")
+            _toast.trySend(ScannerToastEvent("Scan at least one page first.", MessageType.ERROR))
             return
         }
         cancelActiveTask()
@@ -1103,10 +1284,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 onReady?.invoke(res)
             } catch (_: CancellationException) {
                 _state.value = _state.value.copy(isBusy = false)
-                _toast.trySend("Export cancelled")
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isBusy = false)
-                _toast.trySend(e.message ?: "Export failed.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Export failed.", MessageType.ERROR))
             }
         }
     }
@@ -1163,7 +1343,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 _state.value = _state.value.copy(isBusy = false)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(isBusy = false)
-                _toast.trySend(e.message ?: "Failed preparing images.")
+                _toast.trySend(ScannerToastEvent(e.message ?: "Failed preparing images.", MessageType.ERROR))
             }
         }
     }
@@ -1194,6 +1374,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         edgeDetector.resetTracking()
         sessionDir.listFiles()?.forEach { it.delete() }
         val currentWm = _state.value.exportOptions.applyWatermark
+        _cropState.value = null
         _state.value = ScannerUiState(
             exportOptions = ScanExportOptions(
                 fileName = exportEngine.defaultScanTitle(),

@@ -759,7 +759,8 @@ class DocxService {
     suspend fun renderDocxToHtmlDocument(
         file: File,
         mediaDir: File,
-        fitLandscape: Boolean = false
+        fitLandscape: Boolean = false,
+        editable: Boolean = false
     ): DocxRenderedHtml = withContext(Dispatchers.IO) {
         val entries = mutableMapOf<String, ByteArray>()
         ZipInputStream(FileInputStream(file)).use { zis ->
@@ -792,7 +793,7 @@ class DocxService {
 
         val doc = parseDom(docXml)
         val body = findFirstChild(doc.documentElement, "w:body")
-            ?: return@withContext renderBlocksToHtmlDocument(readDocx(file, mediaDir), fitLandscape)
+            ?: return@withContext renderBlocksToHtmlDocument(readDocx(file, mediaDir), fitLandscape, editable)
 
         val sectPr = findLastChild(body, "w:sectPr")
         val pgSzEl = sectPr?.let { findFirstChild(it, "w:pgSz") }
@@ -808,7 +809,9 @@ class DocxService {
         val ctx = DocxHtmlRenderContext(
             relsMap = relsMap,
             stylesMap = stylesMap,
-            numberingMap = numberingMap
+            numberingMap = numberingMap,
+            nodeIndex = DocxOoxmlEditor.indexBodyElements(body),
+            editable = editable
         )
 
         val pageBodies = renderBodyPages(body, ctx)
@@ -823,7 +826,8 @@ class DocxService {
             defaultFontPt = ctx.defaultFontPt,
             defaultColorHex = ctx.defaultColorHex,
             defaultFontFamilyCss = ctx.defaultFontCss,
-            fitLandscape = fitLandscape
+            fitLandscape = fitLandscape,
+            editable = editable
         )
 
         val pageWidthPx = (pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
@@ -839,7 +843,8 @@ class DocxService {
 
     fun renderBlocksToHtmlDocument(
         blocks: List<RichBlock>,
-        fitLandscape: Boolean = false
+        fitLandscape: Boolean = false,
+        editable: Boolean = false
     ): DocxRenderedHtml {
         var hasLocalImages = false
         val bodyHtml = buildString {
@@ -913,7 +918,8 @@ class DocxService {
             defaultFontPt = 11f,
             defaultColorHex = "#1F1A17",
             defaultFontFamilyCss = "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,sans-serif",
-            fitLandscape = fitLandscape
+            fitLandscape = fitLandscape,
+            editable = editable
         )
         val pageWidthPx = (595f * 96f / 72f).roundToInt().coerceAtLeast(480)
         return DocxRenderedHtml(
@@ -937,7 +943,8 @@ class DocxService {
         defaultFontPt: Float,
         defaultColorHex: String,
         defaultFontFamilyCss: String,
-        fitLandscape: Boolean
+        fitLandscape: Boolean,
+        editable: Boolean = false
     ): String {
         val pageWidthPx = (pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
         val pageHeightPx = (pageHeightPt * 96f / 72f).roundToInt().coerceAtLeast(640)
@@ -986,10 +993,14 @@ class DocxService {
             append("table{border-collapse:collapse;width:100%;table-layout:fixed;margin:0;}")
             append("td{vertical-align:top;overflow-wrap:anywhere;word-break:break-word;}")
             append(".li-row{display:flex;align-items:flex-start;margin:0 0 2.5pt 0;line-height:1.35;}")
-            append(".li-marker{flex:0 0 auto;min-width:14pt;display:inline-block;}")
+            append(".li-marker{flex:0 0 auto;min-width:14pt;display:inline-block;user-select:none;}")
             append(".li-body{flex:1 1 auto;min-width:0;}")
             append("a{color:#1B5E9E;text-decoration:underline;}")
             append("img{max-width:100%;height:auto;vertical-align:middle;}")
+            if (editable) {
+                append("[data-p-id]{cursor:text;min-height:1.2em;outline:none;transition:background-color 120ms ease;}")
+                append("[data-p-id]:focus{box-shadow:inset 2.5px 0 0 #C4501B;background-color:rgba(196,80,27,0.03);border-radius:2px;}")
+            }
             append("</style></head><body><div class=\"page-wrap\">")
             for (pageContent in pageBodies.ifEmpty { listOf("") }) {
                 append("<div class=\"docx-page\">")
@@ -1002,7 +1013,11 @@ class DocxService {
                 append(pageContent)
                 append("</div>")
             }
-            append("</div></body></html>")
+            append("</div>")
+            if (editable) {
+                append(buildWysiwygEditorScript(defaultFontPt, defaultColorHex))
+            }
+            append("</body></html>")
         }
     }
 
@@ -1038,7 +1053,9 @@ class DocxService {
         val relsMap: Map<String, DocxRel>,
         val stylesMap: Map<String, DocxStyleDef>,
         val numberingMap: DocxNumberingDef,
-        val listCounters: MutableMap<String, Int> = mutableMapOf()
+        val listCounters: MutableMap<String, Int> = mutableMapOf(),
+        val nodeIndex: OoxmlBodyIndex? = null,
+        val editable: Boolean = false
     ) {
         val defaultFontPt: Float = stylesMap["__docDefault__"]?.fontSizePt ?: 11f
         val defaultColorHex: String = stylesMap["__docDefault__"]?.colorHex ?: "#1F1A17"
@@ -1536,7 +1553,11 @@ class DocxService {
             if (leftB != null) append("border-left:$leftB;padding-left:6pt;")
         }
 
-        if (!numId.isNullOrBlank() && numId != "0" && runsHtml.isNotBlank()) {
+        val pId = ctx.nodeIndex?.paragraphIds?.get(p)
+        val idAttr = pId?.let { " data-p-id=\"$it\"" }.orEmpty()
+        val editAttr = if (ctx.editable && pId != null) " contenteditable=\"true\" spellcheck=\"true\"" else ""
+
+        if (!numId.isNullOrBlank() && numId != "0" && (runsHtml.isNotBlank() || ctx.editable)) {
             val isBullet = ctx.numberingMap.isBullet(numId, ilvl)
             val marker = if (isBullet) {
                 "•"
@@ -1546,18 +1567,25 @@ class DocxService {
                 ctx.listCounters[key] = next
                 "$next."
             }
+            val listKind = if (isBullet) "bullet" else "number"
             val listMarginLeft = (leftInd + ilvl * 10f).coerceAtLeast(2f)
+            val listContent = if (runsHtml.isEmpty() && ctx.editable) "<br/>" else runsHtml
             return "<div class=\"li-row\" style=\"margin:${spaceBefore}pt 0 ${spaceAfter}pt ${listMarginLeft}pt;text-align:$align;" +
                 (if (bottomB != null) "border-bottom:$bottomB;padding-bottom:2pt;" else "") +
-                "\"><span class=\"li-marker\">$marker</span><div class=\"li-body\">$runsHtml</div></div>"
+                "\"><span class=\"li-marker\" contenteditable=\"false\">$marker</span>" +
+                "<div class=\"li-body\"$idAttr$editAttr data-align=\"$align\" data-list-kind=\"$listKind\" data-indent-pt=\"$leftInd\">$listContent</div></div>"
         }
 
         val bodyContent = if (runsHtml.isEmpty()) {
-            if (bottomB != null || topB != null) "" else "&nbsp;"
+            when {
+                ctx.editable -> "<br/>"
+                bottomB != null || topB != null -> ""
+                else -> "&nbsp;"
+            }
         } else {
             runsHtml
         }
-        return "<p style=\"$pStyleCss\">$bodyContent</p>"
+        return "<p$idAttr$editAttr data-align=\"$align\" data-list-kind=\"none\" data-indent-pt=\"$leftInd\" style=\"$pStyleCss\">$bodyContent</p>"
     }
 
     private fun renderRun(r: Element, pBase: DocxStyleDef, ctx: DocxHtmlRenderContext): String {
@@ -1862,4 +1890,555 @@ class DocxService {
         .replace("\"", "&quot;")
 
     private fun escapeHtml(s: String): String = escapeXml(s)
+
+    private fun buildWysiwygEditorScript(defaultFontPt: Float, defaultColorHex: String): String = """
+<script>
+(function() {
+  var dirtyIds = new Set();
+  var dirtyMeta = new Set();
+  var insertOrder = [];
+  var insertedMap = new Map();
+  var deletedIds = new Set();
+  var activeId = '';
+  var nextSeq = 1;
+  var flushTimer = null;
+
+  function rgbToHex(rgb) {
+    if (!rgb || rgb === 'transparent' || rgb === 'rgba(0, 0, 0, 0)') return null;
+    if (rgb.charAt(0) === '#') {
+      if (rgb.length === 4) {
+        return ('#' + rgb[1]+rgb[1]+rgb[2]+rgb[2]+rgb[3]+rgb[3]).toUpperCase();
+      }
+      return rgb.toUpperCase();
+    }
+    var m = rgb.match(/\d+/g);
+    if (!m || m.length < 3) return null;
+    if (m.length >= 4 && parseFloat(m[3]) === 0) return null;
+    var r = parseInt(m[0], 10).toString(16).padStart(2, '0');
+    var g = parseInt(m[1], 10).toString(16).padStart(2, '0');
+    var b = parseInt(m[2], 10).toString(16).padStart(2, '0');
+    return ('#' + r + g + b).toUpperCase();
+  }
+
+  function mapCssFont(ff) {
+    var f = (ff || '').toLowerCase();
+    if (!f) return 'Sans';
+    if (f.indexOf('mono') >= 0 || f.indexOf('courier') >= 0 || f.indexOf('jetbrains') >= 0) return 'Mono';
+    if (f.indexOf('times') >= 0) return 'Classic';
+    if (f.indexOf('georgia') >= 0 || f.indexOf('serif') >= 0 && f.indexOf('sans') < 0) return 'Serif';
+    if (f.indexOf('arial') >= 0 || f.indexOf('helvetica') >= 0) return 'Clean';
+    if (f.indexOf('cursive') >= 0 || f.indexOf('comic') >= 0 || f.indexOf('script') >= 0) return 'Script';
+    return 'Sans';
+  }
+
+  function fontToCss(name) {
+    if (name === 'Serif') return "Georgia,'Times New Roman',serif";
+    if (name === 'Classic') return "'Times New Roman',Times,serif";
+    if (name === 'Mono') return "'JetBrains Mono','Courier New',Consolas,monospace";
+    if (name === 'Clean') return "Arial,Helvetica,sans-serif";
+    if (name === 'Script') return "cursive,serif";
+    return "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif";
+  }
+
+  function getActiveParaEl() {
+    var sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      var node = sel.anchorNode;
+      while (node && node !== document.body) {
+        if (node.nodeType === 1 && node.hasAttribute('data-p-id')) return node;
+        node = node.parentNode;
+      }
+    }
+    var act = document.activeElement;
+    if (act && act.hasAttribute && act.hasAttribute('data-p-id')) return act;
+    if (activeId) {
+      return document.querySelector('[data-p-id="' + activeId + '"]');
+    }
+    return document.querySelector('[data-p-id]');
+  }
+
+  function placeCaretAtStart(el) {
+    el.focus();
+    var sel = window.getSelection();
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function placeCaretAtEnd(el) {
+    el.focus();
+    var sel = window.getSelection();
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function extractRunsFromElement(root) {
+    var runs = [];
+    function mergeStyle(parentStyle, el) {
+      var cs = window.getComputedStyle(el);
+      var tag = el.tagName ? el.tagName.toLowerCase() : '';
+      var td = (cs.textDecorationLine || cs.textDecoration || '').toLowerCase();
+      var fw = cs.fontWeight;
+      var isBold = parentStyle.bold || tag === 'b' || tag === 'strong' || fw === 'bold' || parseInt(fw, 10) >= 600;
+      var isItalic = parentStyle.italic || tag === 'i' || tag === 'em' || cs.fontStyle === 'italic';
+      var isUnderline = parentStyle.underline || tag === 'u' || td.indexOf('underline') >= 0;
+      var isStrike = parentStyle.strike || tag === 's' || tag === 'strike' || tag === 'del' || td.indexOf('line-through') >= 0;
+      var colorHex = rgbToHex(cs.color) || parentStyle.colorHex;
+      var inlineBg = el.style && el.style.backgroundColor ? rgbToHex(el.style.backgroundColor) : null;
+      var bgHex = inlineBg || parentStyle.bgHex;
+      var fsPx = parseFloat(cs.fontSize || '0');
+      var fsPt = fsPx > 0 ? Math.round(fsPx * 72 / 96 * 2) / 2 : parentStyle.fontSizePt;
+      var ff = mapCssFont(cs.fontFamily) || parentStyle.fontFamily;
+      var linkUrl = (tag === 'a' && el.getAttribute('href')) ? el.getAttribute('href') : parentStyle.linkUrl;
+      return {
+        bold: isBold, italic: isItalic, underline: isUnderline, strike: isStrike,
+        colorHex: colorHex, bgHex: bgHex, fontSizePt: fsPt, fontFamily: ff, linkUrl: linkUrl
+      };
+    }
+
+    function walk(node, st) {
+      if (node.nodeType === 3) {
+        var txt = (node.nodeValue || '').replace(/\u00a0/g, ' ');
+        if (txt.length > 0) {
+          runs.push({
+            text: txt, bold: !!st.bold, italic: !!st.italic,
+            underline: !!st.underline, strike: !!st.strike,
+            colorHex: st.colorHex || null, bgHex: st.bgHex || null,
+            fontFamily: st.fontFamily || null, fontSizePt: st.fontSizePt || null,
+            linkUrl: st.linkUrl || null
+          });
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      var tag = node.tagName.toLowerCase();
+      if (tag === 'img' || node.classList.contains('li-marker')) return;
+      if (tag === 'br') {
+        var isTrailingPlaceholder = !node.nextSibling && node.parentNode === root && runs.length === 0;
+        if (!isTrailingPlaceholder && runs.length > 0) {
+          runs[runs.length - 1].text += '\n';
+        }
+        return;
+      }
+      var nextSt = (node === root) ? st : mergeStyle(st, node);
+      for (var i = 0; i < node.childNodes.length; i++) {
+        walk(node.childNodes[i], nextSt);
+      }
+    }
+
+    var baseCs = window.getComputedStyle(root);
+    var basePt = parseFloat(baseCs.fontSize || '0');
+    var baseStyle = {
+      bold: baseCs.fontWeight === 'bold' || parseInt(baseCs.fontWeight, 10) >= 600,
+      italic: baseCs.fontStyle === 'italic',
+      underline: false,
+      strike: false,
+      colorHex: rgbToHex(baseCs.color) || '$defaultColorHex',
+      bgHex: null,
+      fontSizePt: basePt > 0 ? Math.round(basePt * 72 / 96 * 2) / 2 : $defaultFontPt,
+      fontFamily: mapCssFont(baseCs.fontFamily),
+      linkUrl: null
+    };
+    walk(root, baseStyle);
+    return runs;
+  }
+
+  function buildParagraphSpec(el) {
+    var id = el.getAttribute('data-p-id');
+    var hasMeta = dirtyMeta.has(id);
+    return {
+      pId: id,
+      runs: extractRunsFromElement(el),
+      align: hasMeta ? (el.getAttribute('data-align') || 'left') : null,
+      listKind: hasMeta ? (el.getAttribute('data-list-kind') || 'none') : null,
+      indentPt: hasMeta ? (parseFloat(el.getAttribute('data-indent-pt') || '0') || 0) : null
+    };
+  }
+
+  function emitSelectionState() {
+    if (!window.PaperlyBridge) return;
+    var el = getActiveParaEl();
+    var pid = el ? (el.getAttribute('data-p-id') || '') : '';
+    activeId = pid;
+    var cs = el ? window.getComputedStyle(el) : null;
+    var focusNode = (window.getSelection() && window.getSelection().anchorNode) || el;
+    if (focusNode && focusNode.nodeType === 3) focusNode = focusNode.parentNode;
+    var fcs = (focusNode && focusNode.nodeType === 1) ? window.getComputedStyle(focusNode) : cs;
+
+    var bold = document.queryCommandState ? !!document.queryCommandState('bold') : false;
+    var italic = document.queryCommandState ? !!document.queryCommandState('italic') : false;
+    var underline = document.queryCommandState ? !!document.queryCommandState('underline') : false;
+    var strike = document.queryCommandState ? !!document.queryCommandState('strikeThrough') : false;
+    if (!bold && fcs) bold = fcs.fontWeight === 'bold' || parseInt(fcs.fontWeight, 10) >= 600;
+    if (!italic && fcs) italic = fcs.fontStyle === 'italic';
+
+    var fsPx = fcs ? parseFloat(fcs.fontSize || '0') : 0;
+    var fsPt = fsPx > 0 ? Math.round(fsPx * 72 / 96) : Math.round($defaultFontPt);
+    var col = fcs ? (rgbToHex(fcs.color) || '$defaultColorHex') : '$defaultColorHex';
+    var hl = (focusNode && focusNode.style && focusNode.style.backgroundColor) ? rgbToHex(focusNode.style.backgroundColor) : null;
+    var align = el ? (el.getAttribute('data-align') || 'left') : 'left';
+    var listKind = el ? (el.getAttribute('data-list-kind') || 'none') : 'none';
+    var fontName = fcs ? mapCssFont(fcs.fontFamily) : 'Sans';
+    var inTable = !!(el && el.closest && el.closest('td'));
+
+    var allText = (document.body.innerText || '').trim();
+    var words = allText.length === 0 ? 0 : allText.split(/\s+/).filter(Boolean).length;
+
+    window.PaperlyBridge.onSelectionState(JSON.stringify({
+      activePId: pid,
+      bold: bold,
+      italic: italic,
+      underline: underline,
+      strike: strike,
+      align: align,
+      listKind: listKind,
+      fontName: fontName,
+      fontSizePt: fsPt,
+      colorHex: col,
+      highlightHex: hl,
+      inTable: inTable,
+      wordCount: words,
+      charCount: allText.length
+    }));
+  }
+
+  function scheduleFlush(delayMs) {
+    if (flushTimer) clearTimeout(flushTimer);
+    flushTimer = setTimeout(function() {
+      flushTimer = null;
+      window.paperlyFlushEdits(true);
+    }, delayMs || 450);
+  }
+
+  window.paperlyFlushEdits = function(pushUndo) {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    if (!window.PaperlyBridge) return false;
+    if (dirtyIds.size === 0 && insertOrder.length === 0 && deletedIds.size === 0) return false;
+
+    var updates = [];
+    var inserts = [];
+    var insertedSet = new Set(insertOrder);
+
+    dirtyIds.forEach(function(id) {
+      if (deletedIds.has(id) || insertedSet.has(id)) return;
+      var el = document.querySelector('[data-p-id="' + id + '"]');
+      if (el) updates.push(buildParagraphSpec(el));
+    });
+
+    insertOrder.forEach(function(newId) {
+      if (deletedIds.has(newId)) return;
+      var el = document.querySelector('[data-p-id="' + newId + '"]');
+      if (el) {
+        var spec = buildParagraphSpec(el);
+        inserts.push({
+          newId: newId,
+          afterId: insertedMap.get(newId) || '',
+          runs: spec.runs,
+          align: el.getAttribute('data-align') || 'left',
+          listKind: el.getAttribute('data-list-kind') || 'none',
+          indentPt: parseFloat(el.getAttribute('data-indent-pt') || '0') || 0
+        });
+      }
+    });
+
+    var deletions = Array.from(deletedIds);
+    dirtyIds.clear();
+    dirtyMeta.clear();
+    insertOrder = [];
+    insertedMap.clear();
+    deletedIds.clear();
+
+    var payload = JSON.stringify({ updates: updates, inserts: inserts, deletions: deletions });
+    window.PaperlyBridge.onBatchPatch(payload, !!pushUndo);
+    return true;
+  };
+
+  window.paperlyFocusParagraph = function(pId) {
+    var el = pId ? document.querySelector('[data-p-id="' + pId + '"]') : null;
+    if (el) placeCaretAtEnd(el);
+  };
+
+  window.paperlyRemapIds = function(remap) {
+    if (!remap) return;
+    var resolved = [];
+    Object.keys(remap).forEach(function(oldId) {
+      var el = document.querySelector('[data-p-id="' + oldId + '"]');
+      if (el) resolved.push({ el: el, oldId: oldId, newId: remap[oldId] });
+    });
+    resolved.forEach(function(item) {
+      item.el.setAttribute('data-p-id', item.newId);
+      if (activeId === item.oldId) activeId = item.newId;
+    });
+    if (dirtyIds.size > 0) {
+      var nextDirty = new Set();
+      dirtyIds.forEach(function(id) { nextDirty.add(remap[id] || id); });
+      dirtyIds = nextDirty;
+    }
+    if (dirtyMeta.size > 0) {
+      var nextMeta = new Set();
+      dirtyMeta.forEach(function(id) { nextMeta.add(remap[id] || id); });
+      dirtyMeta = nextMeta;
+    }
+    if (insertOrder.length > 0) {
+      insertOrder = insertOrder.map(function(id) { return remap[id] || id; });
+      var nextInsMap = new Map();
+      insertedMap.forEach(function(afterId, k) {
+        nextInsMap.set(remap[k] || k, remap[afterId] || afterId);
+      });
+      insertedMap = nextInsMap;
+    }
+  };
+
+  window.paperlyGetActivePId = function() {
+    var el = getActiveParaEl();
+    return el ? (el.getAttribute('data-p-id') || '') : activeId;
+  };
+
+  window.paperlyFormat = function(cmd, value) {
+    var el = getActiveParaEl();
+    if (!el) return;
+    var pid = el.getAttribute('data-p-id');
+    el.focus();
+
+    if (cmd === 'justifyLeft' || cmd === 'justifyCenter' || cmd === 'justifyRight') {
+      var align = cmd === 'justifyCenter' ? 'center' : (cmd === 'justifyRight' ? 'right' : 'left');
+      el.style.textAlign = align;
+      el.setAttribute('data-align', align);
+      if (el.parentElement && el.parentElement.classList.contains('li-row')) {
+        el.parentElement.style.textAlign = align;
+      }
+      dirtyIds.add(pid);
+      dirtyMeta.add(pid);
+      window.paperlyFlushEdits(true);
+      emitSelectionState();
+      return;
+    }
+
+    if (cmd === 'indent' || cmd === 'outdent') {
+      var curInd = parseFloat(el.getAttribute('data-indent-pt') || '0') || 0;
+      var nextInd = cmd === 'indent' ? Math.min(144, curInd + 18) : Math.max(0, curInd - 18);
+      el.setAttribute('data-indent-pt', String(nextInd));
+      var host = (el.parentElement && el.parentElement.classList.contains('li-row')) ? el.parentElement : el;
+      host.style.marginLeft = nextInd + 'pt';
+      dirtyIds.add(pid);
+      dirtyMeta.add(pid);
+      window.paperlyFlushEdits(true);
+      emitSelectionState();
+      return;
+    }
+
+    if (cmd === 'bulletList' || cmd === 'orderedList') {
+      var wantKind = cmd === 'orderedList' ? 'number' : 'bullet';
+      var curKind = el.getAttribute('data-list-kind') || 'none';
+      var nextKind = (curKind === wantKind) ? 'none' : wantKind;
+      el.setAttribute('data-list-kind', nextKind);
+      if (nextKind === 'none') {
+        if (el.parentElement && el.parentElement.classList.contains('li-row')) {
+          var row = el.parentElement;
+          var p = document.createElement('p');
+          p.setAttribute('data-p-id', pid);
+          p.setAttribute('contenteditable', 'true');
+          p.setAttribute('spellcheck', 'true');
+          p.setAttribute('data-align', el.getAttribute('data-align') || 'left');
+          p.setAttribute('data-list-kind', 'none');
+          p.setAttribute('data-indent-pt', el.getAttribute('data-indent-pt') || '0');
+          p.innerHTML = el.innerHTML || '<br/>';
+          row.parentNode.replaceChild(p, row);
+          el = p;
+        }
+      } else {
+        var markerText = wantKind === 'number' ? '1.' : '•';
+        if (el.parentElement && el.parentElement.classList.contains('li-row')) {
+          var mk = el.parentElement.querySelector('.li-marker');
+          if (mk) mk.textContent = markerText;
+        } else {
+          var liRow = document.createElement('div');
+          liRow.className = 'li-row';
+          var mkSpan = document.createElement('span');
+          mkSpan.className = 'li-marker';
+          mkSpan.setAttribute('contenteditable', 'false');
+          mkSpan.textContent = markerText;
+          var bodyDiv = document.createElement('div');
+          bodyDiv.className = 'li-body';
+          bodyDiv.setAttribute('data-p-id', pid);
+          bodyDiv.setAttribute('contenteditable', 'true');
+          bodyDiv.setAttribute('spellcheck', 'true');
+          bodyDiv.setAttribute('data-align', el.getAttribute('data-align') || 'left');
+          bodyDiv.setAttribute('data-list-kind', nextKind);
+          bodyDiv.setAttribute('data-indent-pt', el.getAttribute('data-indent-pt') || '0');
+          bodyDiv.innerHTML = el.innerHTML || '<br/>';
+          liRow.appendChild(mkSpan);
+          liRow.appendChild(bodyDiv);
+          el.parentNode.replaceChild(liRow, el);
+          el = bodyDiv;
+        }
+      }
+      placeCaretAtEnd(el);
+      dirtyIds.add(pid);
+      dirtyMeta.add(pid);
+      window.paperlyFlushEdits(true);
+      emitSelectionState();
+      return;
+    }
+
+    var sel = window.getSelection();
+    var hasRangeSelection = sel && sel.rangeCount > 0 && !sel.isCollapsed;
+
+    if (cmd === 'fontFamily' && value) {
+      var css = fontToCss(value);
+      if (hasRangeSelection) {
+        document.execCommand('styleWithCSS', false, true);
+        document.execCommand('fontName', false, css);
+      } else {
+        el.style.fontFamily = css;
+        el.querySelectorAll('span').forEach(function(s) { s.style.fontFamily = css; });
+      }
+    } else if (cmd === 'fontSizePt' && value) {
+      var pt = parseFloat(value) || 11;
+      if (hasRangeSelection) {
+        var r = sel.getRangeAt(0);
+        var span = document.createElement('span');
+        span.style.fontSize = pt + 'pt';
+        span.appendChild(r.extractContents());
+        r.insertNode(span);
+        sel.removeAllRanges();
+        var nr = document.createRange();
+        nr.selectNodeContents(span);
+        sel.addRange(nr);
+      } else {
+        el.style.fontSize = pt + 'pt';
+        el.querySelectorAll('span').forEach(function(s) { s.style.fontSize = pt + 'pt'; });
+      }
+    } else if (cmd === 'foreColor' && value) {
+      if (hasRangeSelection) {
+        document.execCommand('styleWithCSS', false, true);
+        document.execCommand('foreColor', false, value);
+      } else {
+        el.style.color = value;
+        el.querySelectorAll('span').forEach(function(s) { s.style.color = value; });
+      }
+    } else if (cmd === 'hiliteColor') {
+      if (hasRangeSelection) {
+        document.execCommand('styleWithCSS', false, true);
+        document.execCommand('hiliteColor', false, value || 'transparent');
+      } else {
+        el.style.backgroundColor = value || '';
+        el.querySelectorAll('span').forEach(function(s) { s.style.backgroundColor = value || ''; });
+      }
+    } else {
+      document.execCommand('styleWithCSS', false, true);
+      document.execCommand(cmd, false, value || null);
+    }
+
+    dirtyIds.add(pid);
+    window.paperlyFlushEdits(true);
+    emitSelectionState();
+  };
+
+  document.addEventListener('focusin', function(e) {
+    var t = e.target;
+    if (t && t.hasAttribute && t.hasAttribute('data-p-id')) {
+      activeId = t.getAttribute('data-p-id');
+      emitSelectionState();
+    }
+  });
+
+  document.addEventListener('selectionchange', function() {
+    emitSelectionState();
+  });
+
+  document.addEventListener('input', function(e) {
+    var t = e.target;
+    while (t && t !== document.body) {
+      if (t.nodeType === 1 && t.hasAttribute('data-p-id')) {
+        dirtyIds.add(t.getAttribute('data-p-id'));
+        scheduleFlush(450);
+        emitSelectionState();
+        break;
+      }
+      t = t.parentNode;
+    }
+  });
+
+  document.addEventListener('keydown', function(e) {
+    var el = getActiveParaEl();
+    if (!el) return;
+    var pid = el.getAttribute('data-p-id');
+
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      var sel = window.getSelection();
+      var range = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0) : null;
+      var tailFrag = document.createDocumentFragment();
+      if (range && el.contains(range.endContainer)) {
+        var tailRange = document.createRange();
+        tailRange.setStart(range.endContainer, range.endOffset);
+        tailRange.setEnd(el, el.childNodes.length);
+        tailFrag = tailRange.extractContents();
+      }
+      if (!el.textContent.trim() && !el.querySelector('img')) {
+        el.innerHTML = '<br/>';
+      }
+      var newId = 'new_' + Date.now() + '_' + (nextSeq++);
+      var newP = document.createElement('p');
+      newP.setAttribute('data-p-id', newId);
+      newP.setAttribute('contenteditable', 'true');
+      newP.setAttribute('spellcheck', 'true');
+      newP.setAttribute('data-align', el.getAttribute('data-align') || 'left');
+      newP.setAttribute('data-list-kind', el.getAttribute('data-list-kind') || 'none');
+      newP.setAttribute('data-indent-pt', el.getAttribute('data-indent-pt') || '0');
+      newP.style.textAlign = el.style.textAlign || 'left';
+      if (tailFrag.textContent.trim().length > 0) {
+        newP.appendChild(tailFrag);
+      } else {
+        newP.innerHTML = '<br/>';
+      }
+      var insertHost = (el.parentElement && el.parentElement.classList.contains('li-row')) ? el.parentElement : el;
+      insertHost.parentNode.insertBefore(newP, insertHost.nextSibling);
+
+      dirtyIds.add(pid);
+      insertOrder.push(newId);
+      insertedMap.set(newId, pid);
+      activeId = newId;
+      placeCaretAtStart(newP);
+      window.paperlyFlushEdits(true);
+      emitSelectionState();
+      return;
+    }
+
+    if (e.key === 'Backspace') {
+      var isEmpty = (el.textContent || '').replace(/\u00a0/g, '').trim().length === 0 && !el.querySelector('img');
+      if (isEmpty) {
+        var host = (el.parentElement && el.parentElement.classList.contains('li-row')) ? el.parentElement : el;
+        var prevHost = host.previousElementSibling;
+        var prevP = prevHost ? (prevHost.hasAttribute('data-p-id') ? prevHost : prevHost.querySelector('[data-p-id]')) : null;
+        if (prevP) {
+          e.preventDefault();
+          host.parentNode.removeChild(host);
+          if (insertedMap.has(pid)) {
+            insertedMap.delete(pid);
+            insertOrder = insertOrder.filter(function(x) { return x !== pid; });
+          } else {
+            deletedIds.add(pid);
+          }
+          dirtyIds.delete(pid);
+          dirtyMeta.delete(pid);
+          placeCaretAtEnd(prevP);
+          window.paperlyFlushEdits(true);
+          emitSelectionState();
+        }
+      }
+    }
+  });
+
+  setTimeout(emitSelectionState, 120);
+})();
+</script>
+""".trimIndent()
 }
+

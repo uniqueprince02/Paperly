@@ -82,6 +82,25 @@ class PdfService(private val ocrService: OcrService) {
         }
     }
 
+    suspend fun getPageGeometries(file: File): List<com.example.viewmodel.PdfPageGeometry> =
+        withContext(Dispatchers.IO) {
+            try {
+                PDDocument.load(file).use { doc ->
+                    (0 until doc.numberOfPages).map { idx ->
+                        val page = doc.getPage(idx)
+                        val box = page.cropBox ?: page.mediaBox ?: PDRectangle.A4
+                        com.example.viewmodel.PdfPageGeometry(
+                            widthPt = box.width.coerceAtLeast(1f),
+                            heightPt = box.height.coerceAtLeast(1f),
+                            baseRotationDeg = page.rotation
+                        )
+                    }
+                }
+            } catch (e: InvalidPasswordException) {
+                throw PdfPasswordRequiredException()
+            }
+        }
+
     suspend fun unlockPdf(encryptedFile: File, password: String, outputFile: File): File =
         withContext(Dispatchers.IO) {
             try {

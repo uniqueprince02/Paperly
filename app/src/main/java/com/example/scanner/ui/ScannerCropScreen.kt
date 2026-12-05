@@ -3,11 +3,13 @@ package com.example.scanner.ui
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,11 +35,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.ContactPage
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material3.Button
@@ -56,26 +61,33 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -87,8 +99,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.scanner.model.AspectPreset
-import com.example.scanner.model.ScanCorner
+import com.example.scanner.model.CropDragTarget
+import com.example.scanner.model.CropState
+import com.example.scanner.model.ImageDisplayTransform
+import com.example.scanner.model.ImagePoint
 import com.example.scanner.model.ScanObjectType
 import com.example.scanner.viewmodel.ScannerUiState
 import com.example.scanner.viewmodel.ScannerViewModel
@@ -96,8 +112,7 @@ import com.example.ui.responsive.ResponsiveLayoutRules
 import com.example.ui.responsive.ScannerBottomActionMode
 import com.example.ui.responsive.ScannerTopBarMode
 import com.example.ui.theme.BurntOrange
-import kotlin.math.hypot
-import kotlin.math.min
+import kotlin.math.atan2
 import kotlin.math.roundToInt
 
 @Composable
@@ -183,12 +198,12 @@ fun ScannerCropStepScreen(
                         }
                     }
 
-                    // Aspect Ratio Presets (pinned "Aspect:" label + horizontal scrollable chips with edge fade)
+                    // Aspect Ratio Presets + optional fixed-ratio handle lock button
                     val aspectScroll = rememberScrollState()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = "Aspect:",
@@ -220,10 +235,35 @@ fun ScannerCropStepScreen(
                                 )
                             }
                         }
+                        if (draft.aspectPreset != AspectPreset.AUTO || draft.aspectLocked) {
+                            Surface(
+                                color = if (draft.aspectLocked) BurntOrange.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(99.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (draft.aspectLocked) BurntOrange else Color.White.copy(alpha = 0.24f)
+                                ),
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { scannerVm.toggleAspectLock() }
+                                    .testTag("crop_aspect_lock_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (draft.aspectLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                        contentDescription = if (draft.aspectLocked) "Unlock crop aspect ratio" else "Lock crop aspect ratio",
+                                        tint = if (draft.aspectLocked) BurntOrange else Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     ScannerCropBottomActionRow(
                         onAutoCrop = { scannerVm.reAutoDetectCropCorners() },
+                        onResetCrop = { scannerVm.resetCropToLastAutoOrFull() },
                         onFullCrop = { scannerVm.setCropFullImage() },
                         onRotate90 = { scannerVm.rotateCropDraft90Cw() },
                         onNext = { scannerVm.confirmCropAndProceedToEnhance() }
@@ -290,17 +330,33 @@ fun ScannerCropStepScreen(
                         Text("Generating flat preview...", color = Color.White)
                     }
                 } else if (bmp != null && !bmp.isRecycled) {
-                    InteractiveQuadCropEditor(
+                    InteractiveQuadCropEditorHost(
                         bitmap = bmp,
-                        corners = draft.quad.asList(),
-                        onUpdateCorner = { idx, corner, snap ->
-                            scannerVm.updateCropCorner(idx, corner, snap)
-                        }
+                        cropResetRevision = draft.cropResetRevision,
+                        scannerVm = scannerVm
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun InteractiveQuadCropEditorHost(
+    bitmap: Bitmap,
+    cropResetRevision: Int,
+    scannerVm: ScannerViewModel
+) {
+    // Collect inside this minimal host and read .value only inside Canvas draw & pointerInput
+    // so pointer drags redraw only the Canvas at 60fps with zero outer recomposition.
+    val cropStateHolder = scannerVm.cropState.collectAsStateWithLifecycle()
+    InteractiveQuadCropEditor(
+        bitmap = bitmap,
+        cropStateHolder = cropStateHolder,
+        cropResetRevision = cropResetRevision,
+        onUpdateCropState = scannerVm::updateCropStateDuringDrag,
+        onCommitCropState = scannerVm::commitCropState
+    )
 }
 
 @Composable
@@ -415,9 +471,11 @@ internal fun ScannerCropTopBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ScannerCropBottomActionRow(
     onAutoCrop: () -> Unit,
+    onResetCrop: () -> Unit,
     onFullCrop: () -> Unit,
     onRotate90: () -> Unit,
     onNext: () -> Unit
@@ -446,17 +504,28 @@ internal fun ScannerCropBottomActionRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedButton(
-                            onClick = onAutoCrop,
+                        // Auto crop (tap) / Reset to last auto or full (long-press)
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = Color.Transparent,
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
+                                .combinedClickable(
+                                    onClick = onAutoCrop,
+                                    onLongClick = onResetCrop,
+                                    onLongClickLabel = "Reset crop to last auto or full position"
+                                )
                                 .testTag("crop_auto_button")
                         ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Auto", color = Color.White, maxLines = 1, softWrap = false)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Auto", color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                            }
                         }
                         OutlinedButton(
                             onClick = onFullCrop,
@@ -485,6 +554,21 @@ internal fun ScannerCropBottomActionRow(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                        OutlinedButton(
+                            onClick = onResetCrop,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("crop_reset_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = "Reset crop",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
                 ScannerBottomActionMode.ICON_ONLY_WITH_OVERFLOW -> {
@@ -500,12 +584,16 @@ internal fun ScannerCropBottomActionRow(
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clickable(onClick = onAutoCrop)
+                                    .combinedClickable(
+                                        onClick = onAutoCrop,
+                                        onLongClick = onResetCrop,
+                                        onLongClickLabel = "Reset crop"
+                                    )
                                     .minimumInteractiveComponentSize()
                                     .testTag("crop_auto_button")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.AutoFixHigh, contentDescription = "Auto crop", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Default.AutoFixHigh, contentDescription = "Auto crop (long press to reset)", tint = Color.White, modifier = Modifier.size(20.dp))
                                 }
                             }
                             Surface(
@@ -579,6 +667,14 @@ internal fun ScannerCropBottomActionRow(
                                         }
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("Reset Crop") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null) },
+                                        onClick = {
+                                            showMoreToolsMenu = false
+                                            onResetCrop()
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Full Image") },
                                         leadingIcon = { Icon(Icons.Default.CropFree, contentDescription = null) },
                                         onClick = {
@@ -593,7 +689,7 @@ internal fun ScannerCropBottomActionRow(
                 }
             }
 
-            // Pinned Next button on the right: NEVER crushed into an unlabeled orange blob
+            // Pinned Next button on the right
             Button(
                 onClick = onNext,
                 colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
@@ -633,129 +729,238 @@ private fun Modifier.horizontalEdgeFade(scrollState: ScrollState): Modifier =
             }
         }
 
+private data class ActiveDragFeedback(
+    val target: CropDragTarget,
+    val pointerScreenPos: Offset
+)
+
 @Composable
 private fun InteractiveQuadCropEditor(
     bitmap: Bitmap,
-    corners: List<ScanCorner>,
-    onUpdateCorner: (index: Int, corner: ScanCorner, snapToEdge: Boolean) -> Unit
+    cropStateHolder: State<CropState?>,
+    cropResetRevision: Int,
+    onUpdateCropState: (CropState) -> Unit,
+    onCommitCropState: (CropState) -> Unit
 ) {
     val imgBmp = remember(bitmap) { bitmap.asImageBitmap() }
-    var activeCornerIdx by remember { mutableIntStateOf(-1) }
-    var latestDragScreenOffset by remember { mutableStateOf(Offset.Zero) }
+    val dragFeedbackState = remember { mutableStateOf<ActiveDragFeedback?>(null) }
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        val boxW = constraints.maxWidth.toFloat()
-        val boxH = constraints.maxHeight.toFloat()
-        val scale = min(boxW / bitmap.width.coerceAtLeast(1), boxH / bitmap.height.coerceAtLeast(1))
-        val dispW = bitmap.width * scale
-        val dispH = bitmap.height * scale
-        val leftOffset = (boxW - dispW) / 2f
-        val topOffset = (boxH - dispH) / 2f
-
-        fun toScreen(c: ScanCorner): Offset = Offset(
-            x = leftOffset + c.x * dispW,
-            y = topOffset + c.y * dispH
-        )
-
-        fun toNorm(o: Offset): ScanCorner = ScanCorner(
-            x = ((o.x - leftOffset) / dispW.coerceAtLeast(1f)).coerceIn(0f, 1f),
-            y = ((o.y - topOffset) / dispH.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        )
+        val transform = remember(bitmap, constraints.maxWidth, constraints.maxHeight) {
+            ImageDisplayTransform.fit(
+                imageWidthPx = bitmap.width.toFloat(),
+                imageHeightPx = bitmap.height.toFloat(),
+                viewportWidthPx = constraints.maxWidth.toFloat(),
+                viewportHeightPx = constraints.maxHeight.toFloat()
+            )
+        }
+        val latestTransform by rememberUpdatedState(transform)
+        val latestOnUpdate by rememberUpdatedState(onUpdateCropState)
+        val latestOnCommit by rememberUpdatedState(onCommitCropState)
 
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(bitmap, dispW, dispH) {
-                    detectDragGestures(
-                        onDragStart = { start ->
-                            val pts = corners.map(::toScreen)
-                            val hitIdx = pts.indices.minByOrNull { i ->
-                                hypot(pts[i].x - start.x, pts[i].y - start.y)
-                            } ?: -1
-                            if (hitIdx >= 0 && hypot(pts[hitIdx].x - start.x, pts[hitIdx].y - start.y) <= 72.dp.toPx()) {
-                                activeCornerIdx = hitIdx
-                                latestDragScreenOffset = pts[hitIdx]
-                            } else {
-                                activeCornerIdx = -1
+                .testTag("crop_interactive_canvas")
+                .pointerInput(bitmap, cropResetRevision) {
+                    val cornerHitRadiusPx = 34.dp.toPx() // 68dp effective touch target (>= 48dp)
+                    val edgeHitRadiusPx = 28.dp.toPx()   // 56dp effective touch target (>= 48dp)
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val tStart = latestTransform
+                        val startCrop = cropStateHolder.value ?: return@awaitEachGesture
+                        val target = tStart.hitTestHandle(
+                            screenX = down.position.x,
+                            screenY = down.position.y,
+                            cropState = startCrop,
+                            cornerHitRadiusPx = cornerHitRadiusPx,
+                            edgeHitRadiusPx = edgeHitRadiusPx
+                        ) ?: return@awaitEachGesture
+
+                        down.consume()
+                        var workingCrop = startCrop
+                        var prevScreen = down.position
+                        dragFeedbackState.value = ActiveDragFeedback(target, down.position)
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                change.consume()
+                                dragFeedbackState.value = null
+                                latestOnCommit(workingCrop)
+                                break
                             }
-                        },
-                        onDragEnd = {
-                            if (activeCornerIdx in 0..3) {
-                                val finalCorner = corners[activeCornerIdx]
-                                onUpdateCorner(activeCornerIdx, finalCorner, true)
+
+                            val tNow = latestTransform
+                            val deltaScreen = change.position - prevScreen
+                            prevScreen = change.position
+                            val invScale = if (tNow.scale > 1e-5f) 1f / tNow.scale else 1f
+                            val deltaImgX = deltaScreen.x * invScale
+                            val deltaImgY = deltaScreen.y * invScale
+
+                            if (deltaImgX != 0f || deltaImgY != 0f) {
+                                workingCrop = when (target) {
+                                    is CropDragTarget.Corner -> {
+                                        val curCorner = workingCrop.corners()[target.index]
+                                        val nextTarget = ImagePoint(
+                                            x = curCorner.x + deltaImgX,
+                                            y = curCorner.y + deltaImgY
+                                        )
+                                        workingCrop.dragCorner(target.index, nextTarget)
+                                    }
+                                    is CropDragTarget.Edge -> {
+                                        workingCrop.dragEdgeMidpoint(target.index, deltaImgX, deltaImgY)
+                                    }
+                                    is CropDragTarget.Polygon -> {
+                                        workingCrop.movePolygon(deltaImgX, deltaImgY)
+                                    }
+                                }
+                                latestOnUpdate(workingCrop)
                             }
-                            activeCornerIdx = -1
-                        },
-                        onDragCancel = {
-                            activeCornerIdx = -1
-                        },
-                        onDrag = { change, dragAmount ->
+                            dragFeedbackState.value = ActiveDragFeedback(target, change.position)
                             change.consume()
-                            if (activeCornerIdx in 0..3) {
-                                val cur = toScreen(corners[activeCornerIdx])
-                                val nextScreen = Offset(
-                                    x = (cur.x + dragAmount.x).coerceIn(leftOffset, leftOffset + dispW),
-                                    y = (cur.y + dragAmount.y).coerceIn(topOffset, topOffset + dispH)
-                                )
-                                latestDragScreenOffset = nextScreen
-                                onUpdateCorner(activeCornerIdx, toNorm(nextScreen), false)
-                            }
                         }
-                    )
+                    }
                 }
         ) {
-            // Draw base captured photo centered
+            val t = transform
             drawImage(
                 image = imgBmp,
-                dstOffset = IntOffset(leftOffset.roundToInt(), topOffset.roundToInt()),
-                dstSize = IntSize(dispW.roundToInt(), dispH.roundToInt())
+                dstOffset = IntOffset(t.offsetX.roundToInt(), t.offsetY.roundToInt()),
+                dstSize = IntSize(t.displayedWidthPx.roundToInt().coerceAtLeast(1), t.displayedHeightPx.roundToInt().coerceAtLeast(1))
             )
 
-            val pts = corners.map(::toScreen)
-            if (pts.size == 4) {
-                val quadPath = Path().apply {
-                    moveTo(pts[0].x, pts[0].y)
-                    lineTo(pts[1].x, pts[1].y)
-                    lineTo(pts[2].x, pts[2].y)
-                    lineTo(pts[3].x, pts[3].y)
-                    close()
-                }
-                // Subtle translucent highlight inside selected crop quad
-                drawPath(path = quadPath, color = BurntOrange.copy(alpha = 0.14f))
-                drawPath(
-                    path = quadPath,
-                    color = BurntOrange,
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                )
+            val crop = cropStateHolder.value ?: return@Canvas
+            val screenPts = crop.corners().map { Offset(t.imageToScreenX(it.x), t.imageToScreenY(it.y)) }
+            val quadPath = Path().apply {
+                moveTo(screenPts[0].x, screenPts[0].y)
+                lineTo(screenPts[1].x, screenPts[1].y)
+                lineTo(screenPts[2].x, screenPts[2].y)
+                lineTo(screenPts[3].x, screenPts[3].y)
+                close()
+            }
 
-                // Mid-edge handles indicator + Corner Handles
-                pts.forEachIndexed { idx, p ->
-                    val isDragging = idx == activeCornerIdx
-                    val radius = if (isDragging) 14.dp.toPx() else 11.dp.toPx()
-                    drawCircle(color = Color.White, radius = radius + 2.dp.toPx(), center = p)
-                    drawCircle(color = BurntOrange, radius = radius, center = p)
-                    drawCircle(color = Color.White, radius = 3.5.dp.toPx(), center = p)
+            // Soft dimmed scrim strictly outside the crop quadrilateral
+            val imageBoundsPath = Path().apply {
+                addRect(
+                    Rect(
+                        left = t.offsetX,
+                        top = t.offsetY,
+                        right = t.offsetX + t.displayedWidthPx,
+                        bottom = t.offsetY + t.displayedHeightPx
+                    )
+                )
+            }
+            val outsidePath = Path().apply {
+                op(imageBoundsPath, quadPath, PathOperation.Difference)
+            }
+            drawPath(path = outsidePath, color = Color.Black.copy(alpha = 0.52f))
+
+            // Subtle alignment 3x3 guide lines inside the crop quad
+            val tl = screenPts[0]
+            val tr = screenPts[1]
+            val br = screenPts[2]
+            val bl = screenPts[3]
+            for (step in 1..2) {
+                val f = step / 3f
+                val topPt = lerpOffset(tl, tr, f)
+                val botPt = lerpOffset(bl, br, f)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.24f),
+                    start = topPt,
+                    end = botPt,
+                    strokeWidth = 1.dp.toPx()
+                )
+                val leftPt = lerpOffset(tl, bl, f)
+                val rightPt = lerpOffset(tr, br, f)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.24f),
+                    start = leftPt,
+                    end = rightPt,
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            // Orange live crop outline
+            drawPath(
+                path = quadPath,
+                color = BurntOrange,
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            val dragFeedback = dragFeedbackState.value
+            val activeCornerIdx = (dragFeedback?.target as? CropDragTarget.Corner)?.index ?: -1
+            val activeEdgeIdx = (dragFeedback?.target as? CropDragTarget.Edge)?.index ?: -1
+
+            // Four edge-midpoint pill handles aligned along each side
+            val edgePairs = listOf(0 to 1, 1 to 2, 2 to 3, 3 to 0)
+            edgePairs.forEachIndexed { idx, (aIdx, bIdx) ->
+                val pA = screenPts[aIdx]
+                val pB = screenPts[bIdx]
+                val mid = Offset((pA.x + pB.x) / 2f, (pA.y + pB.y) / 2f)
+                val angleDeg = Math.toDegrees(atan2((pB.y - pA.y).toDouble(), (pB.x - pA.x).toDouble())).toFloat()
+                val isDraggingEdge = idx == activeEdgeIdx
+                val pillLen = if (isDraggingEdge) 26.dp.toPx() else 20.dp.toPx()
+                val pillThick = if (isDraggingEdge) 8.dp.toPx() else 6.dp.toPx()
+                rotate(degrees = angleDeg, pivot = mid) {
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(mid.x - pillLen / 2f - 1.5.dp.toPx(), mid.y - pillThick / 2f - 1.5.dp.toPx()),
+                        size = Size(pillLen + 3.dp.toPx(), pillThick + 3.dp.toPx()),
+                        cornerRadius = CornerRadius(pillThick, pillThick)
+                    )
+                    drawRoundRect(
+                        color = BurntOrange,
+                        topLeft = Offset(mid.x - pillLen / 2f, mid.y - pillThick / 2f),
+                        size = Size(pillLen, pillThick),
+                        cornerRadius = CornerRadius(pillThick, pillThick)
+                    )
                 }
             }
 
-            // Circular Magnifier Loupe when dragging a corner
-            if (activeCornerIdx in 0..3) {
-                val cornerNorm = corners[activeCornerIdx]
+            // Four corner handles
+            screenPts.forEachIndexed { idx, p ->
+                val isDraggingCorner = idx == activeCornerIdx
+                val radius = if (isDraggingCorner) 13.dp.toPx() else 10.dp.toPx()
+                if (isDraggingCorner) {
+                    drawCircle(color = BurntOrange.copy(alpha = 0.28f), radius = radius + 8.dp.toPx(), center = p)
+                }
+                drawCircle(color = Color.White, radius = radius + 2.dp.toPx(), center = p)
+                drawCircle(color = BurntOrange, radius = radius, center = p)
+                drawCircle(color = Color.White, radius = 3.2.dp.toPx(), center = p)
+            }
+
+            // Circular Magnifier Loupe positioned away from finger when dragging a corner or edge handle
+            val loupeImgPoint = when (val tgt = dragFeedback?.target) {
+                is CropDragTarget.Corner -> crop.corners()[tgt.index]
+                is CropDragTarget.Edge -> crop.edgeMidpoints()[tgt.index]
+                else -> null
+            }
+            if (loupeImgPoint != null && dragFeedback != null) {
+                val finger = dragFeedback.pointerScreenPos
                 val loupeRadius = 56.dp.toPx()
-                val loupeCenterX = (latestDragScreenOffset.x).coerceIn(loupeRadius + 8f, size.width - loupeRadius - 8f)
-                val loupeCenterY = if (latestDragScreenOffset.y > loupeRadius * 2.6f) {
-                    latestDragScreenOffset.y - loupeRadius * 2.0f
+                val margin = 12.dp.toPx()
+                val loupeCenterX = if (finger.x > size.width * 0.65f) {
+                    (finger.x - loupeRadius * 1.4f).coerceIn(loupeRadius + margin, size.width - loupeRadius - margin)
+                } else if (finger.x < size.width * 0.35f) {
+                    (finger.x + loupeRadius * 1.4f).coerceIn(loupeRadius + margin, size.width - loupeRadius - margin)
                 } else {
-                    latestDragScreenOffset.y + loupeRadius * 2.0f
+                    finger.x.coerceIn(loupeRadius + margin, size.width - loupeRadius - margin)
+                }
+                val loupeCenterY = if (finger.y > loupeRadius * 2.7f) {
+                    finger.y - loupeRadius * 2.15f
+                } else {
+                    (finger.y + loupeRadius * 2.15f).coerceAtMost(size.height - loupeRadius - margin)
                 }
                 val loupeCenter = Offset(loupeCenterX, loupeCenterY)
-
                 val loupePath = Path().apply {
                     addOval(
-                        androidx.compose.ui.geometry.Rect(
+                        Rect(
                             left = loupeCenter.x - loupeRadius,
                             top = loupeCenter.y - loupeRadius,
                             right = loupeCenter.x + loupeRadius,
@@ -764,12 +969,11 @@ private fun InteractiveQuadCropEditor(
                     )
                 }
 
-                // Draw magnified bitmap crop inside circular clip
-                val zoomFactor = 2.4f
+                val zoomFactor = 2.5f
                 val srcHalfW = (bitmap.width / (2f * zoomFactor * 2.2f)).roundToInt().coerceAtLeast(24)
                 val srcHalfH = (bitmap.height / (2f * zoomFactor * 2.2f)).roundToInt().coerceAtLeast(24)
-                val srcCx = (cornerNorm.x * bitmap.width).roundToInt()
-                val srcCy = (cornerNorm.y * bitmap.height).roundToInt()
+                val srcCx = loupeImgPoint.x.roundToInt()
+                val srcCy = loupeImgPoint.y.roundToInt()
                 val srcLeft = (srcCx - srcHalfW).coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
                 val srcTop = (srcCy - srcHalfH).coerceIn(0, (bitmap.height - 1).coerceAtLeast(0))
                 val srcRight = (srcCx + srcHalfW).coerceIn(srcLeft + 1, bitmap.width)
@@ -788,7 +992,6 @@ private fun InteractiveQuadCropEditor(
                         dstOffset = IntOffset((loupeCenter.x - loupeRadius).roundToInt(), (loupeCenter.y - loupeRadius).roundToInt()),
                         dstSize = IntSize((loupeRadius * 2).roundToInt(), (loupeRadius * 2).roundToInt())
                     )
-                    // Precision crosshair
                     drawLine(
                         color = BurntOrange,
                         start = Offset(loupeCenter.x - 14.dp.toPx(), loupeCenter.y),
@@ -812,3 +1015,6 @@ private fun InteractiveQuadCropEditor(
         }
     }
 }
+
+private fun lerpOffset(a: Offset, b: Offset, t: Float): Offset =
+    Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)

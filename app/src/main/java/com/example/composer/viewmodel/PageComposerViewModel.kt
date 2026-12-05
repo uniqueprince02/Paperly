@@ -42,9 +42,12 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+import com.example.ui.components.MessageType
+
 data class ComposerSnackbarEvent(
     val message: String,
-    val withUndoAction: Boolean = false
+    val withUndoAction: Boolean = false,
+    val type: MessageType = if (withUndoAction) MessageType.ACTION else MessageType.INFO
 )
 
 data class ComposerUiState(
@@ -1099,7 +1102,6 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
             }
         }
         ensureBitmapsLoaded(_uiState.value.pages)
-        _snackbarEvents.trySend(ComposerSnackbarEvent("Image replaced", withUndoAction = false))
     }
 
     // --- Copy / Cut / Paste / Duplicate / Duplicate to All Pages ---
@@ -1231,7 +1233,6 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
             )
         }
         rememberRecentColor(stroke.colorArgb)
-        _snackbarEvents.trySend(ComposerSnackbarEvent("Applied border & shadow to all images"))
     }
 
     fun rememberRecentColor(argb: Long) {
@@ -1405,7 +1406,6 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                 snapGuides = emptyList()
             )
         }
-        _snackbarEvents.trySend(ComposerSnackbarEvent("Applied ${layout.label}"))
     }
 
     // --- High-res 300 DPI Export ---
@@ -1432,7 +1432,7 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isExporting = false, exportProgressText = "") }
-                _snackbarEvents.trySend(ComposerSnackbarEvent(err.message ?: "Export failed"))
+                _snackbarEvents.trySend(ComposerSnackbarEvent(err.message ?: "Export failed", type = MessageType.ERROR))
             }
         }
     }
@@ -1465,7 +1465,7 @@ class PageComposerViewModel(application: Application) : AndroidViewModel(applica
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isExporting = false, exportProgressText = "") }
-                _snackbarEvents.trySend(ComposerSnackbarEvent(err.message ?: "Image export failed"))
+                _snackbarEvents.trySend(ComposerSnackbarEvent(err.message ?: "Image export failed", type = MessageType.ERROR))
             }
         }
     }

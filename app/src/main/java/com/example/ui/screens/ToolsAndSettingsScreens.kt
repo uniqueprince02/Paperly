@@ -198,7 +198,6 @@ fun ToolsHubScreen(
                         mainVm.convertPdfToExcel(uri) { file, name, mime, type ->
                             lastConverted = ConvertedArtifact(file, name, mime, type)
                             selectedTab = 5
-                            mainVm.showToast("Converted to $name")
                         }
                     }
                 }
@@ -207,7 +206,6 @@ fun ToolsHubScreen(
                         mainVm.convertExcelToPdf(uri) { file, name, mime, type ->
                             lastConverted = ConvertedArtifact(file, name, mime, type)
                             selectedTab = 5
-                            mainVm.showToast("Converted to $name")
                         }
                     }
                 }
@@ -216,7 +214,6 @@ fun ToolsHubScreen(
                         mainVm.convertPdfToWord(uri) { file, name, mime, type ->
                             lastConverted = ConvertedArtifact(file, name, mime, type)
                             selectedTab = 5
-                            mainVm.showToast("Converted to $name")
                         }
                     }
                 }
@@ -225,7 +222,6 @@ fun ToolsHubScreen(
                         mainVm.convertWordToPdf(uri) { file, name, mime, type ->
                             lastConverted = ConvertedArtifact(file, name, mime, type)
                             selectedTab = 5
-                            mainVm.showToast("Converted to $name")
                         }
                     }
                 }
@@ -528,7 +524,6 @@ private fun MergePdfToolPane(mainVm: MainViewModel, isDark: Boolean, reduceTrans
                 onClick = {
                     mainVm.executeMergePdfs { file, name ->
                         lastMerged = file to name
-                        mainVm.showToast("Merged ${mergeList.size} PDFs!")
                     }
                 },
                 enabled = mergeList.size >= 2,
@@ -657,7 +652,6 @@ private fun ImagesToPdfToolPane(
             onClick = {
                 mainVm.convertImagesToPdf(pageSize, marginPt, landscape) { f, name ->
                     resultPdf = f to name
-                    mainVm.showToast("PDF created from ${images.size} image(s)!")
                 }
             },
             enabled = images.isNotEmpty(),
@@ -768,7 +762,6 @@ private fun BatchQueueToolPane(mainVm: MainViewModel, isDark: Boolean, reduceTra
                 onClick = {
                     mainVm.runBatchQueue(selectedOp) { f, name, mime ->
                         batchResult = Triple(f, name, mime)
-                        mainVm.showToast("Batch complete: $name")
                     }
                 },
                 enabled = items.isNotEmpty(),
@@ -934,7 +927,6 @@ private fun UniversalConvertPane(
         if (uri != null) {
             mainVm.convertPdfToExcel(uri) { f, name, mime, type ->
                 onUpdateConverted(ConvertedArtifact(f, name, mime, type))
-                mainVm.showToast("Converted to $name")
             }
         }
     }
@@ -942,7 +934,6 @@ private fun UniversalConvertPane(
         if (uri != null) {
             mainVm.convertExcelToPdf(uri) { f, name, mime, type ->
                 onUpdateConverted(ConvertedArtifact(f, name, mime, type))
-                mainVm.showToast("Converted to $name")
             }
         }
     }
@@ -950,7 +941,6 @@ private fun UniversalConvertPane(
         if (uri != null) {
             mainVm.convertPdfToWord(uri) { f, name, mime, type ->
                 onUpdateConverted(ConvertedArtifact(f, name, mime, type))
-                mainVm.showToast("Converted to $name")
             }
         }
     }
@@ -958,7 +948,6 @@ private fun UniversalConvertPane(
         if (uri != null) {
             mainVm.convertWordToPdf(uri) { f, name, mime, type ->
                 onUpdateConverted(ConvertedArtifact(f, name, mime, type))
-                mainVm.showToast("Converted to $name")
             }
         }
     }
@@ -966,7 +955,6 @@ private fun UniversalConvertPane(
         if (uri != null) {
             mainVm.convertPptxToPdf(uri) { f, name, mime, type ->
                 onUpdateConverted(ConvertedArtifact(f, name, mime, type))
-                mainVm.showToast("Converted to $name")
             }
         }
     }
@@ -974,7 +962,6 @@ private fun UniversalConvertPane(
         if (uri != null) {
             mainVm.convertPptxToImagesZip(uri) { f, name, mime, type ->
                 onUpdateConverted(ConvertedArtifact(f, name, mime, type))
-                mainVm.showToast("Exported $name")
             }
         }
     }

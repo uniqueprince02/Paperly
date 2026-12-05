@@ -155,7 +155,7 @@ fun SettingsScreen(
         if (queuedFile != null && AppUpdaterInstaller.canInstallPackages(context)) {
             mainVm.onAppResumedForPendingUpdate()
         } else if (queuedFile != null) {
-            mainVm.showToast("Permission is needed to update Paperly in-place.")
+            mainVm.showToast("Permission is needed to update Paperly in-place.", com.example.ui.components.MessageType.ERROR)
         }
     }
 
@@ -639,7 +639,7 @@ fun SettingsScreen(
                         reduceTransparency = a11y.reduceTransparency,
                         onClick = {
                             openExternalUrl(context, SupportConstants.INSTAGRAM_URL) {
-                                mainVm.showToast("Unable to open Instagram link.")
+                                mainVm.showToast("Unable to open Instagram link.", com.example.ui.components.MessageType.ERROR)
                             }
                         },
                         leadingContent = {
@@ -681,7 +681,7 @@ fun SettingsScreen(
                         highlightBorder = coffeeBorder,
                         onClick = {
                             openExternalUrl(context, SupportConstants.COFFEE_URL) {
-                                mainVm.showToast("Unable to open Buy Me a Coffee link.")
+                                mainVm.showToast("Unable to open Buy Me a Coffee link.", com.example.ui.components.MessageType.ERROR)
                             }
                         },
                         leadingContent = {
@@ -842,7 +842,7 @@ fun SettingsScreen(
                             available = available,
                             onFallbackOpenReleaseUrl = { releaseUrl ->
                                 openExternalUrl(context, releaseUrl) {
-                                    mainVm.showToast("Unable to open GitHub release link.")
+                                    mainVm.showToast("Unable to open GitHub release link.", com.example.ui.components.MessageType.ERROR)
                                 }
                             },
                             onReadyToInstall = { apkFile, warning, isSigMismatch ->
@@ -877,7 +877,7 @@ fun SettingsScreen(
                     },
                     onOpenReleaseBrowser = { releaseUrl ->
                         openExternalUrl(context, releaseUrl) {
-                            mainVm.showToast("Unable to open GitHub release link.")
+                            mainVm.showToast("Unable to open GitHub release link.", com.example.ui.components.MessageType.ERROR)
                         }
                     },
                     onEditGithubRepo = { showGithubRepoDialog = true },
@@ -1129,7 +1129,7 @@ fun SettingsScreen(
                                     AppUpdaterInstaller.createInstallPermissionSettingsIntent(context)
                                 )
                             }.onFailure {
-                                mainVm.showToast("Unable to open Install unknown apps settings.")
+                                mainVm.showToast("Unable to open Install unknown apps settings.", com.example.ui.components.MessageType.ERROR)
                             }
                         }
                     },
@@ -1192,7 +1192,7 @@ fun SettingsScreen(
             onOpenInstallFile = {
                 mainVm.dismissSignatureMismatchDialog()
                 AppUpdaterInstaller.openApkWithSystemViewer(context, apkFile).onFailure { err ->
-                    mainVm.showToast(err.message ?: "Unable to open install file.")
+                    mainVm.showToast(err.message ?: "Unable to open install file.", com.example.ui.components.MessageType.ERROR)
                 }
             },
             onDismiss = { mainVm.dismissSignatureMismatchDialog() }

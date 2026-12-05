@@ -76,10 +76,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -148,8 +144,10 @@ import com.example.composer.model.SnapGuideLine
 import com.example.composer.model.SnapGuideOrientation
 import com.example.composer.viewmodel.PageComposerViewModel
 import com.example.model.OperationProgress
+import com.example.ui.components.AppMessage
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
+import com.example.ui.components.MessageType
 import com.example.ui.components.ProgressOverlayDialog
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
@@ -204,7 +202,6 @@ fun PageComposerScreen(
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
     val haptics = LocalHapticFeedback.current
-    val snackbarHostState = remember { SnackbarHostState() }
 
     var activeSheet by remember { mutableStateOf(ComposerSheetType.NONE) }
     var activeBottomPanel by remember { mutableStateOf(ComposerBottomPanel.NONE) }
@@ -252,13 +249,15 @@ fun PageComposerScreen(
 
     LaunchedEffect(Unit) {
         composerVm.snackbarEvents.collect { evt ->
-            val res = snackbarHostState.showSnackbar(
-                message = evt.message,
-                actionLabel = if (evt.withUndoAction) "Undo" else null,
-                duration = if (evt.withUndoAction) SnackbarDuration.Long else SnackbarDuration.Short
-            )
-            if (res == SnackbarResult.ActionPerformed && evt.withUndoAction) {
-                composerVm.undo()
+            if (evt.withUndoAction) {
+                AppMessage.show(
+                    type = MessageType.ACTION,
+                    text = evt.message,
+                    actionLabel = "Undo",
+                    onAction = { composerVm.undo() }
+                )
+            } else {
+                AppMessage.show(evt.type, evt.message)
             }
         }
     }
@@ -308,12 +307,6 @@ fun PageComposerScreen(
     ) {
         Scaffold(
             containerColor = Color.Transparent,
-            snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier.navigationBarsPadding()
-                )
-            },
             topBar = {
                 Column(
                     modifier = Modifier

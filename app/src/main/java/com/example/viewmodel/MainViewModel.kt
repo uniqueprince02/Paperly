@@ -53,6 +53,7 @@ import com.example.service.TextCodeService
 import com.example.service.UpdateCheckResult
 import com.example.service.UpdateCheckerService
 import com.example.service.UpdateErrorKind
+import com.example.ui.components.MessageType
 import com.example.util.SupportConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +97,7 @@ data class RenameTargetInfo(
 
 data class PaperlyToastEvent(
     val message: String,
+    val type: MessageType = MessageType.INFO,
     val actionLabel: String? = null,
     val renameTarget: RenameTargetInfo? = null,
     val undoDeleteBatchId: String? = null
@@ -497,7 +499,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasCompletedInitialScan = true
                 scheduleDevicePageCountResolution(docs)
             }.onFailure {
-                showToast("Could not scan device documents.")
+                showToast("Could not scan device documents.", MessageType.ERROR)
             }
             _isScanningDocs.value = false
         }
@@ -582,7 +584,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                 )
             }.onFailure {
-                showToast(it.message ?: "Unable to share selected document(s).")
+                showToast(it.message ?: "Unable to share selected document(s).", MessageType.ERROR)
             }
         }
     }
@@ -590,7 +592,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun shareRecentFile(item: RecentFileItem) {
         val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
         if (parsed == null || item.uriString.isBlank()) {
-            showToast("Re-open ${item.name} once to grant file access before sharing.")
+            showToast("Re-open ${item.name} once to grant file access before sharing.", MessageType.ERROR)
             return
         }
         viewModelScope.launch {
@@ -616,7 +618,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
             }.onFailure {
-                showToast(it.message ?: "Unable to share ${item.name}.")
+                showToast(it.message ?: "Unable to share ${item.name}.", MessageType.ERROR)
             }
         }
     }
@@ -625,7 +627,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (docIds.isEmpty()) return
         viewModelScope.launch {
             prefsRepo.setFavoriteDocs(docIds, starred)
-            showToast(if (starred) "Added to starred" else "Removed from starred")
         }
     }
 
@@ -683,6 +684,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _toastEvents.trySend(
                         PaperlyToastEvent(
                             message = msg,
+                            type = MessageType.ACTION,
                             actionLabel = "Undo",
                             undoDeleteBatchId = batchId
                         )
@@ -693,9 +695,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else "Deleted ${deletedIds.size} documents"
                 )
                 deletedIds.isNotEmpty() -> showToast(
-                    "Deleted ${deletedIds.size}, failed to delete $failedCount file(s)"
+                    "Deleted ${deletedIds.size}, failed to delete $failedCount file(s)",
+                    MessageType.ERROR
                 )
-                else -> showToast("Could not delete selected file(s). Check storage permissions.")
+                else -> showToast("Could not delete selected file(s). Check storage permissions.", MessageType.ERROR)
             }
         }
     }
@@ -748,7 +751,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 showToast(if (restored.size == 1) "Restored ${restored.first().name}" else "Restored ${restored.size} files")
             } else {
-                showToast("Could not restore deleted file(s).")
+                showToast("Could not restore deleted file(s).", MessageType.ERROR)
             }
         }
     }
@@ -810,7 +813,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { file ->
                 onReady(file)
             }.onFailure { err ->
-                showToast(err.message ?: "Unable to read $displayName.")
+                showToast(err.message ?: "Unable to read $displayName.", MessageType.ERROR)
             }
         }
     }
@@ -900,7 +903,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openMergeWithDeviceDocs(docs: List<DeviceDocumentItem>) {
         val pdfs = docs.filter { it.docType == DocType.PDF }
         if (pdfs.size < 2) {
-            showToast("Select at least 2 PDF files to merge.")
+            showToast("Select at least 2 PDF files to merge.", MessageType.ERROR)
             return
         }
         viewModelScope.launch {
@@ -910,7 +913,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (copied.size < 2) {
-                showToast("Could not read selected PDF files.")
+                showToast("Could not read selected PDF files.", MessageType.ERROR)
                 return@launch
             }
             _mergeList.value = copied
@@ -921,7 +924,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun compressDeviceDocuments(docs: List<DeviceDocumentItem>) {
         val supported = docs.filter { it.docType == DocType.PDF || it.docType == DocType.IMAGE }
         if (supported.isEmpty()) {
-            showToast("Compress works on PDF or image files.")
+            showToast("Compress works on PDF or image files.", MessageType.ERROR)
             return
         }
         if (supported.size == 1) {
@@ -943,7 +946,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else {
             val firstPdf = supported.first { it.docType == DocType.PDF }
-            showToast("Opening ${firstPdf.name} in Compress tool")
             openDeviceDocument(firstPdf, initialPdfTab = "COMPRESS")
         }
     }
@@ -976,7 +978,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _navEvents.trySend(MainNavEvent.OpenWorkspace(item.docType))
             } catch (e: Exception) {
-                showToast(e.message ?: "Unable to open ${item.name}.")
+                showToast(e.message ?: "Unable to open ${item.name}.", MessageType.ERROR)
             } finally {
                 _progress.value = null
             }
@@ -1006,10 +1008,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 } else {
-                    showToast("Unsupported file format.")
+                    showToast("Unsupported file format.", MessageType.ERROR)
                 }
             } else {
-                showToast("${pinnedName ?: "Pinned file"} is no longer on this device.")
+                showToast("${pinnedName ?: "Pinned file"} is no longer on this device.", MessageType.ERROR)
             }
             return
         }
@@ -1037,9 +1039,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showToast(msg: String) {
+    fun showToast(msg: String, type: MessageType = MessageType.INFO) {
+        if (type == MessageType.TOGGLE) return
         _toastMessage.trySend(msg)
-        _toastEvents.trySend(PaperlyToastEvent(msg))
+        _toastEvents.trySend(PaperlyToastEvent(message = msg, type = type))
     }
 
     private fun showToastWithRename(msg: String, renameTarget: RenameTargetInfo) {
@@ -1047,6 +1050,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastEvents.trySend(
             PaperlyToastEvent(
                 message = msg,
+                type = MessageType.ACTION,
                 actionLabel = "Rename",
                 renameTarget = renameTarget
             )
@@ -1056,7 +1060,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelActiveTask() {
         activeJob?.cancel()
         _progress.value = null
-        showToast("Operation cancelled")
     }
 
     fun runTask(
@@ -1075,9 +1078,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: CancellationException) {
                 // User cancelled
             } catch (oom: OutOfMemoryError) {
-                showToast("File is too large for available memory. Try a smaller resolution or page range.")
+                showToast("File is too large for available memory. Try a smaller resolution or page range.", MessageType.ERROR)
             } catch (e: Exception) {
-                showToast(e.message ?: "Something went wrong while processing.")
+                showToast(e.message ?: "Something went wrong while processing.", MessageType.ERROR)
             } finally {
                 _progress.value = null
             }
@@ -1088,7 +1091,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val inspected = fileHelper.inspectUri(uri)
             if (inspected.docType == DocType.UNSUPPORTED) {
-                showToast(inspected.unsupportedReason ?: "Unsupported file format.")
+                showToast(inspected.unsupportedReason ?: "Unsupported file format.", MessageType.ERROR)
                 return@launch
             }
             _progress.value = OperationProgress("Opening file", inspected.name, null, false)
@@ -1117,7 +1120,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _navEvents.trySend(MainNavEvent.OpenWorkspace(inspected.docType))
             } catch (e: Exception) {
-                showToast(e.message ?: "Could not open ${inspected.name}.")
+                showToast(e.message ?: "Could not open ${inspected.name}.", MessageType.ERROR)
             } finally {
                 _progress.value = null
             }
@@ -1152,7 +1155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             BatchQueueItem(name = info.name, sizeBytes = info.sizeBytes, uri = uri)
                         }
                     if (_batchItems.value.isEmpty()) {
-                        showToast("None of the selected files are in a supported format.")
+                        showToast("None of the selected files are in a supported format.", MessageType.ERROR)
                     } else {
                         _navEvents.trySend(MainNavEvent.OpenTools("BATCH"))
                     }
@@ -1339,7 +1342,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }.onFailure { err ->
-                    showToast(err.message ?: "Failed to save ${reserved.fullFileName}")
+                    showToast(err.message ?: "Failed to save ${reserved.fullFileName}", MessageType.ERROR)
                 }
             }
         }
@@ -1385,7 +1388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }.onFailure { err ->
-                    showToast(err.message ?: "Failed to save $resolvedName")
+                    showToast(err.message ?: "Failed to save $resolvedName", MessageType.ERROR)
                 }
             }
         }
@@ -1432,7 +1435,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }.onFailure {
-                showToast(it.message ?: "Failed to save file.")
+                showToast(it.message ?: "Failed to save file.", MessageType.ERROR)
             }
         }
     }
@@ -1477,7 +1480,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else null
                 )
             }.onFailure {
-                showToast(it.message ?: "Unable to open share sheet.")
+                showToast(it.message ?: "Unable to open share sheet.", MessageType.ERROR)
             }
         }
     }
@@ -1532,7 +1535,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 showToast("Renamed to $finalName")
             }.onFailure { err ->
-                showToast(err.message ?: "Could not rename ${target.currentName}.")
+                showToast(err.message ?: "Could not rename ${target.currentName}.", MessageType.ERROR)
             }
         }
     }
@@ -1584,7 +1587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 showToast("Renamed to $finalName")
             }.onFailure { err ->
-                showToast(err.message ?: "Could not rename file.")
+                showToast(err.message ?: "Could not rename file.", MessageType.ERROR)
             }
         }
     }
@@ -1623,7 +1626,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun executeMergePdfs(onReady: (File, String) -> Unit) {
         val items = _mergeList.value
         if (items.size < 2) {
-            showToast("Add at least 2 PDF files to merge.")
+            showToast("Add at least 2 PDF files to merge.", MessageType.ERROR)
             return
         }
         runTask("Merging PDFs", "Combining ${items.size} documents...") { update ->
@@ -1712,7 +1715,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val items = _imagesForPdf.value
         if (items.isEmpty()) {
-            showToast("Select at least one image.")
+            showToast("Select at least one image.", MessageType.ERROR)
             return
         }
         val shouldWatermark = imagesFromScan && settings.value.watermarkScansAndCollages
@@ -1752,7 +1755,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun runBatchQueue(operation: BatchOperationType, onOutputReady: (File, String, String) -> Unit) {
         val queue = _batchItems.value
         if (queue.isEmpty()) {
-            showToast("Add files to the batch queue first.")
+            showToast("Add files to the batch queue first.", MessageType.ERROR)
             return
         }
         runTask("Running Batch Queue", operation.label) { update ->
@@ -1832,7 +1835,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _diffFileNames.value = leftInfo.name to rightInfo.name
                 _diffLines.value = lines
             }.onFailure {
-                showToast(it.message ?: "Failed to compare files.")
+                showToast(it.message ?: "Failed to compare files.", MessageType.ERROR)
             }
         }
     }
@@ -1966,15 +1969,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Settings ---
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(themeMode = mode) }
-        showToast("Theme set to ${mode.label}")
     }
 
     fun setUseDynamicColor(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(useDynamicColor = enabled) }
-        showToast(
-            if (enabled) "Device wallpaper colors enabled"
-            else "Using default Paperly colors"
-        )
     }
 
     fun cycleThemeMode() {
@@ -1988,30 +1986,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDefaultCompression(mode: CompressionMode) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(defaultCompression = mode) }
-        showToast("Default compression set to ${mode.label}")
     }
 
     fun setDefaultOcrLanguage(lang: OcrLanguage) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(defaultOcrLanguage = lang) }
-        showToast("OCR language set to ${lang.label}")
     }
 
     fun setDefaultPageSize(size: PdfPageSize) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(defaultPageSize = size) }
-        showToast("Default page size set to ${size.label}")
     }
 
     fun setAskFileNameBeforeSaving(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(askFileNameBeforeSaving = enabled) }
-        showToast(if (enabled) "Save file sheet enabled" else "Quick auto-save enabled (PaperlyN)")
     }
 
     fun setWatermarkScansAndCollages(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(watermarkScansAndCollages = enabled) }
-        showToast(
-            if (enabled) "\"Made in Paperly\" watermark turned On"
-            else "\"Made in Paperly\" watermark turned Off"
-        )
     }
 
     fun setComposerPositionStepPx(stepPx: Int) = viewModelScope.launch {
@@ -2037,8 +2027,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePinnedQuickTool(toolId: String, label: String) = viewModelScope.launch {
-        val pinnedNow = prefsRepo.togglePinnedQuickTool(toolId)
-        showToast(if (pinnedNow) "Pinned $label to Home" else "Unpinned $label")
+        prefsRepo.togglePinnedQuickTool(toolId)
     }
 
     fun completeOnboardingTour() = viewModelScope.launch {
@@ -2051,12 +2040,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearRecentFiles() = viewModelScope.launch {
         prefsRepo.clearRecentFiles()
-        showToast("Recent files list cleared")
     }
 
     fun resetAllSettings() = viewModelScope.launch {
         prefsRepo.resetSettings()
-        showToast("All settings reset to default")
     }
 
     fun setAutoCheckUpdatesOnLaunch(enabled: Boolean) = viewModelScope.launch {
@@ -2151,13 +2138,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) = viewModelScope.launch {
         val normalized = UpdateCheckerService.normalizeGithubRepoInput(rawInput)
         if (normalized == null) {
-            showToast("Enter a valid GitHub repo (e.g. username/Paperly)")
+            showToast("Enter a valid GitHub repo (e.g. username/Paperly)", MessageType.ERROR)
             return@launch
         }
         prefsRepo.setGithubRepo(normalized)
         prefsRepo.clearUpdateCacheAndPending()
         _appUpdateState.value = AppUpdateUiState.Idle
-        showToast("GitHub repo saved: $normalized")
         if (checkAfterSave) {
             checkForAppUpdates(repoOverride = normalized, onUpdateAvailable = onUpdateAvailable)
         }
@@ -2222,7 +2208,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val targetRepo = (repoOverride ?: githubRepo.value).ifBlank { SupportConstants.GITHUB_REPO }
         if (targetRepo.isBlank()) {
             _appUpdateState.value = AppUpdateUiState.NotAvailable("Not available — no GitHub release link configured")
-            showToast("Update not available")
             return
         }
         viewModelScope.launch {
@@ -2248,7 +2233,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastUpdateCheckAttempt = available
                         _appUpdateState.value = available
                         prefsRepo.setLastSeenUpdateVersion(result.latestVersion)
-                        showToast("Update v${result.latestVersion} available!")
                         onUpdateAvailable(available)
                     }
                     is UpdateCheckResult.NotAvailable -> {
@@ -2329,7 +2313,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val apkUrl = available.apkDownloadUrl
         if (apkUrl.isNullOrBlank()) {
-            showToast("Opening GitHub Release page to download APK...")
             onFallbackOpenReleaseUrl(available.releaseUrl)
             return
         }
@@ -2517,7 +2500,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
                     val cleanVer = installed.versionName.trim().removePrefix("v").removePrefix("V")
                     _appUpdateState.value = AppUpdateUiState.NotAvailable("You have the latest version (v$cleanVer)")
-                    showToast("No newer version available")
                     return@onSuccess
                 }
                 val warning = compatibilityWarningText(compat)
@@ -2650,7 +2632,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cleanVer = installed.versionName.trim().removePrefix("v").removePrefix("V")
             _appUpdateState.value = AppUpdateUiState.NotAvailable("You have the latest version (v$cleanVer)")
             viewModelScope.launch { prefsRepo.clearUpdateCacheAndPending() }
-            showToast("No newer version available")
             return
         }
         if (compat is ApkCompatibilityResult.PackageMismatch) {

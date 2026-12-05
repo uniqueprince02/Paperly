@@ -21,10 +21,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,7 +31,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.platform.LocalContext
@@ -44,8 +39,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.model.DocType
@@ -53,8 +50,11 @@ import com.example.composer.ui.PageComposerScreen
 import com.example.scanner.ui.DocumentScannerScreen
 import com.example.service.AppUpdaterInstaller
 import com.example.service.InstallStatusEvent
+import com.example.ui.components.AppMessage
+import com.example.ui.components.AppMessageHost
 import com.example.ui.components.FileOptionsHost
 import com.example.ui.components.FileOptionsTarget
+import com.example.ui.components.MessageType
 import com.example.ui.components.OnboardingTourDialog
 import com.example.ui.components.PaperlySplashScreen
 import com.example.ui.components.ProgressOverlayDialog
@@ -142,7 +142,7 @@ fun PaperlyRootApp(
     val hasSeenTour by mainVm.hasSeenOnboardingTour.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
     var activeRenameTarget by remember { mutableStateOf<RenameTargetInfo?>(null) }
     var activeOptionsTarget by remember { mutableStateOf<FileOptionsTarget?>(null) }
     var activePdfTabCallback by remember { mutableStateOf<((com.example.model.PdfWorkspaceTab) -> Unit)?>(null) }
@@ -152,7 +152,7 @@ fun PaperlyRootApp(
     ) { granted ->
         mainVm.refreshStorageAndScan()
         if (!granted) {
-            mainVm.showToast("Storage permission denied. You can still open files with Open File.")
+            mainVm.showToast("Storage permission denied. You can still open files with Open File.", MessageType.ERROR)
         }
     }
 
@@ -212,7 +212,7 @@ fun PaperlyRootApp(
                 runCatching {
                     context.startActivity(event.confirmIntent)
                 }.onFailure {
-                    mainVm.showToast("Unable to launch Android installer prompt.")
+                    mainVm.showToast("Unable to launch Android installer prompt.", MessageType.ERROR)
                 }
             }
         }
@@ -254,7 +254,6 @@ fun PaperlyRootApp(
     ) { uri: Uri? ->
         if (uri != null) {
             mainVm.convertPdfToExcel(uri) { file, name, _, type ->
-                mainVm.showToast("Converted to $name")
                 if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
             }
         }
@@ -265,7 +264,6 @@ fun PaperlyRootApp(
     ) { uri: Uri? ->
         if (uri != null) {
             mainVm.convertExcelToPdf(uri) { file, name, _, type ->
-                mainVm.showToast("Converted to $name")
                 if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
             }
         }
@@ -276,7 +274,6 @@ fun PaperlyRootApp(
     ) { uri: Uri? ->
         if (uri != null) {
             mainVm.convertPdfToWord(uri) { file, name, _, type ->
-                mainVm.showToast("Converted to $name")
                 if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
             }
         }
@@ -287,7 +284,6 @@ fun PaperlyRootApp(
     ) { uri: Uri? ->
         if (uri != null) {
             mainVm.convertWordToPdf(uri) { file, name, _, type ->
-                mainVm.showToast("Converted to $name")
                 if (type != null) mainVm.openGeneratedFileInWorkspace(file, name, type)
             }
         }
@@ -300,15 +296,32 @@ fun PaperlyRootApp(
 
     LaunchedEffect(Unit) {
         mainVm.toastEvents.collect { event ->
-            val result = snackbarHostState.showSnackbar(
-                message = event.message,
-                actionLabel = event.actionLabel,
-                duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                when {
-                    event.renameTarget != null -> activeRenameTarget = event.renameTarget
-                    event.undoDeleteBatchId != null -> mainVm.undoDeleteBatch(event.undoDeleteBatchId)
+            if (event.type == MessageType.TOGGLE) return@collect
+            when {
+                event.renameTarget != null -> {
+                    val renameTarget = event.renameTarget
+                    AppMessage.show(
+                        type = MessageType.ACTION,
+                        text = event.message,
+                        actionLabel = event.actionLabel ?: "Rename",
+                        onAction = { activeRenameTarget = renameTarget }
+                    )
+                }
+                event.undoDeleteBatchId != null -> {
+                    val batchId = event.undoDeleteBatchId
+                    AppMessage.show(
+                        type = MessageType.ACTION,
+                        text = event.message,
+                        actionLabel = event.actionLabel ?: "Undo",
+                        onAction = { mainVm.undoDeleteBatch(batchId) }
+                    )
+                }
+                else -> {
+                    AppMessage.show(
+                        type = event.type,
+                        text = event.message,
+                        actionLabel = event.actionLabel
+                    )
                 }
             }
         }
@@ -468,7 +481,6 @@ fun PaperlyRootApp(
                                 "CONVERT_PDF_DOCX" -> pinnedPdfToWordLauncher.launch(arrayOf("application/pdf"))
                                 "CONVERT_DOCX_PDF" -> pinnedWordToPdfLauncher.launch(arrayOf("*/*"))
                                 "SPLIT", "COMPRESS", "OCR", "SIGN" -> {
-                                    mainVm.showToast("Pick a PDF or Image to use $toolId")
                                     openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
                                 }
                                 else -> navController.navigate(ToolsHubRoute("QUICK_TOOLS"))
@@ -568,8 +580,7 @@ fun PaperlyRootApp(
                         initialTool = route.initialTool,
                         mainVm = mainVm,
                         onOpenSinglePicker = { openSinglePicker.launch(arrayOf("*/*")) },
-                        onOpenPdfToolPicker = { toolId ->
-                            mainVm.showToast("Pick a PDF or Image to use $toolId")
+                        onOpenPdfToolPicker = { _ ->
                             openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
                         },
                         onOpenScannerFromImages = { navController.navigate(ScannerRoute(returnToImagesToPdf = true)) },
@@ -623,13 +634,19 @@ fun PaperlyRootApp(
                 }
             }
 
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(16.dp)
-            )
+            val dest = currentBackStackEntry?.destination
+            val messageBottomClearance = when {
+                dest?.hasRoute<HomeRoute>() == true -> 98.dp
+                dest?.hasRoute<PdfWorkspaceRoute>() == true ||
+                    dest?.hasRoute<DocxWorkspaceRoute>() == true ||
+                    dest?.hasRoute<SpreadsheetWorkspaceRoute>() == true ||
+                    dest?.hasRoute<PptxWorkspaceRoute>() == true ||
+                    dest?.hasRoute<ImageWorkspaceRoute>() == true ||
+                    dest?.hasRoute<PageComposerRoute>() == true ||
+                    dest?.hasRoute<ScannerRoute>() == true -> 92.dp
+                else -> 20.dp
+            }
+            AppMessageHost(bottomClearance = messageBottomClearance)
 
             progress?.let { op ->
                 ProgressOverlayDialog(

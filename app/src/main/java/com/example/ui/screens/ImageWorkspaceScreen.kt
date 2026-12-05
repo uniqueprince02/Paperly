@@ -135,7 +135,7 @@ fun ImageWorkspaceScreen(
         }.onSuccess { res ->
             processedResult = res
         }.onFailure {
-            mainVm.showToast(it.message ?: "Image processing failed.")
+            mainVm.showToast(it.message ?: "Image processing failed.", com.example.ui.components.MessageType.ERROR)
         }
     }
 

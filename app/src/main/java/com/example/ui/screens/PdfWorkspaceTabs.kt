@@ -316,7 +316,7 @@ fun PdfPagesTab(
                         val src = state.currentFile ?: return@OutlinedButton
                         val sel = state.selectedPages.toList()
                         if (sel.isEmpty()) {
-                            mainVm.showToast("Select pages first.")
+                            mainVm.showToast("Select pages first.", com.example.ui.components.MessageType.ERROR)
                             return@OutlinedButton
                         }
                         mainVm.runTask("Extracting Pages", "Building new PDF...") {
@@ -343,9 +343,8 @@ fun PdfPagesTab(
                         insertBlankAfter = state.pageOrder.lastOrNull(),
                         onCommitted = { f ->
                             mainVm.updateActiveSessionFile(f)
-                            mainVm.showToast("Blank page inserted")
                         },
-                        onError = { mainVm.showToast(it) }
+                        onError = { mainVm.showToast(it, com.example.ui.components.MessageType.ERROR) }
                     )
                 }) {
                     Icon(Icons.Default.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -356,14 +355,13 @@ fun PdfPagesTab(
                     pdfVm.commitPageChanges(
                         onCommitted = { f ->
                             mainVm.updateActiveSessionFile(f)
-                            mainVm.showToast("Page changes applied")
                             mainVm.requestSaveAs(
                                 f,
                                 mainVm.reservePaperlyName("pdf").fullFileName,
                                 "application/pdf"
                             )
                         },
-                        onError = { mainVm.showToast(it) }
+                        onError = { mainVm.showToast(it, com.example.ui.components.MessageType.ERROR) }
                     )
                 }) {
                     Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -611,9 +609,8 @@ fun PdfFormsTab(
                         flatten = flatten,
                         onSaved = { f ->
                             mainVm.updateActiveSessionFile(f)
-                            mainVm.showToast("Form fields saved!")
                         },
-                        onError = { mainVm.showToast(it) }
+                        onError = { mainVm.showToast(it, com.example.ui.components.MessageType.ERROR) }
                     )
                 }) {
                     Text("Save Form")
@@ -1113,7 +1110,6 @@ fun PdfConvertTab(
                                     FileHelperService.mimeForExtension("xlsx"),
                                     com.example.model.DocType.XLSX
                                 )
-                                mainVm.showToast("Converted to $outName")
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -1138,7 +1134,6 @@ fun PdfConvertTab(
                                     FileHelperService.mimeForExtension("docx"),
                                     com.example.model.DocType.DOCX
                                 )
-                                mainVm.showToast("Converted to $outName")
                             }
                         },
                         modifier = Modifier.weight(1f)

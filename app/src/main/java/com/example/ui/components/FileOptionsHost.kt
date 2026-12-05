@@ -120,7 +120,7 @@ fun FileOptionsHost(
                     if (parsed != null) {
                         mainVm.openSingleUri(parsed, initialPdfTab = pdfTab)
                     } else {
-                        mainVm.showToast("Select ${target.displayName} again to open.")
+                        mainVm.showToast("Select ${target.displayName} again to open.", MessageType.ERROR)
                     }
                 }
                 !target.filePath.isNullOrBlank() -> {
@@ -139,7 +139,7 @@ fun FileOptionsHost(
                             initialPdfTab = pdfTab
                         )
                     } else {
-                        mainVm.showToast("File not found on device.")
+                        mainVm.showToast("File not found on device.", MessageType.ERROR)
                     }
                 }
             }
@@ -240,7 +240,7 @@ fun FileOptionsHost(
                                     mediaDir = File(mainVm.fileHelper.workspaceDir(), "docx_media")
                                 )
                                 res.onFailure { err ->
-                                    mainVm.showToast(err.message ?: "Unable to open print preview.")
+                                    mainVm.showToast(err.message ?: "Unable to open print preview.", MessageType.ERROR)
                                 }
                             }
                         }
@@ -253,9 +253,8 @@ fun FileOptionsHost(
                             filePath = target.filePath,
                             uriString = target.uriString
                         )
-                        when (pinResult) {
-                            PinShortcutResult.Requested -> mainVm.showToast("Pinned ${target.displayName} to home screen")
-                            is PinShortcutResult.UnsupportedOrFailed -> mainVm.showToast(pinResult.message)
+                        if (pinResult is PinShortcutResult.UnsupportedOrFailed) {
+                            mainVm.showToast(pinResult.message, MessageType.ERROR)
                         }
                     }
                     FileOptionAction.INFO -> {

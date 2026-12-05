@@ -46,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
         val UPDATE_ETAG = stringPreferencesKey("update_etag")
         val UPDATE_CACHED_JSON = stringPreferencesKey("update_cached_json")
         val PENDING_UPDATE_DOWNLOAD = stringPreferencesKey("pending_update_download")
+        val PDF_FIT_MODES = stringPreferencesKey("pdf_fit_modes")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -297,6 +298,37 @@ class PreferencesRepository(private val context: Context) {
                 it.name == item.name && it.sizeBytes == item.sizeBytes
             }).take(15)
             prefs[Keys.RECENT_FILES] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun getPdfFitMode(fileKey: String): com.example.viewmodel.PdfFitMode? {
+        if (fileKey.isBlank()) return null
+        val raw = context.paperlyDataStore.data.first()[Keys.PDF_FIT_MODES] ?: return null
+        val map = runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() ?: return null
+        return when (map[fileKey]) {
+            com.example.viewmodel.PdfFitMode.FIT_PAGE.name -> com.example.viewmodel.PdfFitMode.FIT_PAGE
+            com.example.viewmodel.PdfFitMode.FIT_WIDTH.name -> com.example.viewmodel.PdfFitMode.FIT_WIDTH
+            else -> null
+        }
+    }
+
+    suspend fun savePdfFitMode(fileKey: String, mode: com.example.viewmodel.PdfFitMode) {
+        if (fileKey.isBlank()) return
+        if (mode != com.example.viewmodel.PdfFitMode.FIT_WIDTH &&
+            mode != com.example.viewmodel.PdfFitMode.FIT_PAGE
+        ) return
+        context.paperlyDataStore.edit { prefs ->
+            val current = prefs[Keys.PDF_FIT_MODES]?.let {
+                runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            current.remove(fileKey)
+            current[fileKey] = mode.name
+            // Keep bounded to most recent 50 files
+            while (current.size > 50) {
+                val oldestKey = current.keys.firstOrNull() ?: break
+                current.remove(oldestKey)
+            }
+            prefs[Keys.PDF_FIT_MODES] = json.encodeToString(current)
         }
     }
 

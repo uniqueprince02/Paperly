@@ -380,7 +380,6 @@ fun PdfEditModeView(
                     selectAfter = true
                 )
                 pdfVm.setEditTool(PdfEditTool.NONE)
-                mainVm.showToast("Image inserted — drag, resize, or rotate on page")
             }
         }
     }
@@ -404,7 +403,6 @@ fun PdfEditModeView(
                     selectAfter = true
                 )
                 pdfVm.setEditTool(PdfEditTool.NONE)
-                mainVm.showToast("Signature placed — drag or resize to fit")
             }
         )
     }
@@ -584,14 +582,13 @@ fun PdfEditModeView(
                                 pdfVm.bakeAnnotationsToPdf(
                                     onSaved = { newFile ->
                                         mainVm.updateActiveSessionFile(newFile)
-                                        mainVm.showToast("Edits saved into PDF!")
                                         mainVm.requestSaveAs(
                                             newFile,
                                             mainVm.reservePaperlyName("pdf").fullFileName,
                                             "application/pdf"
                                         )
                                     },
-                                    onError = { mainVm.showToast(it) }
+                                    onError = { mainVm.showToast(it, com.example.ui.components.MessageType.ERROR) }
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = BurntOrange),
@@ -886,10 +883,7 @@ fun PdfEditModeView(
                 ) {
                     FilterChip(
                         selected = state.activeEditTool == PdfEditTool.TEXT,
-                        onClick = {
-                            pdfVm.setEditTool(PdfEditTool.TEXT)
-                            mainVm.showToast("Tap anywhere on page to add text")
-                        },
+                        onClick = { pdfVm.setEditTool(PdfEditTool.TEXT) },
                         label = { Text("Add text") },
                         leadingIcon = { Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
@@ -907,10 +901,7 @@ fun PdfEditModeView(
                     )
                     FilterChip(
                         selected = state.activeEditTool == PdfEditTool.WHITEOUT,
-                        onClick = {
-                            pdfVm.setEditTool(PdfEditTool.WHITEOUT)
-                            mainVm.showToast("Drag across area to whiteout")
-                        },
+                        onClick = { pdfVm.setEditTool(PdfEditTool.WHITEOUT) },
                         label = { Text("Whiteout") },
                         leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
@@ -1162,14 +1153,13 @@ fun PdfAnnotateModeView(
                         pdfVm.bakeAnnotationsToPdf(
                             onSaved = { flatFile ->
                                 mainVm.updateActiveSessionFile(flatFile)
-                                mainVm.showToast("Annotations flattened into PDF")
                                 mainVm.requestSaveAs(
                                     flatFile,
                                     mainVm.reservePaperlyName("pdf").fullFileName,
                                     "application/pdf"
                                 )
                             },
-                            onError = { mainVm.showToast(it) }
+                            onError = { mainVm.showToast(it, com.example.ui.components.MessageType.ERROR) }
                         )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BurntOrange)
@@ -1183,7 +1173,6 @@ fun PdfAnnotateModeView(
                         showSaveChoiceDialog = false
                         val curFile = state.currentFile
                         if (curFile != null) {
-                            mainVm.showToast("Keeping ${state.annotations.size} annotation(s) editable in session")
                             onDoneToViewer()
                         }
                     }
@@ -1323,8 +1312,7 @@ fun PdfAnnotateModeView(
                                 val ny = (offset.y / size.height).coerceIn(0f, 1f)
                                 when {
                                     state.eraserActive -> {
-                                        val removed = pdfVm.eraseAnnotationAt(state.currentPage, nx, ny)
-                                        if (removed) mainVm.showToast("Annotation erased (Undo to restore)")
+                                        pdfVm.eraseAnnotationAt(state.currentPage, nx, ny)
                                     }
                                     state.activeAnnotateTool == PdfEditTool.TEXT -> {
                                         showNoteDialogAt = nx to ny
@@ -1516,13 +1504,13 @@ fun PdfAnnotateModeView(
                     )
                     FilterChip(
                         selected = !state.eraserActive && state.activeAnnotateTool == PdfEditTool.TEXT,
-                        onClick = { activeShapeSubMenu = false; pdfVm.setAnnotateTool(PdfEditTool.TEXT, eraser = false); mainVm.showToast("Tap page to place note") },
+                        onClick = { activeShapeSubMenu = false; pdfVm.setAnnotateTool(PdfEditTool.TEXT, eraser = false) },
                         label = { Text("Text note") },
                         leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
                     FilterChip(
                         selected = state.eraserActive,
-                        onClick = { activeShapeSubMenu = false; pdfVm.setAnnotateTool(state.activeAnnotateTool, eraser = !state.eraserActive); mainVm.showToast("Tap or drag over annotation to erase") },
+                        onClick = { activeShapeSubMenu = false; pdfVm.setAnnotateTool(state.activeAnnotateTool, eraser = !state.eraserActive) },
                         label = { Text("Eraser") },
                         leadingIcon = { Icon(Icons.Default.BorderColor, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.PreferencesRepository
 import com.example.model.AcroFormFieldItem
 import com.example.model.CompressionMode
 import com.example.model.CropConfig
@@ -20,6 +21,7 @@ import com.example.service.FileHelperService
 import com.example.service.OcrService
 import com.example.service.PdfPasswordRequiredException
 import com.example.service.PdfService
+import com.example.ui.components.MessageType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,11 +38,12 @@ data class PdfUiState(
     val currentFile: File? = null,
     val fileName: String = "",
     val pageCount: Int = 0,
+    val pageGeometries: List<PdfPageGeometry> = emptyList(),
     val currentPage: Int = 0,
     val activeTab: PdfWorkspaceTab = PdfWorkspaceTab.VIEW,
     val continuousScroll: Boolean = true,
     val horizontalPaging: Boolean = false,
-    val fitWidth: Boolean = true,
+    val fitMode: PdfFitMode = PdfFitMode.FIT_WIDTH,
     val darkReadingMode: Boolean = false,
     val zoomScale: Float = 1f,
     val isPasswordProtected: Boolean = false,
@@ -70,11 +73,15 @@ data class PdfUiState(
     val metadata: PdfMetadataInfo = PdfMetadataInfo(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false
-)
+) {
+    val fitWidth: Boolean
+        get() = fitMode == PdfFitMode.FIT_WIDTH
+}
 
 class PdfWorkspaceViewModel(
     private val pdfService: PdfService,
-    private val fileHelper: FileHelperService
+    private val fileHelper: FileHelperService,
+    private val prefsRepo: PreferencesRepository? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(PdfUiState())
@@ -96,20 +103,30 @@ class PdfWorkspaceViewModel(
         bitmapCache.evictAll()
         undoStack.clear()
         redoStack.clear()
+        val preservedFit = if (_state.value.fileName == name && _state.value.fitMode != PdfFitMode.CUSTOM) {
+            _state.value.fitMode
+        } else {
+            PdfFitMode.FIT_WIDTH
+        }
         _state.value = PdfUiState(
             currentFile = file,
             fileName = name,
+            fitMode = preservedFit,
             isLoading = true
         )
         viewModelScope.launch {
             try {
                 val count = pdfService.getPageCount(file)
+                val geometries = runCatching { pdfService.getPageGeometries(file) }.getOrDefault(emptyList())
+                val savedFit = prefsRepo?.getPdfFitMode(name.trim()) ?: preservedFit
                 val forms = runCatching { pdfService.getAcroFormFields(file) }.getOrDefault(emptyList())
                 val meta = runCatching { pdfService.getMetadata(file) }.getOrDefault(PdfMetadataInfo())
                 val text = runCatching { pdfService.extractTextPerPage(file) }.getOrDefault(List(count) { "" })
                 val hasText = text.any { it.isNotBlank() }
                 _state.value = _state.value.copy(
                     pageCount = count,
+                    pageGeometries = geometries,
+                    fitMode = savedFit,
                     pageOrder = (0 until count).toList(),
                     isPasswordProtected = false,
                     isLoading = false,
@@ -182,8 +199,23 @@ class PdfWorkspaceViewModel(
         )
     }
 
+    fun selectFitMode(mode: PdfFitMode) {
+        val targetMode = if (mode == PdfFitMode.CUSTOM) PdfFitMode.FIT_WIDTH else mode
+        _state.value = _state.value.copy(
+            fitMode = targetMode,
+            zoomScale = 1f
+        )
+        val fileKey = _state.value.fileName.trim()
+        if (fileKey.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching { prefsRepo?.savePdfFitMode(fileKey, targetMode) }
+            }
+        }
+    }
+
     fun toggleFitWidth() {
-        _state.value = _state.value.copy(fitWidth = !_state.value.fitWidth)
+        val next = if (_state.value.fitMode == PdfFitMode.FIT_WIDTH) PdfFitMode.FIT_PAGE else PdfFitMode.FIT_WIDTH
+        selectFitMode(next)
     }
 
     fun toggleDarkReadingMode() {
@@ -191,7 +223,19 @@ class PdfWorkspaceViewModel(
     }
 
     fun setZoom(scale: Float) {
-        _state.value = _state.value.copy(zoomScale = scale.coerceIn(0.6f, 4f))
+        val clamped = scale.coerceIn(0.35f, 4f)
+        _state.value = _state.value.copy(
+            fitMode = PdfFitMode.CUSTOM,
+            zoomScale = clamped
+        )
+    }
+
+    fun toggleDoubleTapZoom() {
+        if (_state.value.fitMode == PdfFitMode.FIT_WIDTH) {
+            setZoom(2f)
+        } else {
+            selectFitMode(PdfFitMode.FIT_WIDTH)
+        }
     }
 
     fun searchText(query: String) {
@@ -655,7 +699,6 @@ class PdfWorkspaceViewModel(
         val report = _state.value.compressionReport ?: return
         mainVm.updateActiveSessionFile(report.outputFile)
         loadPdf(report.outputFile, _state.value.fileName)
-        mainVm.showToast("Applied compressed PDF to workspace.")
     }
 
     // --- Protect & Metadata ---
@@ -670,21 +713,19 @@ class PdfWorkspaceViewModel(
             pdfService.updateMetadata(src, out, _state.value.metadata, clearAll)
             mainVm.updateActiveSessionFile(out)
             loadPdf(out, _state.value.fileName)
-            mainVm.showToast(if (clearAll) "All PDF metadata stripped." else "PDF metadata updated.")
         }
     }
 
     fun protectWithPassword(password: String, mainVm: MainViewModel, onEncryptedReady: (File) -> Unit) {
         val src = _state.value.currentFile ?: return
         if (password.isBlank()) {
-            mainVm.showToast("Enter a password first.")
+            mainVm.showToast("Enter a password first.", MessageType.ERROR)
             return
         }
         mainVm.runTask("Encrypting PDF", "Applying 128-bit password protection...") {
             val out = fileHelper.createTempFile("protected", "pdf")
             pdfService.setPassword(src, out, password)
             onEncryptedReady(out)
-            mainVm.showToast("PDF password protection applied. Ready to save or share.")
         }
     }
 
