@@ -873,8 +873,7 @@ fun SettingsScreen(
                     onInstallApk = { apkFile -> startInPlaceInstall(apkFile) },
                     onOpenSignatureMismatchDialog = { file, msg ->
                         compatibilityWarningDialog = null
-                        // Handled via dedicated SignatureMismatchDialog
-                        mainVm.installVerifiedApkInPlace(file)
+                        mainVm.openSignatureMismatchDialog(file, msg)
                     },
                     onOpenReleaseBrowser = { releaseUrl ->
                         openExternalUrl(context, releaseUrl) {

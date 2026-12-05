@@ -58,11 +58,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import com.example.service.AppUpdaterInstaller
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -537,8 +539,15 @@ fun PaperlySplashScreen(
                         shape = RoundedCornerShape(99.dp),
                         border = BorderStroke(1.dp, BurntOrange.copy(alpha = 0.24f))
                     ) {
+                        val splashContext = LocalContext.current
+                        val installedVer = remember(splashContext) {
+                            AppUpdaterInstaller.getInstalledVersion(splashContext).versionName
+                                .trim()
+                                .removePrefix("v")
+                                .removePrefix("V")
+                        }
                         Text(
-                            text = "v${com.example.BuildConfig.VERSION_NAME}",
+                            text = "v$installedVer",
                             fontFamily = PlusJakartaFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 11.sp,

@@ -153,7 +153,7 @@ object AppUpdaterInstaller {
 
     /**
      * Fallback action opening the APK directly with the Android package installer via FileProvider
-     * (used e.g. from the signature-mismatch recovery flow after backing up settings).
+     * (used e.g. from the signature-mismatch recovery dialog).
      */
     fun openApkWithSystemViewer(context: Context, apkFile: File): Result<Unit> = runCatching {
         val contentUri = FileProvider.getUriForFile(

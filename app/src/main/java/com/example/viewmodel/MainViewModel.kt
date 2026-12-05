@@ -2306,6 +2306,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingResumeWifiPrompt.value = false
     }
 
+    fun openSignatureMismatchDialog(apkFile: File, message: String) {
+        _signatureMismatchPrompt.value = apkFile to message
+    }
+
     fun dismissSignatureMismatchDialog() {
         _signatureMismatchPrompt.value = null
     }
