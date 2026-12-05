@@ -110,10 +110,18 @@ jobs:
           printf '%s' "$KS_PASS" | gh secret set KEYSTORE_PASSWORD --repo "$REPO_SLUG"
           printf '%s' "$KEY_ALIAS" | gh secret set KEY_ALIAS --repo "$REPO_SLUG"
           printf '%s' "$KEY_PASS" | gh secret set KEY_PASSWORD --repo "$REPO_SLUG"
-          gh variable set EXPECTED_CERT_SHA256 --repo "$REPO_SLUG" --body "$CERT_SHA256"
 
-          echo "keystore_path=${KS_PATH}" >> "$GITHUB_OUTPUT"
-          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          VAR_SAVED="true"
+          if ! gh variable set EXPECTED_CERT_SHA256 --repo "$REPO_SLUG" --body "$CERT_SHA256"; then
+            VAR_SAVED="false"
+            echo "::warning::Could not auto-save EXPECTED_CERT_SHA256 (requires 'Variables: Read and write' on GH_PAT). Certificate SHA-256 is ${CERT_SHA256}. All 4 signing secrets were saved successfully."
+          fi
+
+          {
+            echo "keystore_path=${KS_PATH}"
+            echo "cert_sha256=${CERT_SHA256}"
+            echo "var_saved=${VAR_SAVED}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload private keystore backup artifact (1-day retention)
         uses: actions/upload-artifact@v4

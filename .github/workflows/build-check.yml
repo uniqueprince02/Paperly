@@ -49,15 +49,25 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore debug keystore
+      - name: Restore or prepare CI debug keystore
         run: |
           set -euo pipefail
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
           fi
           if [ ! -s debug.keystore ]; then
-            echo "::error::debug.keystore is missing or empty."
-            exit 1
+            echo "debug.keystore.base64 not present in repo; generating disposable CI debug keystore for assembleDebug only."
+            "${JAVA_HOME}/bin/keytool" -genkeypair -v \
+              -keystore debug.keystore \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              >/dev/null 2>&1
           fi
 
       - name: Make gradlew executable
