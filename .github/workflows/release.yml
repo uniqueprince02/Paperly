@@ -87,17 +87,18 @@ jobs:
             echo "::error::Decoded KEYSTORE_BASE64 is empty."
             exit 1
           fi
+          KEY_ALIAS_CLEAN="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')"
 
           # Prepare Gradle release keystore with alias 'upload' matching app/build.gradle.kts signingConfigs.release
           GRADLE_KS_PATH="${RUNNER_TEMP}/gradle-upload.jks"
           rm -f "$GRADLE_KS_PATH"
-          if [ "$KEY_ALIAS" = "upload" ]; then
+          if [ "$KEY_ALIAS_CLEAN" = "upload" ]; then
             cp "$KS_PATH" "$GRADLE_KS_PATH"
           else
             "${JAVA_HOME}/bin/keytool" -importkeystore \
               -srckeystore "$KS_PATH" \
               -srcstorepass:env KEYSTORE_PASSWORD \
-              -srcalias "$KEY_ALIAS" \
+              -srcalias "$KEY_ALIAS_CLEAN" \
               -srckeypass:env KEY_PASSWORD \
               -destkeystore "$GRADLE_KS_PATH" \
               -deststorepass:env KEYSTORE_PASSWORD \
@@ -105,8 +106,10 @@ jobs:
               -destkeypass:env KEY_PASSWORD \
               -noprompt
           fi
-          echo "keystore_path=${KS_PATH}" >> "$GITHUB_OUTPUT"
-          echo "gradle_keystore_path=${GRADLE_KS_PATH}" >> "$GITHUB_OUTPUT"
+          {
+            echo "keystore_path=${KS_PATH}"
+            echo "gradle_keystore_path=${GRADLE_KS_PATH}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Resolve version, create tag if manual, and verify monotonic versionCode
         id: version
@@ -178,11 +181,13 @@ jobs:
           fi
 
           MIN_SDK="$(grep -E '^\s*minSdk\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]//g')"
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "prev_code=${PREV_CODE}" >> "$GITHUB_OUTPUT"
-          echo "min_android=${MIN_SDK:-24}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag_name=${TAG_NAME}"
+            echo "version_name=${VERSION_NAME}"
+            echo "version_code=${VERSION_CODE}"
+            echo "prev_code=${PREV_CODE}"
+            echo "min_android=${MIN_SDK:-24}"
+          } >> "$GITHUB_OUTPUT"
           echo "Release metadata: tag=${TAG_NAME}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, prevCode=${PREV_CODE}"
 
       - name: Build signed release APK with Gradle
@@ -237,13 +242,14 @@ jobs:
             exit 1
           fi
 
+          KEY_ALIAS_CLEAN="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')"
           "$APKSIGNER_BIN" sign \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
             --ks "$KEYSTORE_PATH" \
             --ks-pass "env:KEYSTORE_PASSWORD" \
-            --ks-key-alias "$KEY_ALIAS" \
+            --ks-key-alias "$KEY_ALIAS_CLEAN" \
             --key-pass "env:KEY_PASSWORD" \
             "$APK_PATH"
 
@@ -326,12 +332,14 @@ jobs:
               json.dump(payload, f, indent=2)
           PY
 
-          echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
-          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
-          echo "apk_url=${APK_URL}" >> "$GITHUB_OUTPUT"
-          echo "sha_path=${SHA_FILE}" >> "$GITHUB_OUTPUT"
-          echo "update_json_path=${UPDATE_JSON_PATH}" >> "$GITHUB_OUTPUT"
-          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          {
+            echo "apk_path=${APK_PATH}"
+            echo "apk_name=${APK_NAME}"
+            echo "apk_url=${APK_URL}"
+            echo "sha_path=${SHA_FILE}"
+            echo "update_json_path=${UPDATE_JSON_PATH}"
+            echo "cert_sha256=${CERT_SHA256}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish stable GitHub Release & job summary
         env:

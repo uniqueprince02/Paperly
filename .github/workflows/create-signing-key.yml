@@ -24,7 +24,31 @@ jobs:
           fi
           EXISTING="$(gh secret list --repo "$REPO_SLUG" --json name -q '.[].name')"
           if printf '%s\n' "$EXISTING" | grep -qx "KEYSTORE_BASE64"; then
-            echo "::error::Secret KEYSTORE_BASE64 already exists! Refusing to overwrite an existing signing key because changing keys would break in-place updates for installed apps."
+            MISSING=""
+            for REQ in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+              if ! printf '%s\n' "$EXISTING" | grep -qx "$REQ"; then
+                MISSING="${MISSING:+$MISSING, }$REQ"
+              fi
+            done
+            if [ -z "$MISSING" ]; then
+              {
+                echo "### Signing Key Already Exists"
+                echo ""
+                echo "All 4 signing secrets (\`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, \`KEY_PASSWORD\`) are already saved in this repository."
+                echo ""
+                echo "This workflow refused to overwrite them so existing users can keep updating in-place. You can run the **Release** workflow directly now."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::Signing key already exists (all 4 secrets are configured). Run the 'Release' workflow directly."
+            else
+              {
+                echo "### Partial Signing Secrets Found"
+                echo ""
+                echo "\`KEYSTORE_BASE64\` already exists, but these secrets are missing: \`${MISSING}\`."
+                echo ""
+                echo "Add the missing secret(s) in **Settings → Secrets and variables → Actions**, or delete \`KEYSTORE_BASE64\` first if you intentionally want to generate a brand-new key."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::KEYSTORE_BASE64 already exists, but missing: ${MISSING}. Add the missing secrets or delete KEYSTORE_BASE64 to regenerate."
+            fi
             exit 1
           fi
 
