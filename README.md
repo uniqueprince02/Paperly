@@ -30,25 +30,31 @@ Paperly is a 100% on-device Android document viewer, editor, compressor, convert
 - **Images**: Interactive before/after comparison slider, JPG/WebP/PNG compression, quality slider, max width, target KB auto-tuner, strip EXIF, rotate, flip, grayscale, aspect-ratio crop, OCR text extraction, Image-to-PDF, batch ZIP compression.
 - **Universal**: Batch processing queue with progress & cancel, Save As (SAF) & Share Sheet (`FileProvider`), Settings page with privacy notice, and in-app GitHub Releases updater with SHA-256 verification.
 
-## Release Signing
+## Releasing from a phone
 
-In-place Android updates (keeping all user settings, starred documents, recents, and the Paperly file counter without uninstalling) require every release APK to keep the exact same package ID (`com.aistudio.paperly.k7m2xq` in `PACKAGE_NAME`) and the exact same release signing key, with a strictly increasing `versionCode`.
+No computer is needed to create the signing key or publish signed updates:
 
-1. **Create the release keystore once** (never commit `.jks` or `.keystore` files to Git, and back it up in at least two secure offline places):
-   ```bash
-   keytool -genkeypair -v -keystore paperly-release.jks -alias paperly \
-     -keyalg RSA -keysize 4096 -validity 10000
-   ```
-2. **Add the 4 GitHub Actions repository secrets** (`Settings → Secrets and variables → Actions`):
-   - `KEYSTORE_BASE64`: base64-encoded `paperly-release.jks` (`base64 -w 0 paperly-release.jks`)
-   - `KEYSTORE_PASSWORD`: keystore password
-   - `KEY_ALIAS`: key alias (e.g. `paperly`)
-   - `KEY_PASSWORD`: key password
-3. **Optionally set repository variable `EXPECTED_CERT_SHA256`**: lowercase or colon-separated SHA-256 certificate fingerprint so CI rejects any mismatched signing key before publishing.
-4. **Publish a signed release** by pushing a version tag (e.g. `v1.18.0`) or running the `Release APK` workflow manually:
-   ```bash
-   git tag v1.18.0
-   git push origin v1.18.0
-   ```
-   CI verifies `PACKAGE_NAME`, computes a monotonic `versionCode`, builds and signs the release APK with v2 + v3 schemes, and publishes `paperly-<versionName>-<versionCode>.apk`, its `.sha256`, and `update.json` to GitHub Releases. Never change `applicationId` or the signing key, and always bump `versionCode` in every release.
+1. **Create a fine-grained token (`GH_PAT`):**
+   - In the GitHub mobile app or mobile website, open **Profile → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+   - Under **Repository access**, select **Only select repositories → `uniqueprince02/Paperly`**.
+   - Under **Repository permissions**, set **Secrets: Read and write** and **Contents: Read** (also set **Variables: Read and write** if prompted so `EXPECTED_CERT_SHA256` can be saved automatically).
+   - Generate and copy the token, then open `uniqueprince02/Paperly` → **Settings → Secrets and variables → Actions → New repository secret**, name it `GH_PAT`, and paste the token.
+2. **Run "Create signing key" once:**
+   - Open the **Actions** tab → **Create signing key** → **Run workflow**.
+   - Wait for it to finish, open the workflow run, scroll to **Artifacts**, download **`paperly-release-keystore-backup`** (expires in 1 day), and save it in two safe places.
+   - Note: Never run this again or overwrite `KEYSTORE_BASE64`; if the key is lost, users must uninstall Paperly once to install a build with a new key.
+3. **Run "Release" for any new version:**
+   - Open **Actions → Release → Run workflow**, enter a version number such as `1.18.1`, and tap **Run workflow**.
+   - GitHub automatically creates and pushes tag `v1.18.1`, builds and signs the release APK, verifies its certificate and `PACKAGE_NAME`, publishes **Paperly v1.18.1** with `paperly-1.18.1-<versionCode>.apk`, `.sha256`, and `update.json`, and makes it available inside Paperly's **Settings → App Updates**.
+
+## Local Build & Signing Rules
+
+- Debug build: `./gradlew :app:assembleDebug`
+- Pure-JVM unit tests: `./gradlew :app:testDebugUnitTest --tests "com.example.UpdateCheckerServiceTest" --tests "com.example.data.SettingsMigrationEngineTest"`
+- Signed release build (using your downloaded release keystore):
+  ```bash
+  KEYSTORE_PATH=/path/to/paperly-release.jks STORE_PASSWORD=... KEY_PASSWORD=... \
+    ./gradlew :app:assembleRelease -PPAPERLY_VERSION_NAME=1.18.1 -PPAPERLY_VERSION_CODE=1050
+  ```
+- **Never** change `applicationId` (`com.aistudio.paperly.k7m2xq` in `PACKAGE_NAME`) or replace the release signing keystore, and always increase `versionCode` in every release so existing users update in-place without losing data.
 

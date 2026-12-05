@@ -1,21 +1,26 @@
-name: Build and Publish Signed Release APK
+name: Release
 
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "Release tag to publish (e.g. v1.18.0)"
+      version:
+        description: "Release version (for example 1.18.1)"
         required: true
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-paperly
+  cancel-in-progress: false
+
 jobs:
-  release-apk:
-    name: Build, Sign & Verify Release APK
+  release:
+    name: Build, Sign & Publish Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -24,16 +29,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate workflow YAML with actionlint
+        run: |
+          set -euo pipefail
+          ACTIONLINT_VERSION="1.7.4"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            -o "${RUNNER_TEMP}/actionlint.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/actionlint.tar.gz" -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint" -color .github/workflows/*.yml
+
       - name: Set up Temurin Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle 9.3.1
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.3.1"
 
       - name: Verify locked applicationId matches PACKAGE_NAME
         run: |
@@ -50,7 +62,7 @@ jobs:
           fi
           echo "Verified locked applicationId: $LOCKED_PKG"
 
-      - name: Restore fixed release keystore from CI secrets
+      - name: Validate and restore permanent release keystore
         id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -59,51 +71,87 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
-            echo "::error::Missing required signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). Never fall back to debug signing."
-            exit 1
-          fi
+          for SECRET_NAME in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!SECRET_NAME:-}" ]; then
+              echo "::error::Missing required repository secret: ${SECRET_NAME}. Run the 'Create signing key' workflow once first."
+              exit 1
+            fi
+          done
+          echo "::add-mask::${KEYSTORE_PASSWORD}"
+          echo "::add-mask::${KEY_PASSWORD}"
+          echo "::add-mask::${KEYSTORE_BASE64}"
+
           KS_PATH="${RUNNER_TEMP}/paperly-release.jks"
           echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KS_PATH"
           if [ ! -s "$KS_PATH" ]; then
-            echo "::error::Decoded release keystore is empty."
+            echo "::error::Decoded KEYSTORE_BASE64 is empty."
             exit 1
           fi
-          echo "keystore_path=${KS_PATH}" >> "$GITHUB_OUTPUT"
-          echo "Fixed release keystore ready at ${KS_PATH}"
 
-      - name: Compute monotonic versionName and versionCode from git tag
+          # Prepare Gradle release keystore with alias 'upload' matching app/build.gradle.kts signingConfigs.release
+          GRADLE_KS_PATH="${RUNNER_TEMP}/gradle-upload.jks"
+          rm -f "$GRADLE_KS_PATH"
+          if [ "$KEY_ALIAS" = "upload" ]; then
+            cp "$KS_PATH" "$GRADLE_KS_PATH"
+          else
+            "${JAVA_HOME}/bin/keytool" -importkeystore \
+              -srckeystore "$KS_PATH" \
+              -srcstorepass:env KEYSTORE_PASSWORD \
+              -srcalias "$KEY_ALIAS" \
+              -srckeypass:env KEY_PASSWORD \
+              -destkeystore "$GRADLE_KS_PATH" \
+              -deststorepass:env KEYSTORE_PASSWORD \
+              -destalias "upload" \
+              -destkeypass:env KEY_PASSWORD \
+              -noprompt
+          fi
+          echo "keystore_path=${KS_PATH}" >> "$GITHUB_OUTPUT"
+          echo "gradle_keystore_path=${GRADLE_KS_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve version, create tag if manual, and verify monotonic versionCode
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
-            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            CLEAN_VER="${INPUT_VERSION#v}"
+            CLEAN_VER="${CLEAN_VER#V}"
+            CLEAN_VER="$(printf '%s' "$CLEAN_VER" | tr -d ' \t\r\n')"
+            if [[ ! "$CLEAN_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid version '${INPUT_VERSION}'. Use MAJOR.MINOR.PATCH (for example 1.18.1)."
+              exit 1
+            fi
+            TAG_NAME="v${CLEAN_VER}"
+            VERSION_NAME="$CLEAN_VER"
+
+            if git rev-parse "$TAG_NAME" >/dev/null 2>&1 || git ls-remote --tags origin "refs/tags/${TAG_NAME}" | grep -q "$TAG_NAME"; then
+              echo "::error::Tag ${TAG_NAME} already exists. Pick a newer version number (for example 1.18.2)."
+              exit 1
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG_NAME" -m "Release Paperly ${TAG_NAME}"
           else
-            TAG_NAME="${INPUT_TAG}"
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            if [[ ! "$TAG_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "::error::Release tag '${TAG_NAME}' must match vMAJOR.MINOR.PATCH (for example v1.18.1)."
+              exit 1
+            fi
+            VERSION_NAME="${BASH_REMATCH[1]}"
           fi
-          if [[ ! "$TAG_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::Release tag '$TAG_NAME' must match vMAJOR.MINOR.PATCH (e.g. v1.18.0)"
-            exit 1
-          fi
-          MAJOR="${BASH_REMATCH[1]}"
-          MINOR="${BASH_REMATCH[2]}"
-          PATCH="${BASH_REMATCH[3]}"
-          VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}"
-          BASE_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
-          VERSION_CODE=$(( BASE_CODE + GITHUB_RUN_NUMBER ))
 
+          VERSION_CODE=$(( 1000 + GITHUB_RUN_NUMBER ))
           if [ "$VERSION_CODE" -le 18 ]; then
-            echo "::error::Computed versionCode ($VERSION_CODE) must be strictly greater than 18."
+            echo "::error::Computed versionCode (${VERSION_CODE}) must be strictly greater than 18."
             exit 1
           fi
 
-          # Ensure strictly higher than the previous latest release's versionCode if update.json exists
           PREV_CODE=0
-          LATEST_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO_SLUG}/releases/latest" || true)"
+          LATEST_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO_SLUG}/releases/latest" || true)"
           if [ -n "$LATEST_JSON" ]; then
             UPDATE_URL="$(python3 -c '
           import json, sys
@@ -123,8 +171,9 @@ jobs:
           ' || echo 0)"
             fi
           fi
+
           if [ "$PREV_CODE" -gt 0 ] && [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
-            echo "::error::Computed versionCode ($VERSION_CODE) is not higher than previous release versionCode ($PREV_CODE)."
+            echo "::error::Computed versionCode (${VERSION_CODE}) is not higher than previous release versionCode (${PREV_CODE})."
             exit 1
           fi
 
@@ -132,32 +181,29 @@ jobs:
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "prev_code=${PREV_CODE}" >> "$GITHUB_OUTPUT"
           echo "min_android=${MIN_SDK:-24}" >> "$GITHUB_OUTPUT"
-          echo "Release metadata: tag=${TAG_NAME}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE} (prev=${PREV_CODE})"
+          echo "Release metadata: tag=${TAG_NAME}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, prevCode=${PREV_CODE}"
 
-      - name: Build release APK
+      - name: Build signed release APK with Gradle
         env:
-          KEYSTORE_PATH_SECRET: ${{ steps.keystore.outputs.keystore_path }}
-          KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.gradle_keystore_path }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           set -euo pipefail
-          if [ "$KEY_ALIAS_SECRET" = "upload" ]; then
-            export KEYSTORE_PATH="$KEYSTORE_PATH_SECRET"
-            export STORE_PASSWORD="$KEYSTORE_PASSWORD_SECRET"
-            export KEY_PASSWORD="$KEY_PASSWORD_SECRET"
-          fi
-          gradle :app:assembleRelease \
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
             -PPAPERLY_VERSION_NAME="$VERSION_NAME" \
             -PPAPERLY_VERSION_CODE="$VERSION_CODE" \
             --stacktrace --no-daemon
 
-      - name: Sign (v2 + v3), verify APK & generate update.json
+      - name: Sign (v1+v2+v3), verify APK & build update.json
         id: assets
         env:
+          LC_ALL: C
           KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -178,7 +224,7 @@ jobs:
             exit 1
           fi
 
-          OUT_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/paperly-release.XXXXXX")"
+          OUT_DIR="$(mktemp -d "${RUNNER_TEMP}/paperly-release.XXXXXX")"
           APK_NAME="paperly-${VERSION_NAME}-${VERSION_CODE}.apk"
           APK_PATH="${OUT_DIR}/${APK_NAME}"
           cp "$SOURCE_APK" "$APK_PATH"
@@ -187,7 +233,7 @@ jobs:
           APKSIGNER_BIN="${BUILD_TOOLS_DIR}/apksigner"
           AAPT2_BIN="${BUILD_TOOLS_DIR}/aapt2"
           if [ ! -x "$APKSIGNER_BIN" ] || [ ! -x "$AAPT2_BIN" ]; then
-            echo "::error::Android build-tools (apksigner / aapt2) not found in ${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools"
+            echo "::error::Android build-tools (apksigner / aapt2) not found."
             exit 1
           fi
 
@@ -217,32 +263,30 @@ jobs:
             echo "::error::Unable to extract Signer #1 certificate SHA-256 digest."
             exit 1
           fi
-          echo "Release signing certificate SHA-256: $CERT_SHA256"
+          echo "Signing certificate SHA-256: $CERT_SHA256"
 
           if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
             EXPECTED_NORM="$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
             if [ "$CERT_SHA256" != "$EXPECTED_NORM" ]; then
-              echo "::error::Signing certificate SHA-256 ($CERT_SHA256) does not match EXPECTED_CERT_SHA256 ($EXPECTED_NORM)!"
+              echo "::error::Certificate SHA-256 (${CERT_SHA256}) differs from EXPECTED_CERT_SHA256 (${EXPECTED_NORM})!"
               exit 1
             fi
-            echo "Certificate matches EXPECTED_CERT_SHA256."
           fi
 
-          # Inspect built APK metadata: package name, versionCode, not debuggable
           BADGING="$("$AAPT2_BIN" dump badging "$APK_PATH")"
           LOCKED_PKG="$(tr -d ' \t\r\n' < PACKAGE_NAME)"
           APK_PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
           APK_VCODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)"
           if [ "$APK_PKG" != "$LOCKED_PKG" ]; then
-            echo "::error::Built APK package '$APK_PKG' differs from PACKAGE_NAME '$LOCKED_PKG'"
+            echo "::error::Built APK package '${APK_PKG}' differs from PACKAGE_NAME '${LOCKED_PKG}'."
             exit 1
           fi
           if [ "$APK_VCODE" != "$VERSION_CODE" ]; then
-            echo "::error::Built APK versionCode '$APK_VCODE' differs from expected '$VERSION_CODE'"
+            echo "::error::Built APK versionCode '${APK_VCODE}' differs from expected '${VERSION_CODE}'."
             exit 1
           fi
           if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
-            echo "::error::Built release APK is marked debuggable! Refusing to publish."
+            echo "::error::Built release APK is debuggable! Refusing to publish."
             exit 1
           fi
 
@@ -254,9 +298,9 @@ jobs:
           REPO_SLUG="${GITHUB_REPOSITORY:-uniqueprince02/Paperly}"
           APK_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG_NAME}/${APK_NAME}"
 
-          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)"
+          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG_NAME}^" 2>/dev/null || true)"
           if [ -n "$PREV_TAG" ]; then
-            NOTES="$(git log --pretty=format:'- %s' "${PREV_TAG}..HEAD" | head -n 30)"
+            NOTES="$(git log --pretty=format:'- %s' "${PREV_TAG}..${TAG_NAME}" | head -n 30)"
           else
             NOTES="$(git log -n 15 --pretty=format:'- %s')"
           fi
@@ -283,15 +327,21 @@ jobs:
           PY
 
           echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_url=${APK_URL}" >> "$GITHUB_OUTPUT"
           echo "sha_path=${SHA_FILE}" >> "$GITHUB_OUTPUT"
           echo "update_json_path=${UPDATE_JSON_PATH}" >> "$GITHUB_OUTPUT"
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish stable GitHub Release
+      - name: Publish stable GitHub Release & job summary
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          PREV_CODE: ${{ steps.version.outputs.prev_code }}
           APK_PATH: ${{ steps.assets.outputs.apk_path }}
+          APK_NAME: ${{ steps.assets.outputs.apk_name }}
+          APK_URL: ${{ steps.assets.outputs.apk_url }}
           SHA_PATH: ${{ steps.assets.outputs.sha_path }}
           UPDATE_JSON_PATH: ${{ steps.assets.outputs.update_json_path }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
@@ -299,14 +349,26 @@ jobs:
           CERT_SHA256: ${{ steps.assets.outputs.cert_sha256 }}
         run: |
           set -euo pipefail
-          NOTES_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/notes.XXXXXX.md")"
-          python3 - "$UPDATE_JSON_PATH" "$NOTES_FILE" "$VERSION_NAME" "$VERSION_CODE" "$CERT_SHA256" <<'PY'
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            git push origin "refs/tags/${TAG_NAME}"
+          fi
+
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          python3 - "$UPDATE_JSON_PATH" "$NOTES_FILE" "$VERSION_NAME" "$VERSION_CODE" "$CERT_SHA256" "$PREV_CODE" <<'PY'
           import json, sys
-          update_json_path, notes_path, ver_name, ver_code, cert_sha = sys.argv[1:]
+          update_json_path, notes_path, ver_name, ver_code, cert_sha, prev_code = sys.argv[1:]
           with open(update_json_path, "r", encoding="utf-8") as f:
               data = json.load(f)
+          first_signed_banner = ""
+          if int(prev_code) == 0:
+              first_signed_banner = (
+                  "> **Note:** This is the first release signed with the permanent key. "
+                  "Uninstall the old debug-signed version once, then install this one. "
+                  "All later updates install over it and keep your data.\n\n"
+              )
           body = (
               f"## Paperly v{ver_name}\n\n"
+              f"{first_signed_banner}"
               f"{data['notes']}\n\n"
               f"- **Version Code:** `{ver_code}`\n"
               f"- **APK SHA-256:** `{data['sha256']}`\n"
@@ -320,8 +382,16 @@ jobs:
             gh release upload "$TAG_NAME" "$APK_PATH" "$SHA_PATH" "$UPDATE_JSON_PATH" --clobber
           else
             gh release create "$TAG_NAME" "$APK_PATH" "$SHA_PATH" "$UPDATE_JSON_PATH" \
-              --target "$GITHUB_SHA" \
               --title "Paperly v${VERSION_NAME}" \
               --notes-file "$NOTES_FILE" \
               --latest
           fi
+
+          {
+            echo "### Paperly v${VERSION_NAME} Released"
+            echo ""
+            echo "- **Version:** \`v${VERSION_NAME}\`"
+            echo "- **Version Code:** \`${VERSION_CODE}\`"
+            echo "- **APK Download:** [${APK_NAME}](${APK_URL})"
+            echo "- **Signing Cert SHA-256:** \`${CERT_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

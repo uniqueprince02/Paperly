@@ -14,11 +14,19 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val lockedPackageName = rootProject.file("PACKAGE_NAME").readText().trim()
+    require(lockedPackageName == "com.aistudio.paperly.k7m2xq") {
+      "PACKAGE_NAME ($lockedPackageName) must match locked applicationId (com.aistudio.paperly.k7m2xq)."
+    }
     applicationId = "com.aistudio.paperly.k7m2xq"
     minSdk = 24
     targetSdk = 36
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
     val ciVersionCode = providers.gradleProperty("PAPERLY_VERSION_CODE").orNull?.toIntOrNull()
+      ?: System.getenv("VERSION_CODE")?.toIntOrNull()
+      ?: if (System.getenv("CI") == "true" && ciRunNumber != null) 1000 + ciRunNumber else null
     val ciVersionName = providers.gradleProperty("PAPERLY_VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+      ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
     versionCode = ciVersionCode ?: 19
     versionName = ciVersionName ?: "1.17.1"
 

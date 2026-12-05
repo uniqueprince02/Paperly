@@ -1,0 +1,114 @@
+name: Create signing key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  create-signing-key:
+    name: Generate Permanent Release Keystore
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verify GH_PAT and ensure existing key is never overwritten
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Missing repository secret GH_PAT. Create a fine-grained PAT with 'Secrets: Read and write', 'Variables: Read and write', and 'Contents: Read' on this repository and save it as secret GH_PAT."
+            exit 1
+          fi
+          EXISTING="$(gh secret list --repo "$REPO_SLUG" --json name -q '.[].name')"
+          if printf '%s\n' "$EXISTING" | grep -qx "KEYSTORE_BASE64"; then
+            echo "::error::Secret KEYSTORE_BASE64 already exists! Refusing to overwrite an existing signing key because changing keys would break in-place updates for installed apps."
+            exit 1
+          fi
+
+      - name: Set up Temurin Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Generate keystore and save secrets + EXPECTED_CERT_SHA256
+        id: keygen
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO_SLUG: ${{ github.repository }}
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          KS_PASS="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 28)"
+          KEY_PASS="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 28)"
+          KEY_ALIAS="paperly"
+
+          echo "::add-mask::${KS_PASS}"
+          echo "::add-mask::${KEY_PASS}"
+
+          KS_DIR="${RUNNER_TEMP}/signing-backup"
+          mkdir -p "$KS_DIR"
+          KS_PATH="${KS_DIR}/paperly-release.jks"
+
+          "${JAVA_HOME}/bin/keytool" -genkeypair -v \
+            -keystore "$KS_PATH" \
+            -storetype JKS \
+            -storepass "$KS_PASS" \
+            -alias "$KEY_ALIAS" \
+            -keypass "$KEY_PASS" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Paperly, O=Paperly, C=IN" \
+            >/dev/null 2>&1
+
+          CERT_SHA256="$("${JAVA_HOME}/bin/keytool" -list -v \
+            -keystore "$KS_PATH" \
+            -storepass "$KS_PASS" \
+            -alias "$KEY_ALIAS" \
+            | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' \
+            | head -n 1 \
+            | tr -d ': ' \
+            | tr '[:upper:]' '[:lower:]')"
+
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::Failed to extract certificate SHA-256 fingerprint from generated keystore."
+            exit 1
+          fi
+
+          KS_BASE64="$(base64 -w 0 "$KS_PATH")"
+          echo "::add-mask::${KS_BASE64}"
+
+          printf '%s' "$KS_BASE64" | gh secret set KEYSTORE_BASE64 --repo "$REPO_SLUG"
+          printf '%s' "$KS_PASS" | gh secret set KEYSTORE_PASSWORD --repo "$REPO_SLUG"
+          printf '%s' "$KEY_ALIAS" | gh secret set KEY_ALIAS --repo "$REPO_SLUG"
+          printf '%s' "$KEY_PASS" | gh secret set KEY_PASSWORD --repo "$REPO_SLUG"
+          gh variable set EXPECTED_CERT_SHA256 --repo "$REPO_SLUG" --body "$CERT_SHA256"
+
+          echo "keystore_path=${KS_PATH}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload private keystore backup artifact (1-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: paperly-release-keystore-backup
+          path: ${{ steps.keygen.outputs.keystore_path }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Write job summary
+        env:
+          CERT_SHA256: ${{ steps.keygen.outputs.cert_sha256 }}
+        run: |
+          {
+            echo "### Permanent Signing Key Created"
+            echo ""
+            echo "> **IMPORTANT:** Download this file now and keep it safe. If the key is lost, users must uninstall Paperly once to change keys."
+            echo ""
+            echo "- **Artifact Name:** \`paperly-release-keystore-backup\` (expires in 1 day)"
+            echo "- **Certificate SHA-256 (\`EXPECTED_CERT_SHA256\`):** \`${CERT_SHA256}\`"
+            echo "- **Saved Secrets:** \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, \`KEY_PASSWORD\`"
+          } >> "$GITHUB_STEP_SUMMARY"
