@@ -1034,7 +1034,7 @@ fun SettingsScreen(
             onDismissRequest = { showResetSettingsConfirm = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Reset all settings?") },
-            text = { Text("Restore Theme, PDF Compression, OCR Language, and Page Size back to their defaults?") },
+            text = { Text("Reset Theme, PDF Compression, OCR Language, and Page Size back to their defaults?") },
             confirmButton = {
                 Button(
                     onClick = {
