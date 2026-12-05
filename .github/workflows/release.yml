@@ -101,11 +101,29 @@ jobs:
               -srcalias "$KEY_ALIAS_CLEAN" \
               -srckeypass:env KEY_PASSWORD \
               -destkeystore "$GRADLE_KS_PATH" \
+              -deststoretype JKS \
               -deststorepass:env KEYSTORE_PASSWORD \
               -destalias "upload" \
               -destkeypass:env KEY_PASSWORD \
               -noprompt
           fi
+
+          CHECK_JAVA="${RUNNER_TEMP}/VerifyUploadKeystore.java"
+          cat <<'JAVA' > "$CHECK_JAVA"
+          import java.io.File;
+          import java.security.KeyStore;
+          public class VerifyUploadKeystore {
+            public static void main(String[] args) throws Exception {
+              KeyStore ks = KeyStore.getInstance(new File(args[0]), System.getenv("KEYSTORE_PASSWORD").toCharArray());
+              var key = ks.getKey("upload", System.getenv("KEY_PASSWORD").toCharArray());
+              if (key == null) throw new IllegalStateException("Alias 'upload' not found in prepared Gradle keystore.");
+              System.out.println("Verified Gradle keystore (" + ks.getType() + ", alias=upload, algo=" + key.getAlgorithm() + ")");
+            }
+          }
+          JAVA
+          "${JAVA_HOME}/bin/java" "$CHECK_JAVA" "$GRADLE_KS_PATH"
+          rm -f "$CHECK_JAVA"
+
           {
             echo "keystore_path=${KS_PATH}"
             echo "gradle_keystore_path=${GRADLE_KS_PATH}"
