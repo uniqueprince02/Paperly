@@ -123,6 +123,8 @@ fun SettingsScreen(
     val savedGithubRepo by mainVm.githubRepo.collectAsStateWithLifecycle()
     val updateState by mainVm.appUpdateState.collectAsStateWithLifecycle()
     val showWhatsNewBadge by mainVm.showWhatsNewBadge.collectAsStateWithLifecycle()
+    val releaseChangelogs by mainVm.releaseChangelogs.collectAsStateWithLifecycle()
+    val isRefreshingChangelogs by mainVm.isRefreshingChangelogs.collectAsStateWithLifecycle()
     val pendingWifiPrompt by mainVm.pendingWifiPrompt.collectAsStateWithLifecycle()
     val pendingResumeWifiPrompt by mainVm.pendingResumeWifiPrompt.collectAsStateWithLifecycle()
     val signatureMismatchPrompt by mainVm.signatureMismatchPrompt.collectAsStateWithLifecycle()
@@ -165,6 +167,11 @@ fun SettingsScreen(
     LaunchedEffect(updateState) {
         if (updateState is AppUpdateUiState.Available) {
             mainVm.markSettingsUpdateDotSeen()
+        }
+    }
+    LaunchedEffect(showWhatsNewDialog) {
+        if (showWhatsNewDialog) {
+            mainVm.refreshReleaseChangelogs(silent = true)
         }
     }
 
@@ -940,9 +947,9 @@ fun SettingsScreen(
                     }
 
                     GlassRow(
-                        title = "What's new in v$versionName",
-                        subtitle = "Highlights from this release",
-                        accessibilityLabel = "View release notes for version $versionName",
+                        title = "What's new",
+                        subtitle = "Changes in v1.18.2+ and every new release",
+                        accessibilityLabel = "View release notes for version $versionName and v1.18.2 onward",
                         isDark = isDark,
                         reduceMotion = a11y.reduceMotion,
                         reduceTransparency = a11y.reduceTransparency,
@@ -1201,8 +1208,19 @@ fun SettingsScreen(
 
     if (showWhatsNewDialog) {
         WhatsNewDialog(
-            versionName = versionName,
+            installedVersionName = versionName,
+            changelogs = releaseChangelogs,
+            isRefreshing = isRefreshingChangelogs,
             accent = accent,
+            onRefresh = { mainVm.refreshReleaseChangelogs(silent = false) },
+            onOpenReleaseUrl = { releaseUrl ->
+                openExternalUrl(context, releaseUrl) {
+                    mainVm.showToast(
+                        "Unable to open GitHub release link.",
+                        com.example.ui.components.MessageType.ERROR
+                    )
+                }
+            },
             onDismiss = {
                 showWhatsNewDialog = false
                 mainVm.markWhatsNewSeen()

@@ -19,8 +19,12 @@ import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.AbsoluteSizeSpan
+import android.text.style.CharacterStyle
 import android.text.style.ForegroundColorSpan
+import android.text.style.LeadingMarginSpan
+import android.text.style.MetricAffectingSpan
 import android.text.style.StyleSpan
+import android.text.style.TabStopSpan
 import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
 import com.example.model.PptxSlide
@@ -33,6 +37,7 @@ import com.example.model.SlideTextAlign
 import com.example.model.SlideTextBody
 import com.example.model.SlideVerticalAlign
 import com.example.model.SlideVisualElement
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -119,24 +124,67 @@ object SlideBitmapRenderer {
             canvas.scale(if (el.flipH) -1f else 1f, if (el.flipV) -1f else 1f, cx, cy)
         }
         if (decoded != null) {
+            val bitmapToDraw = if (el.transparentColorArgb != null) {
+                applyChromaKey(decoded, el.transparentColorArgb).also { processed ->
+                    if (processed !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
             try {
-                val srcL = (el.cropLeftFrac.coerceIn(0f, 0.9f) * decoded.width).roundToInt()
-                val srcT = (el.cropTopFrac.coerceIn(0f, 0.9f) * decoded.height).roundToInt()
-                val srcR = ((1f - el.cropRightFrac.coerceIn(0f, 0.9f)) * decoded.width).roundToInt()
+                val srcL = (el.cropLeftFrac.coerceIn(0f, 0.9f) * bitmapToDraw.width).roundToInt()
+                val srcT = (el.cropTopFrac.coerceIn(0f, 0.9f) * bitmapToDraw.height).roundToInt()
+                val srcR = ((1f - el.cropRightFrac.coerceIn(0f, 0.9f)) * bitmapToDraw.width).roundToInt()
                     .coerceAtLeast(srcL + 1)
-                val srcB = ((1f - el.cropBottomFrac.coerceIn(0f, 0.9f)) * decoded.height).roundToInt()
+                val srcB = ((1f - el.cropBottomFrac.coerceIn(0f, 0.9f)) * bitmapToDraw.height).roundToInt()
                     .coerceAtLeast(srcT + 1)
                 val srcRect = Rect(srcL, srcT, srcR, srcB)
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(decoded, srcRect, rect, paint)
+                canvas.drawBitmap(bitmapToDraw, srcRect, rect, paint)
             } finally {
-                decoded.recycle()
+                bitmapToDraw.recycle()
             }
         }
         el.stroke?.let { st ->
             canvas.drawRect(rect, buildStrokePaint(st, scale))
         }
         canvas.restore()
+    }
+
+    internal fun applyChromaKey(src: Bitmap, transparentColorArgb: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= 0 || h <= 0) return src
+        val tr = Color.red(transparentColorArgb)
+        val tg = Color.green(transparentColorArgb)
+        val tb = Color.blue(transparentColorArgb)
+        val out = if (src.config == Bitmap.Config.ARGB_8888 && src.isMutable) {
+            src
+        } else {
+            src.copy(Bitmap.Config.ARGB_8888, true) ?: return src
+        }
+        val pixels = IntArray(w * h)
+        out.getPixels(pixels, 0, w, 0, 0, w, h)
+        var changed = false
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val a = Color.alpha(px)
+            if (a == 0) continue
+            val dist = abs(Color.red(px) - tr) + abs(Color.green(px) - tg) + abs(Color.blue(px) - tb)
+            if (dist <= 42) {
+                pixels[i] = 0x00000000
+                changed = true
+            } else if (dist <= 78) {
+                val factor = (dist - 42) / 36f
+                val newA = (a * factor).roundToInt().coerceIn(0, a)
+                pixels[i] = Color.argb(newA, Color.red(px), Color.green(px), Color.blue(px))
+                changed = true
+            }
+        }
+        if (changed) {
+            out.setPixels(pixels, 0, w, 0, 0, w, h)
+        }
+        return out
     }
 
     private fun drawShape(
@@ -436,20 +484,34 @@ object SlideBitmapRenderer {
                     run.italic -> Typeface.ITALIC
                     else -> Typeface.NORMAL
                 }
-                if (style != Typeface.NORMAL) {
-                    ssb.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                val isHeavyDisplay = run.fontFamily.contains("black", ignoreCase = true) ||
+                    run.fontFamily.contains("heavy", ignoreCase = true) ||
+                    run.fontFamily.contains("impact", ignoreCase = true)
+                if (isHeavyDisplay) {
+                    val heavyTf = Typeface.create("sans-serif-black", if (run.italic) Typeface.ITALIC else Typeface.NORMAL)
+                    ssb.setSpan(CustomTypefaceSpan(heavyTf), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                } else {
+                    if (style != Typeface.NORMAL) {
+                        ssb.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    val family = when {
+                        run.fontFamily.contains("serif", ignoreCase = true) &&
+                            !run.fontFamily.contains("sans", ignoreCase = true) -> "serif"
+                        run.fontFamily.contains("mono", ignoreCase = true) ||
+                            run.fontFamily.contains("courier", ignoreCase = true) -> "monospace"
+                        else -> "sans-serif"
+                    }
+                    ssb.setSpan(TypefaceSpan(family), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 if (run.underline) {
                     ssb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                val family = when {
-                    run.fontFamily.contains("serif", ignoreCase = true) &&
-                        !run.fontFamily.contains("sans", ignoreCase = true) -> "serif"
-                    run.fontFamily.contains("mono", ignoreCase = true) ||
-                        run.fontFamily.contains("courier", ignoreCase = true) -> "monospace"
-                    else -> "sans-serif"
+                if (run.shadow) {
+                    val shColor = run.shadowColorArgb ?: Color.argb(140, 0, 0, 0)
+                    val shOffset = (1.6f * scale).coerceAtLeast(1f)
+                    val shRadius = (2.2f * scale).coerceAtLeast(1.2f)
+                    ssb.setSpan(TextShadowSpan(shRadius, shOffset, shOffset, shColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                ssb.setSpan(TypefaceSpan(family), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
 
             if (ssb.isEmpty()) {
@@ -460,7 +522,21 @@ object SlideBitmapRenderer {
             }
 
             val marginPx = (p.marginLeftPt * scale).coerceIn(0f, contentW * 0.4f)
-            val availW = (contentW - marginPx).roundToInt().coerceAtLeast(16)
+            val indentPx = (p.indentPt * scale)
+            val useLeadingSpan = p.align == SlideTextAlign.LEFT && indentPx != 0f
+            val leftTranslatePx = if (useLeadingSpan) 0f else marginPx
+            val availW = (contentW - leftTranslatePx).roundToInt().coerceAtLeast(16)
+            if (useLeadingSpan) {
+                val firstPx = (marginPx + indentPx).roundToInt().coerceIn(0, (availW * 0.6f).roundToInt())
+                val restPx = marginPx.roundToInt().coerceIn(0, (availW * 0.6f).roundToInt())
+                ssb.setSpan(LeadingMarginSpan.Standard(firstPx, restPx), 0, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (ssb.contains('\t')) {
+                val stepPx = (36f * scale).roundToInt().coerceAtLeast(24)
+                for (t in 1..6) {
+                    ssb.setSpan(TabStopSpan.Standard(stepPx * t), 0, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
             val layoutAlign = when (p.align) {
                 SlideTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
                 SlideTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
@@ -481,7 +557,7 @@ object SlideBitmapRenderer {
                 BuiltParagraphLayout(
                     paragraph = p,
                     layout = layout,
-                    leftIndentPx = marginPx,
+                    leftIndentPx = leftTranslatePx,
                     spaceBeforePx = beforePx,
                     spaceAfterPx = afterPx
                 )
@@ -606,6 +682,9 @@ object SlideBitmapRenderer {
 
     private fun decodeSampledBitmap(bytes: ByteArray, reqW: Int, reqH: Int): Bitmap? {
         if (bytes.isEmpty()) return null
+        if (MetafileRenderer.isMetafile(bytes)) {
+            return runCatching { MetafileRenderer.render(bytes, reqW, reqH) }.getOrNull()
+        }
         return runCatching {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -618,5 +697,26 @@ object SlideBitmapRenderer {
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
         }.getOrNull()
+    }
+
+    private class TextShadowSpan(
+        private val radius: Float,
+        private val dx: Float,
+        private val dy: Float,
+        private val shadowColor: Int
+    ) : CharacterStyle() {
+        override fun updateDrawState(tp: TextPaint) {
+            tp.setShadowLayer(radius, dx, dy, shadowColor)
+        }
+    }
+
+    private class CustomTypefaceSpan(private val customTypeface: Typeface) : MetricAffectingSpan() {
+        override fun updateDrawState(tp: TextPaint) {
+            tp.typeface = customTypeface
+        }
+
+        override fun updateMeasureState(tp: TextPaint) {
+            tp.typeface = customTypeface
+        }
     }
 }

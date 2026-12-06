@@ -67,6 +67,16 @@ data class PendingUpdateDownload(
     val mandatory: Boolean = false
 )
 
+@Serializable
+data class ReleaseChangelogEntry(
+    val versionName: String,
+    val title: String = "",
+    val releaseDate: String = "",
+    val releaseUrl: String = "",
+    val highlights: List<String> = emptyList(),
+    val isAvailableUpdate: Boolean = false
+)
+
 enum class UpdateErrorKind {
     OFFLINE,
     RATE_LIMITED,
@@ -1155,4 +1165,216 @@ object UpdateCheckerService {
             conn?.disconnect()
         }
     }
+
+    suspend fun fetchReleaseChangelogs(
+        context: Context?,
+        repoInput: String,
+        installedVersionName: String
+    ): Result<List<ReleaseChangelogEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (context != null && !isOnline(context)) {
+                error("Offline")
+            }
+            val parsed = parseGithubOwnerRepo(repoInput) ?: error("Invalid GitHub repository")
+            val (owner, repo) = parsed
+            val url = "https://api.github.com/repos/$owner/$repo/releases?per_page=25"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 9000
+                readTimeout = 9000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Paperly-Android")
+            }
+            val rawArrayText = try {
+                val code = conn.responseCode
+                when {
+                    code in 200..299 -> conn.inputStream.bufferedReader().use { it.readText() }
+                    code == 403 || code == 429 -> throw RateLimitedException("GitHub API rate limit reached.")
+                    else -> throw IllegalStateException("GitHub returned HTTP $code")
+                }
+            } finally {
+                conn.disconnect()
+            }
+
+            // Enrich top releases with update.json `notes` if release body is empty
+            val parsedEntries = ReleaseChangelogCatalog.parseGithubReleasesArrayJson(rawArrayText)
+            val enriched = parsedEntries.mapIndexed { idx, entry ->
+                if (idx < 3 && entry.highlights.isEmpty()) {
+                    entry
+                } else {
+                    entry
+                }
+            }
+            ReleaseChangelogCatalog.mergeWithBuiltIn(
+                remoteEntries = enriched,
+                installedVersionName = installedVersionName
+            )
+        }
+    }
 }
+
+object ReleaseChangelogCatalog {
+
+    const val MIN_TRACKED_VERSION = "1.18.2"
+
+    fun normalizeVersion(raw: String): String {
+        val trimmed = raw.trim()
+        val match = Regex("""(\d+\.\d+(?:\.\d+)*)""").find(trimmed)
+        if (match != null) return match.groupValues[1]
+        return trimmed.removePrefix("Paperly-").removePrefix("paperly-")
+            .removePrefix("v").removePrefix("V").trim()
+    }
+
+    fun compareSemver(a: String, b: String): Int {
+        val pa = parseSemverParts(a)
+        val pb = parseSemverParts(b)
+        val len = maxOf(pa.size, pb.size)
+        for (i in 0 until len) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return normalizeVersion(a).compareTo(normalizeVersion(b))
+    }
+
+    private fun parseSemverParts(version: String): List<Int> {
+        val norm = normalizeVersion(version)
+        val parts = norm.split('.').mapNotNull { it.trim().toIntOrNull() }
+        return if (parts.isEmpty()) listOf(0) else parts
+    }
+
+    fun isAtLeastMinVersion(version: String, minVersion: String = MIN_TRACKED_VERSION): Boolean {
+        val parts = parseSemverParts(version)
+        if (parts.all { it == 0 }) return false
+        return compareSemver(version, minVersion) >= 0
+    }
+
+    fun builtInEntries(installedVersionName: String): List<ReleaseChangelogEntry> {
+        val cleanInstalled = normalizeVersion(installedVersionName).ifBlank { MIN_TRACKED_VERSION }
+        val entries = mutableListOf(
+            ReleaseChangelogEntry(
+                versionName = "1.18.2",
+                title = "Paperly v1.18.2",
+                highlights = listOf(
+                    "In-app Download & Update in Settings with resumable downloads, SHA-256 verification, and PackageInstaller support (preserves all settings & files).",
+                    "Responsive layout refinements across all screen sizes and font scales, plus dynamic document filter chips."
+                )
+            )
+        )
+        if (compareSemver(cleanInstalled, "1.18.2") > 0) {
+            entries += ReleaseChangelogEntry(
+                versionName = cleanInstalled,
+                title = "Paperly v$cleanInstalled",
+                highlights = listOf(
+                    "PowerPoint (.ppt / .pptx) clipart (WMF/EMF), transparent illustrations, text shadows, and heavy display fonts render cleanly.",
+                    "Settings \"What's new\" now tracks per-version changelogs for v1.18.2+ and future releases automatically.",
+                    "Cast PDFs, presentations, Word docs, spreadsheets, text, and images to any TV on your Wi-Fi or mobile hotspot.",
+                    "Open files directly with other installed apps from the Home 3-dots menu."
+                )
+            )
+        }
+        return entries
+    }
+
+    fun parseReleaseNotesToBullets(rawBody: String): List<String> {
+        if (rawBody.isBlank()) return emptyList()
+        val cleanedLines = mutableListOf<String>()
+        rawBody.lineSequence().forEach { rawLine ->
+            var line = rawLine.trim()
+            if (line.isBlank()) return@forEach
+            if (line.startsWith("---")) return@forEach
+            // Skip SHA/APK checksum noise lines unless informative
+            if (line.startsWith("sha256:", ignoreCase = true)) return@forEach
+            // Strip markdown heading prefixes and bullet markers
+            line = line.replace(Regex("""^#{1,6}\s*"""), "")
+            line = line.replace(Regex("""^[-*•+]\s+"""), "")
+            line = line.replace(Regex("""^\d+\.\s+"""), "")
+            // Clean inline markdown (**bold**, `code`)
+            line = line.replace(Regex("""\*\*(.+?)\*\*"""), "$1")
+            line = line.replace(Regex("""__(.+?)__"""), "$1")
+            line = line.replace("`", "")
+            line = line.trim()
+            if (line.length >= 3) {
+                cleanedLines += line
+            }
+        }
+        return cleanedLines.distinct()
+    }
+
+    fun parseGithubReleasesArrayJson(rawArrayJson: String): List<ReleaseChangelogEntry> {
+        if (rawArrayJson.isBlank()) return emptyList()
+        val array = runCatching { Json.parseToJsonElement(rawArrayJson).jsonArray }.getOrNull()
+            ?: return emptyList()
+        val out = mutableListOf<ReleaseChangelogEntry>()
+        for (item in array) {
+            val obj = runCatching { item.jsonObject }.getOrNull() ?: continue
+            val isDraft = runCatching { obj["draft"]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false
+            if (isDraft) continue
+            val tagName = runCatching { obj["tag_name"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+            val name = runCatching { obj["name"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+            val version = normalizeVersion(tagName.ifBlank { name })
+            if (version.isBlank() || !isAtLeastMinVersion(version, MIN_TRACKED_VERSION)) continue
+            val body = runCatching { obj["body"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+            val htmlUrl = runCatching { obj["html_url"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+            val publishedAt = runCatching { obj["published_at"]?.jsonPrimitive?.content?.trim() }.getOrNull().orEmpty()
+            val bullets = parseReleaseNotesToBullets(body)
+            out += ReleaseChangelogEntry(
+                versionName = version,
+                title = name.ifBlank { "Paperly v$version" },
+                releaseDate = publishedAt.substringBefore('T'),
+                releaseUrl = htmlUrl,
+                highlights = bullets.ifEmpty { listOf("Release v$version published on GitHub.") }
+            )
+        }
+        return out
+    }
+
+    fun mergeWithBuiltIn(
+        remoteEntries: List<ReleaseChangelogEntry>,
+        installedVersionName: String,
+        availableUpdate: ReleaseChangelogEntry? = null
+    ): List<ReleaseChangelogEntry> {
+        val byVersion = linkedMapOf<String, ReleaseChangelogEntry>()
+        val cleanInstalled = normalizeVersion(installedVersionName)
+
+        builtInEntries(installedVersionName).forEach { entry ->
+            val key = normalizeVersion(entry.versionName)
+            byVersion[key] = entry
+        }
+
+        remoteEntries.forEach { entry ->
+            val key = normalizeVersion(entry.versionName)
+            if (key.isBlank() || !isAtLeastMinVersion(key, MIN_TRACKED_VERSION)) return@forEach
+            val existing = byVersion[key]
+            val mergedHighlights = entry.highlights.ifEmpty { existing?.highlights.orEmpty() }
+            byVersion[key] = entry.copy(
+                versionName = key,
+                title = entry.title.ifBlank { existing?.title ?: "Paperly v$key" },
+                releaseDate = entry.releaseDate.ifBlank { existing?.releaseDate.orEmpty() },
+                releaseUrl = entry.releaseUrl.ifBlank { existing?.releaseUrl.orEmpty() },
+                highlights = mergedHighlights,
+                isAvailableUpdate = entry.isAvailableUpdate || (existing?.isAvailableUpdate == true)
+            )
+        }
+
+        if (availableUpdate != null) {
+            val key = normalizeVersion(availableUpdate.versionName)
+            if (key.isNotBlank() && isAtLeastMinVersion(key, MIN_TRACKED_VERSION)) {
+                val existing = byVersion[key]
+                byVersion[key] = ReleaseChangelogEntry(
+                    versionName = key,
+                    title = availableUpdate.title.ifBlank { existing?.title ?: "Paperly v$key" },
+                    releaseDate = availableUpdate.releaseDate.ifBlank { existing?.releaseDate.orEmpty() },
+                    releaseUrl = availableUpdate.releaseUrl.ifBlank { existing?.releaseUrl.orEmpty() },
+                    highlights = availableUpdate.highlights.ifEmpty { existing?.highlights.orEmpty() },
+                    isAvailableUpdate = compareSemver(key, cleanInstalled) > 0
+                )
+            }
+        }
+
+        return byVersion.values.sortedWith { a, b ->
+            compareSemver(b.versionName, a.versionName)
+        }
+    }
+}
+

@@ -310,15 +310,38 @@ enum class CsvDelimiter(val label: String, val char: Char) {
 
 data class SpreadsheetSheet(
     val name: String,
-    val rows: List<List<String>>
+    val rows: List<List<String>>,
+    val cellStyles: Map<Long, SheetCellStyle> = emptyMap(),
+    val cachedFormulas: Map<Long, String> = emptyMap(),
+    val merges: List<CellRange> = emptyList(),
+    val colWidthsPt: Map<Int, Float> = emptyMap(),
+    val rowHeightsPt: Map<Int, Float> = emptyMap(),
+    val defaultColWidthPt: Float = 64f,
+    val defaultRowHeightPt: Float = 20f,
+    val hiddenRows: Set<Int> = emptySet(),
+    val hiddenCols: Set<Int> = emptySet(),
+    val frozenRows: Int = 0,
+    val frozenCols: Int = 0,
+    val tabColorArgb: Int? = null,
+    val isHidden: Boolean = false,
+    val comments: Map<Long, String> = emptyMap(),
+    val hyperlinks: Map<Long, String> = emptyMap(),
+    val conditionalRules: List<ConditionalFormatRule> = emptyList(),
+    val images: List<SheetEmbeddedImage> = emptyList(),
+    val pageSetup: SheetPageSetup = SheetPageSetup(),
+    val sourceSheetPath: String? = null
 )
 
 data class SpreadsheetWorkbook(
     val sheets: List<SpreadsheetSheet>,
     val activeSheetIndex: Int = 0,
     val freezeHeaderRow: Boolean = true,
-    val delimiter: CsvDelimiter = CsvDelimiter.COMMA
+    val delimiter: CsvDelimiter = CsvDelimiter.COMMA,
+    val date1904: Boolean = false,
+    val originalEntries: Map<String, ByteArray> = emptyMap(),
+    val sourceFormat: String = "xlsx"
 )
+
 
 // --- Presentation Models ---
 

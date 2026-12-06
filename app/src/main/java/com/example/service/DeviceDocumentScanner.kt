@@ -118,7 +118,7 @@ class DeviceDocumentScanner(private val context: Context) {
         return when (ext) {
             "pdf" -> DocType.PDF
             "docx" -> DocType.DOCX
-            "xlsx" -> DocType.XLSX
+            "xlsx", "xls" -> DocType.XLSX
             "csv" -> DocType.CSV
             "pptx", "ppt" -> DocType.PPTX
             "txt", "log" -> DocType.TXT

@@ -120,7 +120,10 @@ object LegacyPptParser {
         val bold: Boolean? = null,
         val italic: Boolean? = null,
         val underline: Boolean? = null,
-        val leftMarginPt: Float? = null
+        val shadow: Boolean? = null,
+        val fontFamily: String? = null,
+        val leftMarginPt: Float? = null,
+        val indentPt: Float? = null
     )
 
     private data class SlwtTextEntry(
@@ -488,7 +491,7 @@ object LegacyPptParser {
                             }
                             RT_TX_MASTER_STYLE_ATOM -> {
                                 envTextStyles[envChild.recInstance] = parseTxMasterStyleAtom(
-                                    stream, envChild.bodyStart, envChild.bodyEnd, defaultColorScheme()
+                                    stream, envChild.bodyStart, envChild.bodyEnd, defaultColorScheme(), fontNames
                                 )
                             }
                         }
@@ -603,11 +606,17 @@ object LegacyPptParser {
                 // Slide container missing in persistDirectory; still render SlideListWithText text cleanly
                 val plainLines = entry.slwtTexts.flatMap { normalizeLines(it.rawText) }
                 val elements = buildFallbackTextElements(entry.slwtTexts, defaultColorScheme(), envTextStyles)
+                val fallbackNotes = notesBySlideId[entry.slideId]
+                    ?: notesEntries.getOrNull(idx)?.let { nEntry ->
+                        nEntry.slwtTexts.flatMap { normalizeLines(it.rawText) }
+                            .filter { it.isNotBlank() && it != "*" }
+                            .joinToString("\n")
+                    }.orEmpty()
                 PptxSlide(
                     index = idx + 1,
                     title = plainLines.firstOrNull().orEmpty().ifBlank { "Slide ${idx + 1}" },
                     bodyLines = plainLines.drop(1),
-                    notes = "",
+                    notes = fallbackNotes,
                     slideWidthPt = slideWidthPt,
                     slideHeightPt = slideHeightPt,
                     background = SlideFill.Solid(0xFFFFFFFF.toInt()),
@@ -752,7 +761,7 @@ object LegacyPptParser {
                 }
                 RT_TX_MASTER_STYLE_ATOM -> {
                     textStyles[child.recInstance] = parseTxMasterStyleAtom(
-                        stream, child.bodyStart, child.bodyEnd, scheme
+                        stream, child.bodyStart, child.bodyEnd, scheme, fontNames
                     )
                 }
                 RT_PP_DRAWING -> ppDrawingHdr = child
@@ -936,6 +945,11 @@ object LegacyPptParser {
     private data class FoptProps(
         val rotationDeg: Float = 0f,
         val pib: Int = 0,
+        val cropTopFrac: Float = 0f,
+        val cropBottomFrac: Float = 0f,
+        val cropLeftFrac: Float = 0f,
+        val cropRightFrac: Float = 0f,
+        val transparentColorRaw: Int? = null,
         val fillType: Int = 0,
         val fillColorRaw: Int? = null,
         val fillOpacity: Float = 1f,
@@ -1109,10 +1123,18 @@ object LegacyPptParser {
                 return
             }
 
-            // Picture shape
-            if (fopt.pib > 0 && pictures.containsKey(fopt.pib) && textboxHdr == null) {
-                val imgBytes = pictures[fopt.pib]!!
+            // Picture shape (pib or PictureFrame fillBlipIndex)
+            val resolvedPicIdx = when {
+                fopt.pib > 0 && pictures.containsKey(fopt.pib) -> fopt.pib
+                spType == 75 && fopt.fillBlipIndex > 0 && pictures.containsKey(fopt.fillBlipIndex) -> fopt.fillBlipIndex
+                else -> 0
+            }
+            if (resolvedPicIdx > 0) {
+                val imgBytes = pictures[resolvedPicIdx]!!
                 val stroke = buildStrokeFromFopt(fopt, colorScheme, defaultHasLine = false)
+                val transparentColorArgb = fopt.transparentColorRaw?.let {
+                    resolveOfficeArtColor(it, colorScheme, 1f)
+                }
                 val pic = SlideVisualElement.PictureElement(
                     xFrac = minX / slideW,
                     yFrac = minY / slideH,
@@ -1122,12 +1144,17 @@ object LegacyPptParser {
                     flipH = fFlipH,
                     flipV = fFlipV,
                     imageBytes = imgBytes,
-                    stroke = stroke
+                    cropLeftFrac = fopt.cropLeftFrac,
+                    cropTopFrac = fopt.cropTopFrac,
+                    cropRightFrac = fopt.cropRightFrac,
+                    cropBottomFrac = fopt.cropBottomFrac,
+                    stroke = stroke,
+                    transparentColorArgb = transparentColorArgb
                 )
                 outShapes.add(
                     ParsedShapeResult(BoxF(minX, minY, maxX, maxY), isPlaceholder, phType, phPos, pic, emptyList())
                 )
-                return
+                if (textboxHdr == null) return
             }
 
             // Text extraction (direct atoms OR OutlineTextRefAtom referencing SlideListWithText)
@@ -1251,6 +1278,12 @@ object LegacyPptParser {
                             val r = s16(stream, gc.bodyStart + 4).toFloat()
                             val b = s16(stream, gc.bodyStart + 6).toFloat()
                             grpAnchor = BoxF(l, t, r, b)
+                        } else if (gc.recLen >= 16) {
+                            val l = s32(stream, gc.bodyStart).toFloat()
+                            val t = s32(stream, gc.bodyStart + 4).toFloat()
+                            val r = s32(stream, gc.bodyStart + 8).toFloat()
+                            val b = s32(stream, gc.bodyStart + 12).toFloat()
+                            grpAnchor = BoxF(l, t, r, b)
                         }
                         OA_CHILD_ANCHOR -> if (gc.recLen >= 16) {
                             grpChildAnchor = BoxF(
@@ -1338,7 +1371,14 @@ object LegacyPptParser {
                     0x0083 -> p = p.copy(marginRightPt = (opVal / 12700f).coerceIn(0f, 72f))
                     0x0084 -> p = p.copy(marginBottomPt = (opVal / 12700f).coerceIn(0f, 72f))
                     0x0087 -> p = p.copy(anchorText = opVal)
+                    0x0100 -> p = p.copy(cropTopFrac = (opVal / 65536f).coerceIn(0f, 0.9f))
+                    0x0101 -> p = p.copy(cropBottomFrac = (opVal / 65536f).coerceIn(0f, 0.9f))
+                    0x0102 -> p = p.copy(cropLeftFrac = (opVal / 65536f).coerceIn(0f, 0.9f))
+                    0x0103 -> p = p.copy(cropRightFrac = (opVal / 65536f).coerceIn(0f, 0.9f))
                     0x0104 -> p = p.copy(pib = opVal)
+                    0x0107 -> if (((opVal ushr 24) and 0xFF) != 0xFF) {
+                        p = p.copy(transparentColorRaw = opVal)
+                    }
                     0x0140 -> p = p.copy(geoLeft = opVal)
                     0x0141 -> p = p.copy(geoTop = opVal)
                     0x0142 -> p = p.copy(geoRight = opVal)
@@ -1614,6 +1654,7 @@ object LegacyPptParser {
             val bulletColorArgb: Int?,
             val align: SlideTextAlign?,
             val leftMarginPt: Float?,
+            val indentPt: Float?,
             val spaceAfterPt: Float?
         )
 
@@ -1623,6 +1664,7 @@ object LegacyPptParser {
             val bold: Boolean?,
             val italic: Boolean?,
             val underline: Boolean?,
+            val shadow: Boolean?,
             val fontSizePt: Float?,
             val colorArgb: Int?,
             val fontFamily: String?
@@ -1648,6 +1690,7 @@ object LegacyPptParser {
                     var bulletCol: Int? = null
                     var align: SlideTextAlign? = null
                     var leftMarginPt: Float? = null
+                    var indentPt: Float? = null
                     var spaceAfterPt: Float? = null
 
                     if ((mask and 0x000F) != 0 && pos + 2 <= st.size) {
@@ -1685,7 +1728,11 @@ object LegacyPptParser {
                         if (lm >= 0) leftMarginPt = lm / 8f
                         pos += 2
                     }
-                    if ((mask and 0x0400) != 0 && pos + 2 <= st.size) pos += 2 // indent
+                    if ((mask and 0x0400) != 0 && pos + 2 <= st.size) {
+                        val ind = s16(st, pos)
+                        indentPt = ind / 8f
+                        pos += 2
+                    }
                     if ((mask and 0x8000) != 0 && pos + 2 <= st.size) pos += 2 // defaultTabSize
                     if ((mask and 0x00100000) != 0 && pos + 2 <= st.size) {
                         val tabCnt = u16(st, pos); pos += 2
@@ -1696,7 +1743,7 @@ object LegacyPptParser {
                     if ((mask and 0x00200000) != 0 && pos + 2 <= st.size) pos += 2 // textDirection
 
                     pfRuns.add(
-                        PfRun(covered, covered + count, level, hasBullet, bulletChar, bulletCol, align, leftMarginPt, spaceAfterPt)
+                        PfRun(covered, covered + count, level, hasBullet, bulletChar, bulletCol, align, leftMarginPt, indentPt, spaceAfterPt)
                     )
                     covered += count
                 }
@@ -1710,6 +1757,7 @@ object LegacyPptParser {
                     var bold: Boolean? = null
                     var italic: Boolean? = null
                     var underline: Boolean? = null
+                    var shadow: Boolean? = null
                     var fontFamily: String? = null
                     var fontSizePt: Float? = null
                     var colorArgb: Int? = null
@@ -1719,13 +1767,19 @@ object LegacyPptParser {
                         if ((mask and 0x0001) != 0) bold = (cfFlags and 0x01) != 0
                         if ((mask and 0x0002) != 0) italic = (cfFlags and 0x02) != 0
                         if ((mask and 0x0004) != 0) underline = (cfFlags and 0x04) != 0
+                        if ((mask and 0x0010) != 0) shadow = (cfFlags and 0x10) != 0
                     }
                     if ((mask and 0x00010000) != 0 && pos + 2 <= st.size) {
                         val fontIdx = u16(st, pos); pos += 2
                         fontFamily = fontNames.getOrNull(fontIdx)
                     }
                     if ((mask and 0x00200000) != 0 && pos + 2 <= st.size) pos += 2 // oldEAFontRef
-                    if ((mask and 0x00400000) != 0 && pos + 2 <= st.size) pos += 2 // ansiFontRef
+                    if ((mask and 0x00400000) != 0 && pos + 2 <= st.size) {
+                        val ansiIdx = u16(st, pos); pos += 2
+                        if (fontFamily.isNullOrBlank()) {
+                            fontFamily = fontNames.getOrNull(ansiIdx)
+                        }
+                    }
                     if ((mask and 0x00800000) != 0 && pos + 2 <= st.size) pos += 2 // symbolFontRef
                     if ((mask and 0x00020000) != 0 && pos + 2 <= st.size) {
                         val sz = u16(st, pos); pos += 2
@@ -1737,7 +1791,7 @@ object LegacyPptParser {
                     }
                     if ((mask and 0x00080000) != 0 && pos + 2 <= st.size) pos += 2 // position
 
-                    cfRuns.add(CfRun(covered, covered + count, bold, italic, underline, fontSizePt, colorArgb, fontFamily))
+                    cfRuns.add(CfRun(covered, covered + count, bold, italic, underline, shadow, fontSizePt, colorArgb, fontFamily))
                     covered += count
                 }
             }
@@ -1763,6 +1817,8 @@ object LegacyPptParser {
             val defaultCol = mStyle?.colorArgb ?: if (entry.textType == 0 || entry.textType == 6) colorScheme[3] else colorScheme[1]
             val defaultAlign = mStyle?.align ?: if (entry.textType == 0 || entry.textType == 6) SlideTextAlign.CENTER else SlideTextAlign.LEFT
             val defaultBold = mStyle?.bold ?: false
+            val defaultShadow = mStyle?.shadow ?: false
+            val defaultFamily = mStyle?.fontFamily ?: "Sans"
 
             val hasBullet = pf?.hasBullet ?: mStyle?.hasBullet ?: false
             val bulletStr = if (hasBullet && pText.isNotBlank()) {
@@ -1780,7 +1836,10 @@ object LegacyPptParser {
                         colorArgb = defaultCol,
                         bold = defaultBold,
                         italic = mStyle?.italic ?: false,
-                        underline = mStyle?.underline ?: false
+                        underline = mStyle?.underline ?: false,
+                        fontFamily = defaultFamily,
+                        shadow = defaultShadow,
+                        shadowColorArgb = colorScheme[2]
                     )
                 )
             } else {
@@ -1798,7 +1857,9 @@ object LegacyPptParser {
                                 bold = cf?.bold ?: defaultBold,
                                 italic = cf?.italic ?: mStyle?.italic ?: false,
                                 underline = cf?.underline ?: mStyle?.underline ?: false,
-                                fontFamily = cf?.fontFamily ?: "Sans"
+                                fontFamily = cf?.fontFamily ?: defaultFamily,
+                                shadow = cf?.shadow ?: defaultShadow,
+                                shadowColorArgb = colorScheme[2]
                             )
                         )
                     }
@@ -1818,6 +1879,7 @@ object LegacyPptParser {
                     bulletColorArgb = pf?.bulletColorArgb ?: runs.firstOrNull()?.colorArgb,
                     indentLevel = lvl,
                     marginLeftPt = pf?.leftMarginPt ?: mStyle?.leftMarginPt ?: (lvl * 14f),
+                    indentPt = pf?.indentPt ?: mStyle?.indentPt ?: 0f,
                     spaceAfterPt = pf?.spaceAfterPt ?: 4f
                 )
             )
@@ -1843,7 +1905,8 @@ object LegacyPptParser {
         stream: ByteArray,
         start: Int,
         end: Int,
-        colorScheme: IntArray
+        colorScheme: IntArray,
+        fontNames: List<String> = emptyList()
     ): List<MasterTextLevelStyle> {
         if (start + 2 > end) return emptyList()
         val cLevels = u16(stream, start).coerceIn(0, 5)
@@ -1851,17 +1914,13 @@ object LegacyPptParser {
         val out = mutableListOf<MasterTextLevelStyle>()
         runCatching {
             for (lvl in 0 until cLevels) {
-                if (pos + 2 > end) break
-                val indent = u16(stream, pos)
-                if (indent > 4 || pos + 6 > end) {
-                    // Master level may start with 4-byte PF mask directly
-                }
                 if (pos + 4 > end) break
                 val pfMask = s32(stream, pos); pos += 4
                 var hasBullet: Boolean? = null
                 var bulletChar: Char? = null
                 var align: SlideTextAlign? = null
                 var leftMargin: Float? = null
+                var indent: Float? = null
 
                 if ((pfMask and 0x000F) != 0 && pos + 2 <= end) {
                     val bf = u16(stream, pos); pos += 2
@@ -1890,7 +1949,10 @@ object LegacyPptParser {
                     val lm = s16(stream, pos); if (lm >= 0) leftMargin = lm / 8f
                     pos += 2
                 }
-                if ((pfMask and 0x0400) != 0 && pos + 2 <= end) pos += 2
+                if ((pfMask and 0x0400) != 0 && pos + 2 <= end) {
+                    indent = s16(stream, pos) / 8f
+                    pos += 2
+                }
                 if ((pfMask and 0x8000) != 0 && pos + 2 <= end) pos += 2
                 if ((pfMask and 0x00100000) != 0 && pos + 2 <= end) {
                     val tc = u16(stream, pos); pos = (pos + 2 + tc * 4).coerceAtMost(end)
@@ -1902,6 +1964,8 @@ object LegacyPptParser {
                 var bold: Boolean? = null
                 var italic: Boolean? = null
                 var underline: Boolean? = null
+                var shadow: Boolean? = null
+                var fontFamily: String? = null
                 var fontSizePt: Float? = null
                 var colorArgb: Int? = null
                 if (pos + 4 <= end) {
@@ -1911,10 +1975,17 @@ object LegacyPptParser {
                         if ((cfMask and 0x0001) != 0) bold = (cf and 0x01) != 0
                         if ((cfMask and 0x0002) != 0) italic = (cf and 0x02) != 0
                         if ((cfMask and 0x0004) != 0) underline = (cf and 0x04) != 0
+                        if ((cfMask and 0x0010) != 0) shadow = (cf and 0x10) != 0
                     }
-                    if ((cfMask and 0x00010000) != 0 && pos + 2 <= end) pos += 2
+                    if ((cfMask and 0x00010000) != 0 && pos + 2 <= end) {
+                        val idx = u16(stream, pos); pos += 2
+                        fontFamily = fontNames.getOrNull(idx)
+                    }
                     if ((cfMask and 0x00200000) != 0 && pos + 2 <= end) pos += 2
-                    if ((cfMask and 0x00400000) != 0 && pos + 2 <= end) pos += 2
+                    if ((cfMask and 0x00400000) != 0 && pos + 2 <= end) {
+                        val idx = u16(stream, pos); pos += 2
+                        if (fontFamily.isNullOrBlank()) fontFamily = fontNames.getOrNull(idx)
+                    }
                     if ((cfMask and 0x00800000) != 0 && pos + 2 <= end) pos += 2
                     if ((cfMask and 0x00020000) != 0 && pos + 2 <= end) {
                         val sz = u16(stream, pos); pos += 2
@@ -1937,7 +2008,10 @@ object LegacyPptParser {
                         bold = bold,
                         italic = italic,
                         underline = underline,
-                        leftMarginPt = leftMargin
+                        shadow = shadow,
+                        fontFamily = fontFamily,
+                        leftMarginPt = leftMargin,
+                        indentPt = indent
                     )
                 )
             }
@@ -2007,7 +2081,7 @@ object LegacyPptParser {
     }
 
     private fun decodeBlipRecord(stream: ByteArray, hdr: RecordHeader): ByteArray? {
-        val hasTwoUids = hdr.recInstance in setOf(0x46B, 0x6E1, 0x6E3, 0x7A9)
+        val hasTwoUids = (hdr.recInstance and 1) != 0
         val headerSkip = if (hasTwoUids) 33 else 17
         val dataStart = (hdr.bodyStart + headerSkip).coerceAtMost(hdr.bodyEnd)
         if (dataStart >= hdr.bodyEnd) return null
@@ -2025,7 +2099,9 @@ object LegacyPptParser {
             }
             OA_BLIP_TIFF -> stream.copyOfRange(dataStart, hdr.bodyEnd)
             OA_BLIP_DIB -> wrapDibAsBmp(stream, dataStart, hdr.bodyEnd)
-            OA_BLIP_EMF, OA_BLIP_WMF, OA_BLIP_PICT -> null // Vector metafile unsupported directly by BitmapFactory
+            OA_BLIP_EMF, OA_BLIP_WMF, OA_BLIP_PICT -> {
+                MetafileRenderer.extractOfficeArtMetafile(stream, hdr.bodyStart, hdr.bodyEnd, hasTwoUids)
+            }
             else -> null
         }
     }

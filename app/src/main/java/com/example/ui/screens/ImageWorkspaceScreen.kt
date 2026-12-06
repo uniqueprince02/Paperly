@@ -63,6 +63,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,12 +91,15 @@ import com.example.model.ImageEditConfig
 import com.example.model.ImageFormatOption
 import com.example.service.FileHelperService
 import com.example.service.ProcessedImageResult
+import com.example.service.TvCastManager
 import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.MessageType
 import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.ShareUnsavedChoiceSheet
+import com.example.ui.components.TvCastSheet
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
@@ -274,6 +278,67 @@ fun ImageWorkspaceScreen(
 
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
+    var showCastSheet by remember { mutableStateOf(false) }
+    val tvCastStatus by TvCastManager.status.collectAsStateWithLifecycle()
+
+    val openOrStartTvCast: () -> Unit = {
+        val currentBmp = processedResult?.previewBitmap ?: originalBitmap
+        if (currentBmp != null) {
+            if (!tvCastStatus.isRunning) {
+                TvCastManager.startCasting(
+                    context = context,
+                    title = session?.fileName ?: "Image",
+                    totalPages = 1,
+                    initialPage = 0
+                ) { _ ->
+                    val bmp = processedResult?.previewBitmap ?: originalBitmap ?: return@startCasting null
+                    TvCastManager.bitmapToPngBytes(bmp)
+                }
+            } else {
+                TvCastManager.refreshEndpoints()
+            }
+            showCastSheet = true
+        }
+    }
+
+    LaunchedEffect(tvCastStatus.isRunning, processedResult, session?.fileName) {
+        if (tvCastStatus.isRunning) {
+            TvCastManager.updateDocumentOrPage(
+                title = session?.fileName ?: "Image",
+                currentPage = 0,
+                totalPages = 1,
+                invalidateCache = true
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            TvCastManager.stopCasting()
+        }
+    }
+
+    if (showCastSheet) {
+        TvCastSheet(
+            status = tvCastStatus,
+            itemNoun = "Image",
+            onRefreshEndpoints = { TvCastManager.refreshEndpoints() },
+            onPrevPage = {},
+            onNextPage = {},
+            onToggleBlankScreen = { TvCastManager.toggleBlankScreen() },
+            onToggleExternalDisplay = {
+                if (!TvCastManager.toggleExternalDisplayMirror(context) &&
+                    tvCastStatus.activeExternalDisplayName == null
+                ) {
+                    mainVm.showToast("No external TV display attached; use Wireless Cast or TV URL.", MessageType.INFO)
+                }
+            },
+            onStopCasting = { TvCastManager.stopCasting() },
+            onCopiedUrl = { url -> mainVm.showToast("Copied $url", MessageType.INFO) },
+            onDismiss = { showCastSheet = false }
+        )
+    }
+
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     val isZoomed = zoomScale > 1.05f
@@ -299,6 +364,8 @@ fun ImageWorkspaceScreen(
                         isDirty = false,
                         onBack = onNavigateBack,
                         onRenameClick = { showRenameDialog = true },
+                        isCasting = tvCastStatus.isRunning,
+                        onCastClick = openOrStartTvCast,
                         onExportClick = { showExportSheet = true }
                     )
                 }

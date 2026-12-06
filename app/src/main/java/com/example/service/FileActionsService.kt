@@ -53,6 +53,8 @@ enum class FileOptionAction {
     COMPRESS,
     ADD_TO_PAGE_COMPOSER,
     TOGGLE_STAR,
+    CAST,
+    OPEN_WITH_OTHER_APP,
     SHARE,
     RENAME,
     PRINT,
@@ -133,6 +135,18 @@ object FileOptionsConfig {
         }
 
         val group2 = listOf(
+            FileOptionRowSpec(
+                action = FileOptionAction.CAST,
+                label = "Cast to screen",
+                enabled = docType != DocType.UNSUPPORTED,
+                disabledReason = if (docType == DocType.UNSUPPORTED) "Unsupported file format" else null
+            ),
+            FileOptionRowSpec(
+                action = FileOptionAction.OPEN_WITH_OTHER_APP,
+                label = "Open with other app",
+                enabled = docType != DocType.UNSUPPORTED,
+                disabledReason = if (docType == DocType.UNSUPPORTED) "Unsupported file format" else null
+            ),
             FileOptionRowSpec(FileOptionAction.SHARE, "Share"),
             FileOptionRowSpec(
                 action = FileOptionAction.RENAME,

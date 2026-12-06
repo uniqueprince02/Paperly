@@ -28,7 +28,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AddToHomeScreen
+import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DashboardCustomize
@@ -366,6 +368,8 @@ private fun iconForOptionAction(action: FileOptionAction, isStarred: Boolean): I
     FileOptionAction.COMPRESS -> Icons.Outlined.Compress
     FileOptionAction.ADD_TO_PAGE_COMPOSER -> Icons.Outlined.DashboardCustomize
     FileOptionAction.TOGGLE_STAR -> if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder
+    FileOptionAction.CAST -> Icons.Outlined.Cast
+    FileOptionAction.OPEN_WITH_OTHER_APP -> Icons.AutoMirrored.Outlined.OpenInNew
     FileOptionAction.SHARE -> Icons.Outlined.Share
     FileOptionAction.RENAME -> Icons.Outlined.DriveFileRenameOutline
     FileOptionAction.PRINT -> Icons.Outlined.Print

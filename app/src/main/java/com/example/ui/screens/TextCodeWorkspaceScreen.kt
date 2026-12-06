@@ -45,6 +45,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -78,6 +80,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -96,6 +99,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -114,13 +118,16 @@ import com.example.model.DocType
 import com.example.model.RichBlock
 import com.example.model.RichBlockType
 import com.example.service.FileHelperService
+import com.example.service.TvCastManager
 import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.MessageType
 import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.ShareUnsavedChoiceSheet
+import com.example.ui.components.TvCastSheet
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.documentPageKeyShortcuts
@@ -172,6 +179,10 @@ fun TextCodeWorkspaceScreen(
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var openGoToDialog by remember { mutableStateOf(false) }
+    var showCastSheet by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val castScope = rememberCoroutineScope()
+    val tvCastStatus by TvCastManager.status.collectAsStateWithLifecycle()
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var htmlBaseScale by remember { mutableFloatStateOf(0f) }
@@ -356,6 +367,71 @@ fun TextCodeWorkspaceScreen(
         }
     }
 
+    val openOrStartTvCast: () -> Unit = {
+        castScope.launch {
+            if (!tvCastStatus.isRunning) {
+                val castPdf = java.io.File(context.cacheDir, "text_cast_${session?.id ?: "active"}.pdf")
+                val blocks = content.lines().map { line ->
+                    when {
+                        line.startsWith("# ") -> RichBlock(type = RichBlockType.HEADING_1, text = line.drop(2), isBold = true, fontSizeSp = 22)
+                        line.startsWith("## ") -> RichBlock(type = RichBlockType.HEADING_2, text = line.drop(3), isBold = true, fontSizeSp = 18)
+                        else -> RichBlock(text = line, fontSizeSp = 14)
+                    }
+                }
+                val count = runCatching {
+                    mainVm.docxService.exportToPdf(blocks, castPdf)
+                    mainVm.pdfService.getPageCount(castPdf).coerceAtLeast(1)
+                }.getOrElse { err ->
+                    mainVm.showToast(err.message ?: "Unable to prepare document for TV Cast.", MessageType.ERROR)
+                    return@launch
+                }
+                TvCastManager.startCasting(
+                    context = context,
+                    title = baseName,
+                    totalPages = count,
+                    initialPage = 0
+                ) { idx ->
+                    val bmp = mainVm.pdfService.renderPageBitmap(castPdf, idx, targetWidthPx = 1440)
+                    try {
+                        TvCastManager.bitmapToPngBytes(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } else {
+                TvCastManager.refreshEndpoints()
+            }
+            showCastSheet = true
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            TvCastManager.stopCasting()
+        }
+    }
+
+    if (showCastSheet) {
+        TvCastSheet(
+            status = tvCastStatus,
+            itemNoun = "Page",
+            onRefreshEndpoints = { TvCastManager.refreshEndpoints() },
+            onPrevPage = { TvCastManager.stepPage(-1) },
+            onNextPage = { TvCastManager.stepPage(1) },
+            onToggleBlankScreen = { TvCastManager.toggleBlankScreen() },
+            onToggleExternalDisplay = {
+                if (!TvCastManager.toggleExternalDisplayMirror(context) &&
+                    tvCastStatus.activeExternalDisplayName == null
+                ) {
+                    mainVm.showToast("No external TV display attached; use Wireless Cast or TV URL.", MessageType.INFO)
+                }
+            },
+            onStopCasting = { TvCastManager.stopCasting() },
+            onCopiedUrl = { url -> mainVm.showToast("Copied $url", MessageType.INFO) },
+            onDismiss = { showCastSheet = false }
+        )
+    }
+
     LiquidGlassBackground(
         isDark = isDark,
         reduceMotion = a11y.reduceMotion,
@@ -375,10 +451,12 @@ fun TextCodeWorkspaceScreen(
                             fileName = session?.fileName ?: "Document.txt",
                             sizeBytes = content.toByteArray().size.toLong(),
                             isDirty = isDirty,
+                            isCasting = tvCastStatus.isRunning,
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
                             onBack = onNavigateBack,
                             onRenameClick = { showRenameDialog = true },
+                            onCastClick = openOrStartTvCast,
                             onPdfExport = exportAsPdf,
                             onMoreExport = { showExportSheet = true }
                         )
@@ -403,6 +481,8 @@ fun TextCodeWorkspaceScreen(
                                 }
                             },
                             onRenameClick = { showRenameDialog = true },
+                            isCasting = tvCastStatus.isRunning,
+                            onCastClick = openOrStartTvCast,
                             onExportClick = { showExportSheet = true }
                         )
                     }
@@ -1149,10 +1229,12 @@ private fun TxtViewerTopBar(
     fileName: String,
     sizeBytes: Long,
     isDirty: Boolean,
+    isCasting: Boolean,
     isDark: Boolean,
     reduceTransparency: Boolean,
     onBack: () -> Unit,
     onRenameClick: () -> Unit,
+    onCastClick: () -> Unit,
     onPdfExport: () -> Unit,
     onMoreExport: () -> Unit
 ) {
@@ -1200,6 +1282,18 @@ private fun TxtViewerTopBar(
                     .testTag("txt_rename_button")
             ) {
                 Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
+            }
+            IconButton(
+                onClick = onCastClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("txt_cast_button")
+            ) {
+                Icon(
+                    imageVector = if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                    contentDescription = "Cast document to TV",
+                    tint = if (isCasting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                )
             }
             IconButton(
                 onClick = onPdfExport,

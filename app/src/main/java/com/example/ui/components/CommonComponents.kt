@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -116,6 +118,8 @@ fun WorkspaceTopBar(
     onUndo: (() -> Unit)? = null,
     onRedo: (() -> Unit)? = null,
     onRenameClick: (() -> Unit)? = null,
+    isCasting: Boolean = false,
+    onCastClick: (() -> Unit)? = null,
     onExportClick: () -> Unit
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -199,6 +203,20 @@ fun WorkspaceTopBar(
                                 .testTag("workspace_rename_button")
                         ) {
                             Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
+                        }
+                    }
+                    if (onCastClick != null) {
+                        IconButton(
+                            onClick = onCastClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("workspace_cast_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                contentDescription = "Cast to TV",
+                                tint = if (isCasting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                     if (compactExport) {

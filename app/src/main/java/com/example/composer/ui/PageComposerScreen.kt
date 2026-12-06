@@ -44,6 +44,8 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BorderStyle
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
@@ -144,11 +146,13 @@ import com.example.composer.model.SnapGuideLine
 import com.example.composer.model.SnapGuideOrientation
 import com.example.composer.viewmodel.PageComposerViewModel
 import com.example.model.OperationProgress
+import com.example.service.TvCastManager
 import com.example.ui.components.AppMessage
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.MessageType
 import com.example.ui.components.ProgressOverlayDialog
+import com.example.ui.components.TvCastSheet
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
@@ -157,6 +161,9 @@ import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.ui.theme.BurntOrange
 import com.example.viewmodel.MainViewModel
 import com.example.watermark.PaperlyWatermarkPreviewOverlay
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -203,6 +210,11 @@ fun PageComposerScreen(
     val a11y = rememberGlassAccessibilityPrefs()
     val haptics = LocalHapticFeedback.current
 
+    val context = LocalContext.current
+    val castScope = rememberCoroutineScope()
+    val tvCastStatus by TvCastManager.status.collectAsStateWithLifecycle()
+    var showCastSheet by remember { mutableStateOf(false) }
+
     var activeSheet by remember { mutableStateOf(ComposerSheetType.NONE) }
     var activeBottomPanel by remember { mutableStateOf(ComposerBottomPanel.NONE) }
     var liveStageTooltip by remember { mutableStateOf<String?>(null) }
@@ -210,6 +222,55 @@ fun PageComposerScreen(
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var editingTextTargetId by remember { mutableStateOf<String?>(null) }
     var textEditorSection by remember { mutableStateOf(ComposerTextEditorSection.FONT) }
+
+    val openOrStartCollageCast: () -> Unit = {
+        castScope.launch {
+            if (!tvCastStatus.isRunning) {
+                TvCastManager.startCasting(
+                    context = context,
+                    title = "Page Composer Collage",
+                    totalPages = state.pages.size.coerceAtLeast(1),
+                    initialPage = state.activePageIndex.coerceIn(0, (state.pages.size - 1).coerceAtLeast(0)),
+                    onRemotePageStep = { p -> composerVm.selectPage(p) }
+                ) { idx ->
+                    val currentState = composerVm.uiState.value
+                    val page = currentState.pages.getOrNull(idx) ?: return@startCasting null
+                    val bmp = PageComposerExportEngine.renderPageBitmap(
+                        page = page,
+                        landscape = currentState.landscape,
+                        dpi = 150f,
+                        applyWatermark = settings.watermarkScansAndCollages,
+                        context = context
+                    )
+                    try {
+                        TvCastManager.bitmapToPngBytes(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } else {
+                TvCastManager.refreshEndpoints()
+            }
+            showCastSheet = true
+        }
+    }
+
+    LaunchedEffect(tvCastStatus.isRunning, state.pages, state.activePageIndex, state.landscape, settings.watermarkScansAndCollages) {
+        if (tvCastStatus.isRunning) {
+            TvCastManager.updateDocumentOrPage(
+                title = "Page Composer Collage",
+                currentPage = state.activePageIndex.coerceIn(0, (state.pages.size - 1).coerceAtLeast(0)),
+                totalPages = state.pages.size.coerceAtLeast(1),
+                invalidateCache = true
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            TvCastManager.stopCasting()
+        }
+    }
 
     val openNewTextEditor: () -> Unit = {
         editingTextTargetId = null
@@ -362,6 +423,16 @@ fun PageComposerScreen(
                                     modifier = Modifier.testTag("composer_redo_button")
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                                }
+                                IconButton(
+                                    onClick = openOrStartCollageCast,
+                                    modifier = Modifier.testTag("composer_cast_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (tvCastStatus.isRunning) Icons.Default.CastConnected else Icons.Default.Cast,
+                                        contentDescription = "Cast collage to screen",
+                                        tint = if (tvCastStatus.isRunning) BurntOrange else MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
                                 IconButton(
                                     onClick = { activeSheet = ComposerSheetType.LAYERS },
@@ -888,6 +959,27 @@ fun PageComposerScreen(
             )
         }
         ComposerSheetType.NONE -> Unit
+    }
+
+    if (showCastSheet) {
+        TvCastSheet(
+            status = tvCastStatus,
+            itemNoun = "Page",
+            onRefreshEndpoints = { TvCastManager.refreshEndpoints() },
+            onPrevPage = { TvCastManager.stepPage(-1) },
+            onNextPage = { TvCastManager.stepPage(1) },
+            onToggleBlankScreen = { TvCastManager.toggleBlankScreen() },
+            onToggleExternalDisplay = {
+                if (!TvCastManager.toggleExternalDisplayMirror(context) &&
+                    tvCastStatus.activeExternalDisplayName == null
+                ) {
+                    mainVm.showToast("No external display attached; use Wi-Fi / Hotspot URL in any browser.", MessageType.INFO)
+                }
+            },
+            onStopCasting = { TvCastManager.stopCasting() },
+            onCopiedUrl = { url -> mainVm.showToast("Copied $url") },
+            onDismiss = { showCastSheet = false }
+        )
     }
 }
 

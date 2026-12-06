@@ -34,6 +34,8 @@ class FileActionsAndMappingTest {
         assertEquals("Star", unstarred.group1.last().label)
         assertEquals(
             listOf(
+                FileOptionAction.CAST,
+                FileOptionAction.OPEN_WITH_OTHER_APP,
                 FileOptionAction.SHARE,
                 FileOptionAction.RENAME,
                 FileOptionAction.PRINT,

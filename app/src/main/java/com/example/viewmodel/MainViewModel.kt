@@ -47,6 +47,8 @@ import com.example.service.OcrService
 import com.example.service.PdfService
 import com.example.service.PendingUpdateDownload
 import com.example.service.PptxService
+import com.example.service.ReleaseChangelogCatalog
+import com.example.service.ReleaseChangelogEntry
 import com.example.service.ReservedPaperlyName
 import com.example.service.SpreadsheetService
 import com.example.service.TextCodeService
@@ -216,6 +218,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _appUpdateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
+    private val _isRefreshingChangelogs = MutableStateFlow(false)
+    val isRefreshingChangelogs: StateFlow<Boolean> = _isRefreshingChangelogs.asStateFlow()
+
+    val releaseChangelogs: StateFlow<List<ReleaseChangelogEntry>> = combine(
+        prefsRepo.cachedReleaseChangelogsFlow,
+        _appUpdateState
+    ) { cached, updateState ->
+        val installedVer = AppUpdaterInstaller.getInstalledVersion(getApplication()).versionName
+        val availableEntry = (updateState as? AppUpdateUiState.Available)?.let { avail ->
+            val bullets = ReleaseChangelogCatalog.parseReleaseNotesToBullets(avail.releaseNotes)
+            if (bullets.isEmpty()) null else ReleaseChangelogEntry(
+                versionName = ReleaseChangelogCatalog.normalizeVersion(avail.latestVersion),
+                title = "Paperly v${ReleaseChangelogCatalog.normalizeVersion(avail.latestVersion)}",
+                releaseDate = avail.releaseDate,
+                releaseUrl = avail.releaseUrl,
+                highlights = bullets,
+                isAvailableUpdate = true
+            )
+        }
+        ReleaseChangelogCatalog.mergeWithBuiltIn(
+            remoteEntries = cached,
+            installedVersionName = installedVer,
+            availableUpdate = availableEntry
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        ReleaseChangelogCatalog.builtInEntries(
+            AppUpdaterInstaller.getInstalledVersion(getApplication()).versionName
+        )
+    )
 
     val showSettingsUpdateDot: StateFlow<Boolean> = combine(
         _appUpdateState,
@@ -1485,6 +1519,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openWithOtherApp(
+        file: File,
+        ext: String,
+        exactFileName: String? = null
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                val active = _activeSession.value
+                val inferredActiveName = if (
+                    exactFileName.isNullOrBlank() &&
+                    active != null &&
+                    (file.absolutePath == active.workingFile.absolutePath ||
+                        file.absolutePath == active.originalFile.absolutePath)
+                ) {
+                    active.fileName
+                } else {
+                    null
+                }
+                val resolvedName = FileHelperService.resolveShareDisplayName(
+                    explicitName = exactFileName ?: inferredActiveName,
+                    file = file
+                )
+                val cleanExt = resolvedName.substringAfterLast('.', "").ifBlank {
+                    ext.trim().trimStart('.').ifBlank { file.extension }.ifBlank { "pdf" }
+                }
+                val mime = FileHelperService.mimeForExtension(cleanExt)
+                fileHelper.openWithOtherApp(
+                    file = file,
+                    mimeType = mime,
+                    displayName = resolvedName,
+                    title = "Open $resolvedName with"
+                )
+            }.onFailure {
+                showToast(it.message ?: "No external app found to open this file.", MessageType.ERROR)
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         fileHelper.cleanupShareStaging(maxAgeMs = 0L)
@@ -1869,7 +1941,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runTask("Excel to PDF", "Reading spreadsheet...") { update ->
             val info = fileHelper.inspectUri(uri)
             if (info.docType != DocType.XLSX && info.docType != DocType.CSV) {
-                throw IllegalArgumentException("Please select an Excel (.xlsx) or CSV (.csv) file.")
+                throw IllegalArgumentException("Please select an Excel (.xlsx / .xls) or CSV (.csv) file.")
             }
             val src = fileHelper.copyUriToTempFile(uri, info.name)
             update("Parsing sheets...", 0.35f)
@@ -2189,6 +2261,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is UpdateCheckResult.Error -> Unit // Never show scary popup when silent check is offline
                 }
             }
+            refreshReleaseChangelogs(silent = true, repoOverride = targetRepo)
+        }
+    }
+
+    fun refreshReleaseChangelogs(
+        silent: Boolean = false,
+        repoOverride: String? = null
+    ) {
+        if (_isRefreshingChangelogs.value) return
+        val targetRepo = (repoOverride ?: githubRepo.value).ifBlank { SupportConstants.GITHUB_REPO }
+        if (targetRepo.isBlank()) return
+        viewModelScope.launch {
+            _isRefreshingChangelogs.value = true
+            val installedVer = AppUpdaterInstaller.getInstalledVersion(getApplication()).versionName
+            val res = UpdateCheckerService.fetchReleaseChangelogs(
+                context = getApplication(),
+                repoInput = targetRepo,
+                installedVersionName = installedVer
+            )
+            res.onSuccess { entries ->
+                prefsRepo.saveCachedReleaseChangelogs(entries)
+            }.onFailure { err ->
+                if (!silent) {
+                    showToast(
+                        if (err.message == "Offline") "Offline — showing saved release history."
+                        else "Could not refresh release notes right now.",
+                        MessageType.INFO
+                    )
+                }
+            }
+            _isRefreshingChangelogs.value = false
         }
     }
 
@@ -2212,6 +2315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _appUpdateState.value = AppUpdateUiState.Checking
+            refreshReleaseChangelogs(silent = true, repoOverride = targetRepo)
             val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
             val (cachedEtag, cachedJson) = runCatching { prefsRepo.getCachedUpdateHttpMeta() }
                 .getOrDefault(null to null)

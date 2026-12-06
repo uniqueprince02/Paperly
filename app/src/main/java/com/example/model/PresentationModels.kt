@@ -58,7 +58,9 @@ data class SlideTextRun(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
-    val fontFamily: String = "Sans"
+    val fontFamily: String = "Sans",
+    val shadow: Boolean = false,
+    val shadowColorArgb: Int? = null
 )
 
 data class SlideParagraph(
@@ -128,7 +130,8 @@ sealed interface SlideVisualElement {
         val cropTopFrac: Float = 0f,
         val cropRightFrac: Float = 0f,
         val cropBottomFrac: Float = 0f,
-        val stroke: SlideStroke? = null
+        val stroke: SlideStroke? = null,
+        val transparentColorArgb: Int? = null
     ) : SlideVisualElement
 
     data class TableElement(

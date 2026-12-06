@@ -55,6 +55,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DarkMode
@@ -98,6 +100,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -134,6 +137,7 @@ import com.example.model.OcrLanguage
 import com.example.model.PdfAnnotation
 import com.example.model.PdfEditTool
 import com.example.model.PdfWorkspaceTab
+import com.example.service.TvCastManager
 import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
@@ -142,9 +146,11 @@ import com.example.ui.components.FileOptionsTarget
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.MessageType
 import com.example.ui.components.PdfPasswordDialog
 import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.ShareUnsavedChoiceSheet
+import com.example.ui.components.TvCastSheet
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.documentPageKeyShortcuts
@@ -204,6 +210,9 @@ fun PdfWorkspaceScreen(
     var viewerSearchVisible by remember { mutableStateOf(false) }
     var viewerThumbsVisible by remember { mutableStateOf(false) }
     var viewerToolbarVisible by remember { mutableStateOf(true) }
+    var showCastSheet by remember { mutableStateOf(false) }
+    val castContext = LocalContext.current
+    val tvCastStatus by TvCastManager.status.collectAsStateWithLifecycle()
 
     val displayFileName = session?.fileName?.ifBlank { null } ?: state.fileName.ifBlank { "PDF Document" }
     val hasPendingPdfEdits = session?.isDirty == true ||
@@ -253,6 +262,84 @@ fun PdfWorkspaceScreen(
         } else {
             showExportSheet = true
         }
+    }
+
+    val openOrStartTvCast: () -> Unit = {
+        val pdfFile = state.currentFile ?: session?.workingFile
+        val pages = state.pageCount
+        if (pdfFile != null && pages > 0) {
+            if (!tvCastStatus.isRunning) {
+                TvCastManager.startCasting(
+                    context = castContext,
+                    title = displayFileName,
+                    totalPages = pages,
+                    initialPage = state.currentPage,
+                    onRemotePageStep = { targetIdx ->
+                        pdfVm.setCurrentPage(targetIdx.coerceIn(0, (pages - 1).coerceAtLeast(0)))
+                    }
+                ) { idx ->
+                    val bmp = mainVm.pdfService.renderPageBitmap(
+                        file = pdfFile,
+                        pageIndex = idx,
+                        targetWidthPx = 1440,
+                        darkReadingMode = false
+                    )
+                    try {
+                        TvCastManager.bitmapToPngBytes(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } else {
+                TvCastManager.refreshEndpoints()
+            }
+            showCastSheet = true
+        }
+    }
+
+    LaunchedEffect(tvCastStatus.isRunning, state.currentPage, state.pageCount, displayFileName) {
+        if (tvCastStatus.isRunning && state.pageCount > 0) {
+            TvCastManager.updateDocumentOrPage(
+                title = displayFileName,
+                currentPage = state.currentPage,
+                totalPages = state.pageCount
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            TvCastManager.stopCasting()
+        }
+    }
+
+    if (showCastSheet) {
+        TvCastSheet(
+            status = tvCastStatus,
+            itemNoun = "Page",
+            onRefreshEndpoints = { TvCastManager.refreshEndpoints() },
+            onPrevPage = {
+                val prev = (state.currentPage - 1).coerceAtLeast(0)
+                pdfVm.setCurrentPage(prev)
+                TvCastManager.updateDocumentOrPage(currentPage = prev)
+            },
+            onNextPage = {
+                val next = (state.currentPage + 1).coerceAtMost((state.pageCount - 1).coerceAtLeast(0))
+                pdfVm.setCurrentPage(next)
+                TvCastManager.updateDocumentOrPage(currentPage = next)
+            },
+            onToggleBlankScreen = { TvCastManager.toggleBlankScreen() },
+            onToggleExternalDisplay = {
+                if (!TvCastManager.toggleExternalDisplayMirror(castContext) &&
+                    tvCastStatus.activeExternalDisplayName == null
+                ) {
+                    mainVm.showToast("No external TV display attached; use Wireless Cast or TV URL.", MessageType.INFO)
+                }
+            },
+            onStopCasting = { TvCastManager.stopCasting() },
+            onCopiedUrl = { url -> mainVm.showToast("Copied $url", MessageType.INFO) },
+            onDismiss = { showCastSheet = false }
+        )
     }
 
     val handleBack = {
@@ -381,11 +468,13 @@ fun PdfWorkspaceScreen(
                             isDirty = hasPendingPdfEdits,
                             searchActive = viewerSearchVisible,
                             thumbsActive = viewerThumbsVisible,
+                            isCasting = tvCastStatus.isRunning,
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
                             onBack = handleBack,
                             onToggleSearch = { viewerSearchVisible = !viewerSearchVisible },
                             onToggleThumbs = { viewerThumbsVisible = !viewerThumbsVisible },
+                            onCastClick = openOrStartTvCast,
                             onOpenMore = openPdfFileOptions
                         )
                     } else {
@@ -400,6 +489,8 @@ fun PdfWorkspaceScreen(
                             onUndo = if (canUndoRedoTab) ({ pdfVm.undoAnnotation() }) else null,
                             onRedo = if (canUndoRedoTab) ({ pdfVm.redoAnnotation() }) else null,
                             onRenameClick = { showRenameDialog = true },
+                            isCasting = tvCastStatus.isRunning,
+                            onCastClick = openOrStartTvCast,
                             onExportClick = { showExportSheet = true }
                         )
                     }
@@ -551,11 +642,13 @@ private fun PdfViewerTopBar(
     isDirty: Boolean,
     searchActive: Boolean,
     thumbsActive: Boolean,
+    isCasting: Boolean,
     isDark: Boolean,
     reduceTransparency: Boolean,
     onBack: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleThumbs: () -> Unit,
+    onCastClick: () -> Unit,
     onOpenMore: () -> Unit
 ) {
     Column(
@@ -600,6 +693,18 @@ private fun PdfViewerTopBar(
                 }
             },
             actions = {
+                IconButton(
+                    onClick = onCastClick,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("pdf_viewer_cast_button")
+                ) {
+                    Icon(
+                        imageVector = if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                        contentDescription = "Cast PDF to TV",
+                        tint = if (isCasting) BurntOrange else MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 IconButton(
                     onClick = onToggleSearch,
                     modifier = Modifier

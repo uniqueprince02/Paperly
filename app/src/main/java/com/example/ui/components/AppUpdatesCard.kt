@@ -4,6 +4,7 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +41,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,8 +74,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.model.AppSettings
 import com.example.service.AppUpdaterInstaller
+import com.example.service.ReleaseChangelogCatalog
+import com.example.service.ReleaseChangelogEntry
 import com.example.service.UpdateErrorKind
 import com.example.viewmodel.AppUpdateUiState
 import java.io.File
@@ -885,38 +893,343 @@ fun SignatureMismatchDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WhatsNewDialog(
-    versionName: String,
+    installedVersionName: String,
+    changelogs: List<ReleaseChangelogEntry>,
+    isRefreshing: Boolean,
     accent: Color,
+    onRefresh: () -> Unit,
+    onOpenReleaseUrl: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val cleanVersion = versionName.trim().removePrefix("v").removePrefix("V")
-    AlertDialog(
+    val cleanInstalled = remember(installedVersionName) {
+        ReleaseChangelogCatalog.normalizeVersion(installedVersionName).ifBlank {
+            ReleaseChangelogCatalog.MIN_TRACKED_VERSION
+        }
+    }
+    val entries = remember(changelogs, cleanInstalled) {
+        if (changelogs.isNotEmpty()) {
+            changelogs
+        } else {
+            ReleaseChangelogCatalog.builtInEntries(cleanInstalled)
+        }
+    }
+    var selectedVersionFilter by remember { mutableStateOf<String?>(null) }
+    val filteredEntries = remember(entries, selectedVersionFilter) {
+        if (selectedVersionFilter == null) {
+            entries
+        } else {
+            entries.filter { it.versionName == selectedVersionFilter }.ifEmpty { entries }
+        }
+    }
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val listMaxHeight = (screenHeight * 0.56f).coerceIn(240.dp, 460.dp)
+
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("What's new in Paperly v$cleanVersion") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "• In-app Download & Update in Settings with resumable downloads, SHA-256 verification, and PackageInstaller support (preserves all settings & files).",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    text = "• Responsive layout refinements across all screen sizes and font scales, plus dynamic document filter chips.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = accent)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(26.dp),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 20.dp)
+                .widthIn(max = 580.dp)
+                .testTag("whats_new_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Got it")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "What's new",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Surface(
+                                color = accent.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(99.dp)
+                            ) {
+                                Text(
+                                    text = "v${ReleaseChangelogCatalog.MIN_TRACKED_VERSION}+",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accent,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Release changes from v${ReleaseChangelogCatalog.MIN_TRACKED_VERSION} onward",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isRefreshing,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("whats_new_refresh_button")
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = accent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Refresh release notes",
+                                tint = accent
+                            )
+                        }
+                    }
+                }
+
+                if (entries.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedVersionFilter == null,
+                            onClick = { selectedVersionFilter = null },
+                            label = { Text("All (${entries.size})", maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent.copy(alpha = 0.16f),
+                                selectedLabelColor = accent
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("whats_new_filter_all")
+                        )
+                        entries.forEach { entry ->
+                            val isSelected = selectedVersionFilter == entry.versionName
+                            val isInstalled = ReleaseChangelogCatalog.compareSemver(
+                                entry.versionName,
+                                cleanInstalled
+                            ) == 0
+                            val chipSuffix = when {
+                                entry.isAvailableUpdate -> " · New"
+                                isInstalled -> " · Installed"
+                                else -> ""
+                            }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedVersionFilter = if (isSelected) null else entry.versionName
+                                },
+                                label = { Text("v${entry.versionName}$chipSuffix", maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = accent.copy(alpha = 0.16f),
+                                    selectedLabelColor = accent
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("whats_new_filter_${entry.versionName}")
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = listMaxHeight)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    filteredEntries.forEach { entry ->
+                        val isInstalled = ReleaseChangelogCatalog.compareSemver(
+                            entry.versionName,
+                            cleanInstalled
+                        ) == 0
+                        val badgeLabel = when {
+                            entry.isAvailableUpdate -> "Update available"
+                            isInstalled -> "Installed"
+                            else -> "Released"
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isInstalled || entry.isAvailableUpdate) {
+                                    accent.copy(alpha = 0.32f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("whats_new_card_${entry.versionName}")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = accent.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(99.dp)
+                                    ) {
+                                        Text(
+                                            text = "v${entry.versionName}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        color = if (entry.isAvailableUpdate || isInstalled) {
+                                            accent.copy(alpha = 0.10f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                        shape = RoundedCornerShape(99.dp)
+                                    ) {
+                                        Text(
+                                            text = badgeLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (entry.isAvailableUpdate || isInstalled) {
+                                                accent
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    if (entry.releaseDate.isNotBlank()) {
+                                        Text(
+                                            text = entry.releaseDate,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.CenterVertically)
+                                        )
+                                    }
+                                }
+
+                                val cleanTitle = entry.title.trim()
+                                if (cleanTitle.isNotBlank() &&
+                                    !cleanTitle.equals("Paperly v${entry.versionName}", ignoreCase = true) &&
+                                    !cleanTitle.equals("v${entry.versionName}", ignoreCase = true)
+                                ) {
+                                    Text(
+                                        text = cleanTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                val highlights = entry.highlights.ifEmpty {
+                                    listOf("Maintenance and stability improvements.")
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    highlights.forEach { bullet ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Text(
+                                                text = "•",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = accent
+                                            )
+                                            Text(
+                                                text = bullet,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (entry.releaseUrl.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = { onOpenReleaseUrl(entry.releaseUrl) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                                tint = accent
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "Release notes",
+                                                color = accent,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("whats_new_got_it_button")
+                    ) {
+                        Text("Got it")
+                    }
+                }
             }
         }
-    )
+    }
 }
 
 private fun formatSizeMb(bytes: Long): String {

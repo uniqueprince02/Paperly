@@ -95,8 +95,7 @@ class FileHelperService(private val context: Context) {
         return when {
             ext == "doc" || mimeType == "application/msword" -> DocType.UNSUPPORTED to
                 "Legacy binary .doc files are not supported on-device. Please convert or save the file as .docx or .pdf first."
-            ext == "xls" || mimeType == "application/vnd.ms-excel" -> DocType.UNSUPPORTED to
-                "Legacy binary .xls files are not supported. Please save as .xlsx or .csv first."
+            ext == "xls" || mimeType == "application/vnd.ms-excel" -> DocType.XLSX to null
             ext == "pdf" || mimeType == "application/pdf" -> DocType.PDF to null
             ext == "docx" || mimeType.contains("wordprocessingml") -> DocType.DOCX to null
             ext == "xlsx" || mimeType.contains("spreadsheetml") -> DocType.XLSX to null
@@ -107,7 +106,7 @@ class FileHelperService(private val context: Context) {
             ext == "html" || ext == "htm" || mimeType == "text/html" -> DocType.HTML to null
             ext == "txt" || ext == "log" || ext == "xml" || ext == "kt" || mimeType.startsWith("text/") -> DocType.TXT to null
             ext in listOf("jpg", "jpeg", "png", "webp", "bmp") || mimeType.startsWith("image/") -> DocType.IMAGE to null
-            else -> DocType.UNSUPPORTED to "Unsupported format (${if (ext.isNotBlank()) ".$ext" else mimeType.ifBlank { "unknown" }}). Supported: PDF, DOCX, XLSX, CSV, PPT, PPTX, TXT, MD, JSON, HTML, JPG, PNG, WebP."
+            else -> DocType.UNSUPPORTED to "Unsupported format (${if (ext.isNotBlank()) ".$ext" else mimeType.ifBlank { "unknown" }}). Supported: PDF, DOCX, XLSX, XLS, CSV, PPT, PPTX, TXT, MD, JSON, HTML, JPG, PNG, WebP."
         }
     }
 
@@ -204,6 +203,40 @@ class FileHelperService(private val context: Context) {
             } else {
                 throw IllegalStateException("No compatible sharing app found on this device.")
             }
+        }
+    }
+
+    suspend fun openWithOtherApp(
+        file: File,
+        mimeType: String,
+        displayName: String = file.name,
+        title: String = "Open with"
+    ) {
+        val resolvedName = resolveShareDisplayName(displayName, file)
+        val stagedFile = withContext(Dispatchers.IO) {
+            cleanupShareStaging()
+            val batchDir = File(shareStagingRootDir(), UUID.randomUUID().toString().take(8)).apply { mkdirs() }
+            stageForShare(file, resolvedName, batchDir)
+        }
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            stagedFile
+        )
+        val effectiveMime = mimeType.ifBlank { mimeForExtension(resolvedName.substringAfterLast('.', "")) }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, effectiveMime)
+            clipData = ClipData.newUri(context.contentResolver, resolvedName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(intent, title).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            throw IllegalStateException("No external app installed on this device can open $resolvedName.")
         }
     }
 
@@ -344,6 +377,7 @@ class FileHelperService(private val context: Context) {
             "pdf" -> "application/pdf"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "xls" -> "application/vnd.ms-excel"
             "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
             "ppt" -> "application/vnd.ms-powerpoint"
             "csv" -> "text/csv"

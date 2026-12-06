@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppSettings
 import com.example.model.RecentFileItem
 import com.example.service.PendingUpdateDownload
+import com.example.service.ReleaseChangelogEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -47,6 +48,7 @@ class PreferencesRepository(private val context: Context) {
         val UPDATE_CACHED_JSON = stringPreferencesKey("update_cached_json")
         val PENDING_UPDATE_DOWNLOAD = stringPreferencesKey("pending_update_download")
         val PDF_FIT_MODES = stringPreferencesKey("pdf_fit_modes")
+        val RELEASE_CHANGELOGS_CACHE = stringPreferencesKey("release_changelogs_cache")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -100,6 +102,15 @@ class PreferencesRepository(private val context: Context) {
         prefs[Keys.LAST_INSTALLED_VERSION_CODE] ?: 0
     }
 
+    val cachedReleaseChangelogsFlow: Flow<List<ReleaseChangelogEntry>> = context.paperlyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.RELEASE_CHANGELOGS_CACHE]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<ReleaseChangelogEntry>>(raw) }.getOrDefault(emptyList())
+        }
+    }
+
     suspend fun getCachedUpdateHttpMeta(): Pair<String?, String?> {
         val prefs = context.paperlyDataStore.data.first()
         return prefs[Keys.UPDATE_ETAG] to prefs[Keys.UPDATE_CACHED_JSON]
@@ -109,6 +120,12 @@ class PreferencesRepository(private val context: Context) {
         context.paperlyDataStore.edit { prefs ->
             if (!etag.isNullOrBlank()) prefs[Keys.UPDATE_ETAG] = etag
             if (!rawReleaseJson.isNullOrBlank()) prefs[Keys.UPDATE_CACHED_JSON] = rawReleaseJson
+        }
+    }
+
+    suspend fun saveCachedReleaseChangelogs(entries: List<ReleaseChangelogEntry>) {
+        context.paperlyDataStore.edit { prefs ->
+            prefs[Keys.RELEASE_CHANGELOGS_CACHE] = json.encodeToString(entries.take(25))
         }
     }
 

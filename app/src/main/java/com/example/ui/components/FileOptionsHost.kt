@@ -20,9 +20,13 @@ import com.example.service.FileActionsService
 import com.example.service.FileDetailsInfo
 import com.example.service.FileOptionAction
 import com.example.service.PinShortcutResult
+import com.example.service.TvCastManager
 import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.RenameTargetInfo
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class FileOptionsTarget(
@@ -43,6 +47,12 @@ private data class ConversionSheetRequest(
     val docType: DocType,
     val mode: ConversionPreviewMode,
     val originalTarget: FileOptionsTarget
+)
+
+private data class CastRenderPlan(
+    val noun: String,
+    val count: Int,
+    val renderer: suspend (Int) -> ByteArray?
 )
 
 @Composable
@@ -67,6 +77,9 @@ fun FileOptionsHost(
 
     var pendingDeleteTarget by remember { mutableStateOf<FileOptionsTarget?>(null) }
     var conversionRequest by remember { mutableStateOf<ConversionSheetRequest?>(null) }
+    var showCastSheet by remember { mutableStateOf(false) }
+    var castItemNoun by remember { mutableStateOf("Page") }
+    val castStatus by TvCastManager.status.collectAsStateWithLifecycle()
 
     LaunchedEffect(infoTarget) {
         val current = infoTarget
@@ -200,6 +213,95 @@ fun FileOptionsHost(
                         val id = target.deviceDoc?.id ?: target.filePath
                         if (!id.isNullOrBlank()) {
                             mainVm.setDocumentsFavorite(setOf(id), starred = !isStarred)
+                        }
+                    }
+                    FileOptionAction.CAST -> {
+                        mainVm.prepareFileForAction(target.filePath, target.uriString, target.displayName) { file ->
+                            scope.launch {
+                                val mediaDir = File(mainVm.fileHelper.workspaceDir(), "docx_media")
+                                val prepared = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        when (target.docType) {
+                                            DocType.PDF -> {
+                                                val count = mainVm.pdfService.getPageCount(file).coerceAtLeast(1)
+                                                CastRenderPlan("Page", count) { idx ->
+                                                    val bmp = mainVm.pdfService.renderPageBitmap(file, idx, targetWidthPx = 1440)
+                                                    try { TvCastManager.bitmapToPngBytes(bmp) } finally { bmp.recycle() }
+                                                }
+                                            }
+                                            DocType.PPTX -> {
+                                                val slides = mainVm.pptxService.readPptx(file)
+                                                val safeSlides = slides.ifEmpty { error("No slides found.") }
+                                                CastRenderPlan("Slide", safeSlides.size) { idx ->
+                                                    val s = safeSlides.getOrNull(idx) ?: return@CastRenderPlan null
+                                                    val bmp = mainVm.pptxService.renderSlideToBitmap(s, width = 1280)
+                                                    try { TvCastManager.bitmapToPngBytes(bmp) } finally { bmp.recycle() }
+                                                }
+                                            }
+                                            DocType.IMAGE -> {
+                                                CastRenderPlan("Image", 1) { _ ->
+                                                    val bmp = mainVm.imageService.loadBitmapSafely(file, 1600)
+                                                        ?: error("Unable to decode image.")
+                                                    try { TvCastManager.bitmapToPngBytes(bmp) } finally { bmp.recycle() }
+                                                }
+                                            }
+                                            DocType.DOCX -> {
+                                                val castPdf = File(context.cacheDir, "host_cast_docx_${file.name.hashCode()}.pdf")
+                                                val blocks = mainVm.docxService.readDocx(file, mediaDir = mediaDir)
+                                                mainVm.docxService.exportToPdf(blocks, castPdf)
+                                                val count = mainVm.pdfService.getPageCount(castPdf).coerceAtLeast(1)
+                                                CastRenderPlan("Page", count) { idx ->
+                                                    val bmp = mainVm.pdfService.renderPageBitmap(castPdf, idx, targetWidthPx = 1440)
+                                                    try { TvCastManager.bitmapToPngBytes(bmp) } finally { bmp.recycle() }
+                                                }
+                                            }
+                                            DocType.XLSX, DocType.CSV -> {
+                                                val castPdf = File(context.cacheDir, "host_cast_sheet_${file.name.hashCode()}.pdf")
+                                                val wb = if (target.docType == DocType.CSV) {
+                                                    mainVm.spreadsheetService.readCsv(file)
+                                                } else {
+                                                    mainVm.spreadsheetService.readXlsx(file)
+                                                }
+                                                mainVm.spreadsheetService.exportToPdf(wb, castPdf)
+                                                val count = mainVm.pdfService.getPageCount(castPdf).coerceAtLeast(1)
+                                                CastRenderPlan("Page", count) { idx ->
+                                                    val bmp = mainVm.pdfService.renderPageBitmap(castPdf, idx, targetWidthPx = 1440)
+                                                    try { TvCastManager.bitmapToPngBytes(bmp) } finally { bmp.recycle() }
+                                                }
+                                            }
+                                            DocType.TXT, DocType.MD, DocType.JSON, DocType.HTML -> {
+                                                val castPdf = File(context.cacheDir, "host_cast_text_${file.name.hashCode()}.pdf")
+                                                mainVm.pdfService.textToPdf(file.readText(), target.displayName, castPdf)
+                                                val count = mainVm.pdfService.getPageCount(castPdf).coerceAtLeast(1)
+                                                CastRenderPlan("Page", count) { idx ->
+                                                    val bmp = mainVm.pdfService.renderPageBitmap(castPdf, idx, targetWidthPx = 1440)
+                                                    try { TvCastManager.bitmapToPngBytes(bmp) } finally { bmp.recycle() }
+                                                }
+                                            }
+                                            DocType.UNSUPPORTED -> error("Unsupported file format.")
+                                        }
+                                    }
+                                }
+                                prepared.onSuccess { (noun, count, renderer) ->
+                                    castItemNoun = noun
+                                    TvCastManager.startCasting(
+                                        context = context,
+                                        title = target.displayName,
+                                        totalPages = count,
+                                        initialPage = 0,
+                                        renderPagePng = renderer
+                                    )
+                                    showCastSheet = true
+                                }.onFailure { err ->
+                                    mainVm.showToast(err.message ?: "Unable to cast ${target.displayName}.", MessageType.ERROR)
+                                }
+                            }
+                        }
+                    }
+                    FileOptionAction.OPEN_WITH_OTHER_APP -> {
+                        mainVm.prepareFileForAction(target.filePath, target.uriString, target.displayName) { file ->
+                            val ext = target.displayName.substringAfterLast('.', file.extension.ifBlank { "pdf" })
+                            mainVm.openWithOtherApp(file, ext, exactFileName = target.displayName)
                         }
                     }
                     FileOptionAction.SHARE -> {
@@ -340,6 +442,27 @@ fun FileOptionsHost(
                 }
             } else null,
             onDismiss = { conversionRequest = null }
+        )
+    }
+
+    if (showCastSheet) {
+        TvCastSheet(
+            status = castStatus,
+            itemNoun = castItemNoun,
+            onRefreshEndpoints = { TvCastManager.refreshEndpoints() },
+            onPrevPage = { TvCastManager.stepPage(-1) },
+            onNextPage = { TvCastManager.stepPage(1) },
+            onToggleBlankScreen = { TvCastManager.toggleBlankScreen() },
+            onToggleExternalDisplay = {
+                if (!TvCastManager.toggleExternalDisplayMirror(context) &&
+                    castStatus.activeExternalDisplayName == null
+                ) {
+                    mainVm.showToast("No external display attached; use Wi-Fi / Hotspot URL in any browser.", MessageType.INFO)
+                }
+            },
+            onStopCasting = { TvCastManager.stopCasting() },
+            onCopiedUrl = { url -> mainVm.showToast("Copied $url") },
+            onDismiss = { showCastSheet = false }
         )
     }
 }

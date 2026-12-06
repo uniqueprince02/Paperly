@@ -47,6 +47,8 @@ import androidx.compose.material.icons.automirrored.filled.FormatIndentDecrease
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Draw
@@ -91,6 +93,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -121,6 +124,7 @@ import com.example.service.DocxRenderedHtml
 import com.example.service.EditableBatchPatch
 import com.example.service.FileHelperService
 import com.example.service.SelectionStyleState
+import com.example.service.TvCastManager
 import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.ExportBottomSheet
@@ -131,6 +135,7 @@ import com.example.ui.components.MessageType
 import com.example.ui.components.RenameDocumentDialog
 import com.example.ui.components.ShareUnsavedChoiceSheet
 import com.example.ui.components.SignaturePadDialog
+import com.example.ui.components.TvCastSheet
 import com.example.ui.components.UnsavedChangesDialog
 import com.example.ui.components.WorkspaceTopBar
 import com.example.ui.components.documentPageKeyShortcuts
@@ -224,6 +229,8 @@ fun DocxWorkspaceScreen(
     var showShareChoiceSheet by remember { mutableStateOf(false) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showCastSheet by remember { mutableStateOf(false) }
+    val tvCastStatus by TvCastManager.status.collectAsStateWithLifecycle()
 
     var pendingFlushSignal by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
 
@@ -713,6 +720,94 @@ fun DocxWorkspaceScreen(
         }
     }
 
+    val openOrStartTvCast: () -> Unit = {
+        scope.launch {
+            flushEditorToDiskAndAwait()
+            if (!tvCastStatus.isRunning) {
+                val castPdfFile = File(context.cacheDir, "docx_cast_${session?.id ?: "active"}.pdf")
+                val pageCountResult = runCatching {
+                    val blocks = withContext(Dispatchers.IO) {
+                        fileMutex.withLock {
+                            mainVm.docxService.readDocx(draftFile, renderMediaDir)
+                        }
+                    }
+                    mainVm.docxService.exportToPdf(blocks, castPdfFile)
+                    mainVm.pdfService.getPageCount(castPdfFile).coerceAtLeast(1)
+                }
+                val count = pageCountResult.getOrElse { err ->
+                    mainVm.showToast(err.message ?: "Unable to prepare document for TV Cast.", MessageType.ERROR)
+                    return@launch
+                }
+                val initialPage = if (count <= 1 || webContentHeightPx <= webViewHeightPx) {
+                    0
+                } else {
+                    val maxScroll = (webContentHeightPx - webViewHeightPx).coerceAtLeast(1)
+                    ((webScrollY.toFloat() / maxScroll.toFloat()) * (count - 1)).roundToInt().coerceIn(0, count - 1)
+                }
+                TvCastManager.startCasting(
+                    context = context,
+                    title = session?.fileName ?: "Document.docx",
+                    totalPages = count,
+                    initialPage = initialPage,
+                    onRemotePageStep = { targetIdx ->
+                        val maxScroll = (webContentHeightPx - webViewHeightPx).coerceAtLeast(0)
+                        val targetY = if (count > 1) ((targetIdx.toFloat() / (count - 1)) * maxScroll).roundToInt() else 0
+                        webViewRef?.scrollTo(0, targetY)
+                        webScrollY = targetY
+                    }
+                ) { idx ->
+                    val bmp = mainVm.pdfService.renderPageBitmap(castPdfFile, idx, targetWidthPx = 1440)
+                    try {
+                        TvCastManager.bitmapToPngBytes(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } else {
+                TvCastManager.refreshEndpoints()
+            }
+            showCastSheet = true
+        }
+    }
+
+    LaunchedEffect(tvCastStatus.isRunning, webScrollY, webContentHeightPx, webViewHeightPx, tvCastStatus.totalPages) {
+        if (tvCastStatus.isRunning && tvCastStatus.totalPages > 1 && webContentHeightPx > webViewHeightPx) {
+            val maxScroll = (webContentHeightPx - webViewHeightPx).coerceAtLeast(1)
+            val syncedPage = ((webScrollY.toFloat() / maxScroll.toFloat()) * (tvCastStatus.totalPages - 1))
+                .roundToInt().coerceIn(0, tvCastStatus.totalPages - 1)
+            if (syncedPage != tvCastStatus.currentPage) {
+                TvCastManager.updateDocumentOrPage(currentPage = syncedPage)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            TvCastManager.stopCasting()
+        }
+    }
+
+    if (showCastSheet) {
+        TvCastSheet(
+            status = tvCastStatus,
+            itemNoun = "Page",
+            onRefreshEndpoints = { TvCastManager.refreshEndpoints() },
+            onPrevPage = { TvCastManager.stepPage(-1) },
+            onNextPage = { TvCastManager.stepPage(1) },
+            onToggleBlankScreen = { TvCastManager.toggleBlankScreen() },
+            onToggleExternalDisplay = {
+                if (!TvCastManager.toggleExternalDisplayMirror(context) &&
+                    tvCastStatus.activeExternalDisplayName == null
+                ) {
+                    mainVm.showToast("No external TV display attached; use Wireless Cast or TV URL.", MessageType.INFO)
+                }
+            },
+            onStopCasting = { TvCastManager.stopCasting() },
+            onCopiedUrl = { url -> mainVm.showToast("Copied $url", MessageType.INFO) },
+            onDismiss = { showCastSheet = false }
+        )
+    }
+
     if (showShareChoiceSheet) {
         ShareUnsavedChoiceSheet(
             fileName = session?.fileName ?: "document.docx",
@@ -817,6 +912,8 @@ fun DocxWorkspaceScreen(
                             onUndo = { undo() },
                             onRedo = { redo() },
                             onRenameClick = { showRenameDialog = true },
+                            isCasting = tvCastStatus.isRunning,
+                            onCastClick = openOrStartTvCast,
                             onExportClick = { showExportSheet = true }
                         )
                     } else {
@@ -824,10 +921,12 @@ fun DocxWorkspaceScreen(
                             fileName = session?.fileName ?: "Document.docx",
                             sizeBytes = session?.sizeBytes ?: 0L,
                             isDirty = isDirty,
+                            isCasting = tvCastStatus.isRunning,
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
                             onBack = handleBack,
                             onRenameClick = { showRenameDialog = true },
+                            onCastClick = openOrStartTvCast,
                             onPdfExport = exportAsPdf,
                             onMoreExport = { showExportSheet = true }
                         )
@@ -1406,10 +1505,12 @@ private fun DocxViewerTopBar(
     fileName: String,
     sizeBytes: Long,
     isDirty: Boolean,
+    isCasting: Boolean,
     isDark: Boolean,
     reduceTransparency: Boolean,
     onBack: () -> Unit,
     onRenameClick: () -> Unit,
+    onCastClick: () -> Unit,
     onPdfExport: () -> Unit,
     onMoreExport: () -> Unit
 ) {
@@ -1458,6 +1559,18 @@ private fun DocxViewerTopBar(
                     .testTag("docx_rename_button")
             ) {
                 Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename file")
+            }
+            IconButton(
+                onClick = onCastClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("docx_cast_button")
+            ) {
+                Icon(
+                    imageVector = if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                    contentDescription = "Cast document to TV",
+                    tint = if (isCasting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                )
             }
             IconButton(
                 onClick = onPdfExport,

@@ -46,6 +46,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -94,6 +96,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +112,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.DocType
 import com.example.model.PptxSlide
 import com.example.service.FileHelperService
+import com.example.service.TvCastManager
 import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
@@ -116,7 +120,9 @@ import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.FileOptionsTarget
 import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LoadingStateView
+import com.example.ui.components.MessageType
 import com.example.ui.components.RenameDocumentDialog
+import com.example.ui.components.TvCastSheet
 import com.example.ui.components.documentPageKeyShortcuts
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.rememberGlassAccessibilityPrefs
@@ -142,6 +148,7 @@ fun PptxWorkspaceScreen(
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var slides by remember { mutableStateOf<List<PptxSlide>>(emptyList()) }
@@ -153,8 +160,10 @@ fun PptxWorkspaceScreen(
     var searchQuery by remember { mutableStateOf("") }
     var activeSearchResultPos by remember { mutableIntStateOf(0) }
     var showNotesSheet by remember { mutableStateOf(false) }
+    var showCastSheet by remember { mutableStateOf(false) }
     var isPresentationMode by remember { mutableStateOf(false) }
     var presentationStartIdx by remember { mutableIntStateOf(0) }
+    val tvCastStatus by TvCastManager.status.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
     val currentSlideIndex by remember(slides.size) {
@@ -222,6 +231,84 @@ fun PptxWorkspaceScreen(
             loadError = it.message ?: "Unable to read PPT/PPTX presentation."
             isLoading = false
         }
+    }
+
+    val openOrStartTvCast: () -> Unit = {
+        if (slides.isNotEmpty()) {
+            val activeSlide = if (isPresentationMode) presentationStartIdx else currentSlideIndex
+            if (!tvCastStatus.isRunning) {
+                val slidesSnapshot = slides
+                val docTitle = session?.fileName ?: "Presentation.pptx"
+                TvCastManager.startCasting(
+                    context = context,
+                    title = docTitle,
+                    totalPages = slidesSnapshot.size,
+                    initialPage = activeSlide,
+                    onRemotePageStep = { targetIdx ->
+                        val clamped = targetIdx.coerceIn(slidesSnapshot.indices)
+                        scope.launch { listState.animateScrollToItem(clamped) }
+                    }
+                ) { idx ->
+                    val target = slidesSnapshot.getOrNull(idx) ?: return@startCasting null
+                    val bmp = withContext(Dispatchers.Default) {
+                        mainVm.pptxService.renderSlideToBitmap(target, width = 1280)
+                    }
+                    try {
+                        TvCastManager.bitmapToPngBytes(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } else {
+                TvCastManager.refreshEndpoints()
+            }
+            showCastSheet = true
+        }
+    }
+
+    LaunchedEffect(tvCastStatus.isRunning, currentSlideIndex, slides.size, session?.fileName) {
+        if (tvCastStatus.isRunning && slides.isNotEmpty()) {
+            TvCastManager.updateDocumentOrPage(
+                title = session?.fileName ?: "Presentation.pptx",
+                currentPage = currentSlideIndex,
+                totalPages = slides.size
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            TvCastManager.stopCasting()
+        }
+    }
+
+    if (showCastSheet) {
+        TvCastSheet(
+            status = tvCastStatus,
+            itemNoun = "Slide",
+            onRefreshEndpoints = { TvCastManager.refreshEndpoints() },
+            onPrevPage = {
+                val prev = (currentSlideIndex - 1).coerceAtLeast(0)
+                scope.launch { listState.animateScrollToItem(prev) }
+                TvCastManager.updateDocumentOrPage(currentPage = prev)
+            },
+            onNextPage = {
+                val next = (currentSlideIndex + 1).coerceAtMost((slides.size - 1).coerceAtLeast(0))
+                scope.launch { listState.animateScrollToItem(next) }
+                TvCastManager.updateDocumentOrPage(currentPage = next)
+            },
+            onToggleBlankScreen = { TvCastManager.toggleBlankScreen() },
+            onToggleExternalDisplay = {
+                if (!TvCastManager.toggleExternalDisplayMirror(context) &&
+                    tvCastStatus.activeExternalDisplayName == null
+                ) {
+                    mainVm.showToast("No external TV display attached; use Wireless Cast or TV URL.", MessageType.INFO)
+                }
+            },
+            onStopCasting = { TvCastManager.stopCasting() },
+            onCopiedUrl = { url -> mainVm.showToast("Copied $url", MessageType.INFO) },
+            onDismiss = { showCastSheet = false }
+        )
     }
 
     if (showRenameDialog) {
@@ -436,6 +523,21 @@ fun PptxWorkspaceScreen(
                                         tint = Color.White.copy(alpha = 0.9f)
                                     )
                                 }
+
+                                IconButton(
+                                    onClick = openOrStartTvCast,
+                                    enabled = slides.isNotEmpty(),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("pptx_cast_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (tvCastStatus.isRunning) Icons.Default.CastConnected else Icons.Default.Cast,
+                                        contentDescription = "Cast slides to TV",
+                                        tint = if (tvCastStatus.isRunning) BurntOrange else Color.White.copy(alpha = 0.9f)
+                                    )
+                                }
                             }
 
                             IconButton(
@@ -506,6 +608,20 @@ fun PptxWorkspaceScreen(
                                         onClick = {
                                             showCompactOverflow = false
                                             showNotesSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (tvCastStatus.isRunning) "TV Cast Controls" else "Cast to TV") },
+                                        enabled = slides.isNotEmpty(),
+                                        leadingIcon = {
+                                            Icon(
+                                                if (tvCastStatus.isRunning) Icons.Default.CastConnected else Icons.Default.Cast,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showCompactOverflow = false
+                                            openOrStartTvCast()
                                         }
                                     )
                                     DropdownMenuItem(

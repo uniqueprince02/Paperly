@@ -1,13 +1,16 @@
 package com.example
 
 import com.example.service.LegacyPptParser
+import com.example.service.MetafileRenderer
 import com.example.ui.screens.paginateTextForDocumentView
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.Deflater
 
 class PptParserTest {
 
@@ -196,4 +199,62 @@ class PptParserTest {
         assertTrue(pages.first().startsWith("Line 1:"))
         assertTrue(pages.last().contains("Line 100:"))
     }
+
+    @Test
+    fun metafileRenderer_detectsEmfAndWmfSignatures() {
+        val emf = ByteArray(88)
+        val emfBuf = ByteBuffer.wrap(emf).order(ByteOrder.LITTLE_ENDIAN)
+        emfBuf.putInt(0, 1) // EMR_HEADER
+        emfBuf.putInt(4, 88) // nSize
+        emfBuf.putInt(40, 0x464D4520) // " EMF"
+        assertTrue(MetafileRenderer.isEmf(emf))
+        assertTrue(MetafileRenderer.isMetafile(emf))
+
+        val placeableWmf = ByteArray(40)
+        val wmfBuf = ByteBuffer.wrap(placeableWmf).order(ByteOrder.LITTLE_ENDIAN)
+        wmfBuf.putInt(0, 0x9AC6CDD7.toInt()) // placeable magic
+        wmfBuf.putShort(22, 1) // mtType = disk metafile
+        wmfBuf.putShort(24, 9) // mtHeaderSize = 9 words
+        assertTrue(MetafileRenderer.isWmf(placeableWmf))
+        assertTrue(MetafileRenderer.isMetafile(placeableWmf))
+    }
+
+    @Test
+    fun metafileRenderer_extractsDeflateOfficeArtMetafileBlip() {
+        val emf = ByteArray(88)
+        val emfBuf = ByteBuffer.wrap(emf).order(ByteOrder.LITTLE_ENDIAN)
+        emfBuf.putInt(0, 1)
+        emfBuf.putInt(4, 88)
+        emfBuf.putInt(40, 0x464D4520)
+
+        val deflater = Deflater()
+        deflater.setInput(emf)
+        deflater.finish()
+        val compressedOut = ByteArrayOutputStream()
+        val tmp = ByteArray(128)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(tmp)
+            if (n > 0) compressedOut.write(tmp, 0, n) else break
+        }
+        deflater.end()
+        val compressed = compressedOut.toByteArray()
+
+        // 16-byte rgbUid1 + 34-byte OfficeArtMetafileHeader + compressed payload
+        val blipBody = ByteArray(16 + 34 + compressed.size)
+        val hdrBuf = ByteBuffer.wrap(blipBody).order(ByteOrder.LITTLE_ENDIAN)
+        hdrBuf.putInt(16 + 0, emf.size) // cbSize (uncompressed)
+        hdrBuf.putInt(16 + 28, compressed.size) // cbSave (compressed)
+        blipBody[16 + 32] = 0x00 // compression = DEFLATE
+        blipBody[16 + 33] = 0xFE.toByte() // filter = none
+        System.arraycopy(compressed, 0, blipBody, 16 + 34, compressed.size)
+
+        val extracted = MetafileRenderer.extractOfficeArtMetafile(
+            stream = blipBody,
+            bodyStart = 0,
+            bodyEnd = blipBody.size,
+            hasTwoUids = false
+        )
+        assertArrayEquals(emf, extracted)
+    }
 }
+

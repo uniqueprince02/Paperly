@@ -449,6 +449,7 @@ object OoxmlPptxParser {
         val cT = (srcRect?.getAttribute("t")?.toFloatOrNull() ?: 0f) / 100000f
         val cR = (srcRect?.getAttribute("r")?.toFloatOrNull() ?: 0f) / 100000f
         val cB = (srcRect?.getAttribute("b")?.toFloatOrNull() ?: 0f) / 100000f
+        val transparentColorArgb = parseBlipTransparentColor(blip, colorMap)
         val stroke = spPr?.let { firstChildByLocal(it, "ln") }?.let { parseLineStroke(it, colorMap) }
 
         return SlideVisualElement.PictureElement(
@@ -464,8 +465,20 @@ object OoxmlPptxParser {
             cropTopFrac = cT,
             cropRightFrac = cR,
             cropBottomFrac = cB,
-            stroke = stroke
+            stroke = stroke,
+            transparentColorArgb = transparentColorArgb
         )
+    }
+
+    private fun parseBlipTransparentColor(blip: Element, colorMap: Map<String, Int>): Int? {
+        for (clrChange in childElements(blip, "clrChange")) {
+            val clrFrom = firstChildByLocal(clrChange, "clrFrom")?.let { extractColorChild(it, colorMap) } ?: continue
+            val clrTo = firstChildByLocal(clrChange, "clrTo")?.let { extractColorChild(it, colorMap) }
+            if (clrTo != null && ((clrTo ushr 24) and 0xFF) <= 16) {
+                return (0xFF shl 24) or (clrFrom and 0x00FFFFFF)
+            }
+        }
+        return null
     }
 
     private fun parseGraphicFrame(
@@ -651,6 +664,11 @@ object OoxmlPptxParser {
             ?: defRPr?.let { firstChildByLocal(it, "latin") }?.getAttribute("typeface")
             ?: "Sans"
 
+        val outerShdw = rPr?.let { firstChildByLocal(it, "effectLst") }?.let { firstChildByLocal(it, "outerShdw") }
+            ?: defRPr?.let { firstChildByLocal(it, "effectLst") }?.let { firstChildByLocal(it, "outerShdw") }
+        val hasShadow = outerShdw != null
+        val shadowColorArgb = outerShdw?.let { extractColorChild(it, colorMap) }
+
         return SlideTextRun(
             text = text,
             fontSizePt = fontSizePt,
@@ -658,7 +676,9 @@ object OoxmlPptxParser {
             bold = bold,
             italic = italic,
             underline = underline,
-            fontFamily = typeface
+            fontFamily = typeface,
+            shadow = hasShadow,
+            shadowColorArgb = shadowColorArgb
         )
     }
 
