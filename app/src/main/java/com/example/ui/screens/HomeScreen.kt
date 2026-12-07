@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -95,6 +97,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -106,14 +109,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -141,10 +154,13 @@ import com.example.ui.components.DocumentTypeIcon
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FileDeleteConfirmDialog
 import com.example.ui.components.LiquidGlassBackground
+import com.example.ui.components.NewUpdateSpeechBubble
 import com.example.ui.components.PaperlyLogo
 import com.example.ui.components.PaperlyWordmark
 import com.example.ui.components.QuickToolItem
 import com.example.ui.components.QuickToolsCatalog
+import com.example.ui.components.UpdateBubbleLayoutCalculator
+import com.example.ui.components.UpdateNotificationDot
 import com.example.ui.components.glassBarContainerColor
 import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
@@ -153,7 +169,10 @@ import com.example.ui.components.rememberGlassAccessibilityPrefs
 import com.example.ui.responsive.HomeHeaderLayoutMode
 import com.example.ui.responsive.ResponsiveLayoutRules
 import com.example.viewmodel.MainViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun HomeScreen(
@@ -189,6 +208,10 @@ fun HomeScreen(
     onToggleDocViewMode: () -> Unit = {},
     onChangeHomeSort: (HomeSortField, Boolean) -> Unit = { _, _ -> },
     showSettingsUpdateDot: Boolean = false,
+    showUpdateBubble: Boolean = false,
+    updateBubbleVersionCode: Int = 0,
+    onUpdateBubbleDismissed: (Int) -> Unit = {},
+    onOpenSettingsFromBubble: () -> Unit = {},
     docPageCounts: Map<String, DocumentPageCountState> = emptyMap(),
     onOpenDeviceFileOptions: (DeviceDocumentItem) -> Unit = {},
     onOpenRecentFileOptions: (RecentFileItem) -> Unit = {},
@@ -325,11 +348,56 @@ fun HomeScreen(
             }
         }
     ) { innerPadding ->
+        val density = LocalDensity.current
+        var overlayLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var gearRectInOverlay by remember { mutableStateOf<Rect?>(null) }
+        var bubbleRectInOverlay by remember { mutableStateOf<Rect?>(null) }
+
+        val headerScrollThresholdPx = with(density) { 16.dp.toPx() }
+        val isHeaderVisibleAtTop by remember(headerScrollThresholdPx) {
+            derivedStateOf {
+                listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset < headerScrollThresholdPx
+            }
+        }
+        val canDisplayBubbleNow = showUpdateBubble &&
+            updateBubbleVersionCode > 0 &&
+            gearRectInOverlay != null &&
+            isHeaderVisibleAtTop
+
+        LaunchedEffect(canDisplayBubbleNow, updateBubbleVersionCode) {
+            if (canDisplayBubbleNow) {
+                delay(8_000L)
+                onUpdateBubbleDismissed(updateBubbleVersionCode)
+            }
+        }
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .statusBarsPadding()
+                .displayCutoutPadding()
+                .onGloballyPositioned { coords ->
+                    overlayLayoutCoords = coords
+                }
+                .pointerInput(canDisplayBubbleNow, updateBubbleVersionCode) {
+                    if (!canDisplayBubbleNow) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val downChange = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
+                            if (downChange != null) {
+                                val pos = downChange.position
+                                val insideBubble = bubbleRectInOverlay?.contains(pos) == true
+                                val insideGear = gearRectInOverlay?.contains(pos) == true
+                                if (!insideBubble && !insideGear) {
+                                    onUpdateBubbleDismissed(updateBubbleVersionCode)
+                                }
+                            }
+                        }
+                    }
+                }
         ) {
             val isWide = maxWidth >= 720.dp
             val gridCols = if (isWide) 3 else 2
@@ -356,7 +424,7 @@ fun HomeScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 32.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 // Header
@@ -403,22 +471,32 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .minimumInteractiveComponentSize()
+                                    .onGloballyPositioned { gearCoords ->
+                                        val root = overlayLayoutCoords
+                                        if (root != null && root.isAttached && gearCoords.isAttached) {
+                                            val topLeft = root.localPositionOf(gearCoords, Offset.Zero)
+                                            gearRectInOverlay = Rect(
+                                                topLeft,
+                                                Size(gearCoords.size.width.toFloat(), gearCoords.size.height.toFloat())
+                                            )
+                                        }
+                                    }
                                     .testTag("home_settings_button")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Default.Settings,
-                                        contentDescription = "Settings",
+                                        contentDescription = if (showSettingsUpdateDot) {
+                                            "Settings, new update available"
+                                        } else {
+                                            "Settings"
+                                        },
                                         tint = MaterialTheme.colorScheme.onBackground
                                     )
                                     if (showSettingsUpdateDot) {
-                                        Box(
+                                        UpdateNotificationDot(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
-                                                .size(9.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.error)
-                                                .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
                                                 .testTag("settings_update_notification_dot")
                                         )
                                     }
@@ -814,6 +892,101 @@ fun HomeScreen(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp)
                     )
+                }
+            }
+
+            LaunchedEffect(canDisplayBubbleNow) {
+                if (!canDisplayBubbleNow) {
+                    bubbleRectInOverlay = null
+                }
+            }
+
+            AnimatedVisibility(
+                visible = canDisplayBubbleNow,
+                enter = if (a11y.reduceMotion) {
+                    fadeIn(tween(200))
+                } else {
+                    fadeIn(tween(200)) + scaleIn(
+                        animationSpec = tween(200),
+                        initialScale = 0.88f,
+                        transformOrigin = TransformOrigin(0.85f, 1f)
+                    )
+                },
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val rect = gearRectInOverlay
+                if (rect != null) {
+                    val containerW = constraints.maxWidth.toFloat()
+                    val edgeMarginPx = with(density) { 12.dp.toPx() }
+                    val safeTopPx = with(density) { 4.dp.toPx() }
+                    val iconVisualTopInsetPx = with(density) { 12.dp.toPx() }
+                    val gapAboveIconPx = with(density) { 3.dp.toPx() }
+                    val cornerRadiusPx = with(density) { 16.dp.toPx() }
+                    val tailWidthPx = with(density) { 12.dp.toPx() }
+                    val gearCenterX = (rect.left + rect.right) / 2f
+                    val gearVisualTop = rect.top + iconVisualTopInsetPx
+
+                    var tailCenterXInBubble by remember {
+                        mutableFloatStateOf(with(density) { 64.dp.toPx() })
+                    }
+
+                    Layout(
+                        modifier = Modifier.fillMaxSize(),
+                        content = {
+                            NewUpdateSpeechBubble(
+                                tailCenterXPx = tailCenterXInBubble,
+                                isDark = isDark,
+                                reduceTransparency = a11y.reduceTransparency,
+                                onClick = onOpenSettingsFromBubble,
+                                modifier = Modifier.onGloballyPositioned { bCoords ->
+                                    val root = overlayLayoutCoords
+                                    if (root != null && root.isAttached && bCoords.isAttached) {
+                                        val tl = root.localPositionOf(bCoords, Offset.Zero)
+                                        val bWidth = bCoords.size.width.toFloat()
+                                        val bHeight = bCoords.size.height.toFloat()
+                                        bubbleRectInOverlay = Rect(tl, Size(bWidth, bHeight))
+                                        val placement = UpdateBubbleLayoutCalculator.computePlacement(
+                                            containerWidthPx = containerW,
+                                            gearCenterXPx = gearCenterX,
+                                            gearIconVisualTopPx = gearVisualTop,
+                                            bubbleWidthPx = bWidth,
+                                            bubbleHeightPx = bHeight,
+                                            edgeMarginPx = edgeMarginPx,
+                                            safeTopMarginPx = safeTopPx,
+                                            gapAboveIconPx = gapAboveIconPx,
+                                            cornerRadiusPx = cornerRadiusPx,
+                                            tailWidthPx = tailWidthPx
+                                        )
+                                        if (abs(tailCenterXInBubble - placement.tailCenterXInBubblePx) > 0.5f) {
+                                            tailCenterXInBubble = placement.tailCenterXInBubblePx
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    ) { measurables, layoutConstraints ->
+                        val childConstraints = layoutConstraints.copy(minWidth = 0, minHeight = 0)
+                        val placeable = measurables.first().measure(childConstraints)
+                        val placement = UpdateBubbleLayoutCalculator.computePlacement(
+                            containerWidthPx = containerW,
+                            gearCenterXPx = gearCenterX,
+                            gearIconVisualTopPx = gearVisualTop,
+                            bubbleWidthPx = placeable.width.toFloat(),
+                            bubbleHeightPx = placeable.height.toFloat(),
+                            edgeMarginPx = edgeMarginPx,
+                            safeTopMarginPx = safeTopPx,
+                            gapAboveIconPx = gapAboveIconPx,
+                            cornerRadiusPx = cornerRadiusPx,
+                            tailWidthPx = tailWidthPx
+                        )
+                        layout(layoutConstraints.maxWidth, layoutConstraints.maxHeight) {
+                            placeable.place(
+                                x = placement.bubbleLeftPx.roundToInt(),
+                                y = placement.bubbleTopPx.roundToInt()
+                            )
+                        }
+                    }
                 }
             }
         }

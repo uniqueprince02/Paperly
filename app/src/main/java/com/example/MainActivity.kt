@@ -210,6 +210,7 @@ fun PaperlyRootApp(
     val docFilterCategory by mainVm.docFilterCategory.collectAsStateWithLifecycle()
     val docSearchQuery by mainVm.docSearchQuery.collectAsStateWithLifecycle()
     val favoriteDocIds by mainVm.favoriteDocIds.collectAsStateWithLifecycle()
+    val updateState by mainVm.updateState.collectAsStateWithLifecycle()
     val showSettingsUpdateDot by mainVm.showSettingsUpdateDot.collectAsStateWithLifecycle()
     val pinnedQuickToolIds by mainVm.pinnedQuickToolIds.collectAsStateWithLifecycle()
     val hasSeenTour by mainVm.hasSeenOnboardingTour.collectAsStateWithLifecycle()
@@ -515,125 +516,144 @@ fun PaperlyRootApp(
                     startDestination = initialStartDestination
                 ) {
                 composable<HomeRoute> {
-                    HomeScreen(
-                        settings = settings,
-                        recentFiles = recentFiles,
-                        storagePermissionGranted = storageGranted,
-                        isScanningDocs = isScanningDocs,
-                        deviceDocuments = deviceDocuments,
-                        docPageCounts = docPageCounts,
-                        favoriteDocIds = favoriteDocIds,
-                        docFilterCategory = docFilterCategory,
-                        docSearchQuery = docSearchQuery,
-                        onRequestStoragePermission = requestStoragePermission,
-                        onRefreshDocuments = { mainVm.refreshStorageAndScan() },
-                        onSelectDocFilter = { mainVm.setDocFilterCategory(it) },
-                        onDocSearchChange = { mainVm.setDocSearchQuery(it) },
-                        onOpenDeviceDocument = { mainVm.openDeviceDocument(it) },
-                        onToggleFavoriteDocument = { mainVm.toggleFavoriteDocument(it) },
-                        onRenameDeviceDocument = { doc ->
-                            activeRenameTarget = RenameTargetInfo(
-                                currentName = doc.name,
-                                filePath = doc.path,
-                                uriString = Uri.fromFile(java.io.File(doc.path)).toString(),
-                                recentSizeBytes = doc.sizeBytes
-                            )
-                        },
-                        onRenameRecentFile = { item ->
-                            val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
-                            activeRenameTarget = RenameTargetInfo(
-                                currentName = item.name,
-                                filePath = if (parsed?.scheme == "file") parsed.path else null,
-                                uriString = item.uriString.ifBlank { null },
-                                recentSizeBytes = item.sizeBytes
-                            )
-                        },
-                        onShareDeviceDocument = { doc -> mainVm.shareDeviceDocuments(listOf(doc)) },
-                        onShareRecentFile = { item -> mainVm.shareRecentFile(item) },
-                        onShareSelectedDocuments = { mainVm.shareDeviceDocuments(it) },
-                        onDeleteSelectedDocuments = { docs, onDone ->
-                            mainVm.deleteDeviceDocuments(docs, onDone)
-                        },
-                        onOpenSingleFile = { openSinglePicker.launch(arrayOf("*/*")) },
-                        onOpenMultipleFiles = { openMultiplePicker.launch(arrayOf("*/*")) },
-                        onPickImagesForPdf = {
-                            pickImagesForPdf.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        onNewDocument = { mainVm.createNewDocx() },
-                        onNewTextFile = { mainVm.createNewTextFile() },
-                        onOpenRecent = { item ->
-                            val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
-                            if (parsed != null && item.uriString.isNotBlank()) {
-                                mainVm.openSingleUri(parsed)
-                            } else {
-                                mainVm.showToast("Select ${item.name} again to grant file access.")
-                                openSinglePicker.launch(arrayOf("*/*"))
-                            }
-                        },
-                        onClearRecents = { mainVm.clearRecentFiles() },
-                        onOpenScanner = { navController.navigate(ScannerRoute()) },
-                        onOpenToolsHub = { navController.navigate(ToolsHubRoute("QUICK_TOOLS")) },
-                        onCycleTheme = { mainVm.cycleThemeMode() },
-                        pinnedQuickToolIds = pinnedQuickToolIds,
-                        onOpenPinnedTool = { toolId ->
-                            when (toolId) {
-                                "NEW_SHEET" -> mainVm.createNewSpreadsheet()
-                                "PAGE_COMPOSER" -> navController.navigate(PageComposerRoute)
-                                "MERGE", "IMAGES_TO_PDF", "BATCH", "DIFF", "CONVERT" -> {
-                                    navController.navigate(ToolsHubRoute(toolId))
-                                }
-                                "OPEN_WORD", "OPEN_EXCEL", "OPEN_PPT" -> {
+                        val canShowUpdateBubble = !showSplashOverlay &&
+                            !showTourModal &&
+                            !showStoragePromptDialog &&
+                            !isResolvingColdIntent &&
+                            isOnHomeRoute &&
+                            activeOptionsTarget == null &&
+                            activeRenameTarget == null &&
+                            pendingSaveSheet == null
+                        HomeScreen(
+                            settings = settings,
+                            recentFiles = recentFiles,
+                            storagePermissionGranted = storageGranted,
+                            isScanningDocs = isScanningDocs,
+                            deviceDocuments = deviceDocuments,
+                            docPageCounts = docPageCounts,
+                            favoriteDocIds = favoriteDocIds,
+                            docFilterCategory = docFilterCategory,
+                            docSearchQuery = docSearchQuery,
+                            onRequestStoragePermission = requestStoragePermission,
+                            onRefreshDocuments = { mainVm.refreshStorageAndScan() },
+                            onSelectDocFilter = { mainVm.setDocFilterCategory(it) },
+                            onDocSearchChange = { mainVm.setDocSearchQuery(it) },
+                            onOpenDeviceDocument = { mainVm.openDeviceDocument(it) },
+                            onToggleFavoriteDocument = { mainVm.toggleFavoriteDocument(it) },
+                            onRenameDeviceDocument = { doc ->
+                                activeRenameTarget = RenameTargetInfo(
+                                    currentName = doc.name,
+                                    filePath = doc.path,
+                                    uriString = Uri.fromFile(java.io.File(doc.path)).toString(),
+                                    recentSizeBytes = doc.sizeBytes
+                                )
+                            },
+                            onRenameRecentFile = { item ->
+                                val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
+                                activeRenameTarget = RenameTargetInfo(
+                                    currentName = item.name,
+                                    filePath = if (parsed?.scheme == "file") parsed.path else null,
+                                    uriString = item.uriString.ifBlank { null },
+                                    recentSizeBytes = item.sizeBytes
+                                )
+                            },
+                            onShareDeviceDocument = { doc -> mainVm.shareDeviceDocuments(listOf(doc)) },
+                            onShareRecentFile = { item -> mainVm.shareRecentFile(item) },
+                            onShareSelectedDocuments = { mainVm.shareDeviceDocuments(it) },
+                            onDeleteSelectedDocuments = { docs, onDone ->
+                                mainVm.deleteDeviceDocuments(docs, onDone)
+                            },
+                            onOpenSingleFile = { openSinglePicker.launch(arrayOf("*/*")) },
+                            onOpenMultipleFiles = { openMultiplePicker.launch(arrayOf("*/*")) },
+                            onPickImagesForPdf = {
+                                pickImagesForPdf.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onNewDocument = { mainVm.createNewDocx() },
+                            onNewTextFile = { mainVm.createNewTextFile() },
+                            onOpenRecent = { item ->
+                                val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
+                                if (parsed != null && item.uriString.isNotBlank()) {
+                                    mainVm.openSingleUri(parsed)
+                                } else {
+                                    mainVm.showToast("Select ${item.name} again to grant file access.")
                                     openSinglePicker.launch(arrayOf("*/*"))
                                 }
-                                "CONVERT_PDF_XLSX" -> pinnedPdfToExcelLauncher.launch(arrayOf("application/pdf"))
-                                "CONVERT_XLSX_PDF" -> pinnedExcelToPdfLauncher.launch(arrayOf("*/*"))
-                                "CONVERT_PDF_DOCX" -> pinnedPdfToWordLauncher.launch(arrayOf("application/pdf"))
-                                "CONVERT_DOCX_PDF" -> pinnedWordToPdfLauncher.launch(arrayOf("*/*"))
-                                "SPLIT", "COMPRESS", "OCR", "SIGN" -> {
-                                    openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
+                            },
+                            onClearRecents = { mainVm.clearRecentFiles() },
+                            onOpenScanner = { navController.navigate(ScannerRoute()) },
+                            onOpenToolsHub = { navController.navigate(ToolsHubRoute("QUICK_TOOLS")) },
+                            onCycleTheme = { mainVm.cycleThemeMode() },
+                            pinnedQuickToolIds = pinnedQuickToolIds,
+                            onOpenPinnedTool = { toolId ->
+                                when (toolId) {
+                                    "NEW_SHEET" -> mainVm.createNewSpreadsheet()
+                                    "PAGE_COMPOSER" -> navController.navigate(PageComposerRoute)
+                                    "MERGE", "IMAGES_TO_PDF", "BATCH", "DIFF", "CONVERT" -> {
+                                        navController.navigate(ToolsHubRoute(toolId))
+                                    }
+                                    "OPEN_WORD", "OPEN_EXCEL", "OPEN_PPT" -> {
+                                        openSinglePicker.launch(arrayOf("*/*"))
+                                    }
+                                    "CONVERT_PDF_XLSX" -> pinnedPdfToExcelLauncher.launch(arrayOf("application/pdf"))
+                                    "CONVERT_XLSX_PDF" -> pinnedExcelToPdfLauncher.launch(arrayOf("*/*"))
+                                    "CONVERT_PDF_DOCX" -> pinnedPdfToWordLauncher.launch(arrayOf("application/pdf"))
+                                    "CONVERT_DOCX_PDF" -> pinnedWordToPdfLauncher.launch(arrayOf("*/*"))
+                                    "SPLIT", "COMPRESS", "OCR", "SIGN" -> {
+                                        openSinglePicker.launch(arrayOf("application/pdf", "image/*"))
+                                    }
+                                    else -> navController.navigate(ToolsHubRoute("QUICK_TOOLS"))
                                 }
-                                else -> navController.navigate(ToolsHubRoute("QUICK_TOOLS"))
+                            },
+                            onTogglePinTool = { id, title -> mainVm.togglePinnedQuickTool(id, title) },
+                            onToggleDocViewMode = { mainVm.toggleHomeDocViewMode() },
+                            onChangeHomeSort = { field, asc -> mainVm.setHomeSort(field, asc) },
+                            onOpenDeviceFileOptions = { doc ->
+                                activePdfTabCallback = null
+                                activeOptionsTarget = FileOptionsTarget(
+                                    displayName = doc.name,
+                                    docType = doc.docType,
+                                    filePath = doc.path,
+                                    uriString = Uri.fromFile(java.io.File(doc.path)).toString(),
+                                    sizeBytes = doc.sizeBytes,
+                                    lastModifiedMs = doc.lastModifiedMs,
+                                    deviceDoc = doc
+                                )
+                            },
+                            onOpenRecentFileOptions = { item ->
+                                activePdfTabCallback = null
+                                val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
+                                val path = if (parsed?.scheme == "file") parsed.path else null
+                                activeOptionsTarget = FileOptionsTarget(
+                                    displayName = item.name,
+                                    docType = item.docType,
+                                    filePath = path,
+                                    uriString = item.uriString.ifBlank { null },
+                                    sizeBytes = item.sizeBytes,
+                                    lastModifiedMs = item.lastOpenedMs,
+                                    recentItem = item
+                                )
+                            },
+                            onMergeSelectedDocuments = { docs -> mainVm.openMergeWithDeviceDocs(docs) },
+                            onCompressSelectedDocuments = { docs -> mainVm.compressDeviceDocuments(docs) },
+                            onStarSelectedDocuments = { docs, starred ->
+                                mainVm.setDocumentsFavorite(docs.map { it.id }.toSet(), starred)
+                            },
+                            showSettingsUpdateDot = showSettingsUpdateDot,
+                            showUpdateBubble = canShowUpdateBubble && updateState.shouldShowHomeBubble,
+                            updateBubbleVersionCode = updateState.remoteVersionCode,
+                            onUpdateBubbleDismissed = { vCode -> mainVm.markUpdateBubbleSeen(vCode) },
+                            onOpenSettingsFromBubble = {
+                                mainVm.prepareOpenSettingsFromUpdateIndicator()
+                                navController.navigate(SettingsRoute(scrollToUpdates = true))
+                            },
+                            onOpenSettings = {
+                                val hasUpdate = updateState.showNotificationDot
+                                mainVm.prepareOpenSettingsFromUpdateIndicator()
+                                navController.navigate(SettingsRoute(scrollToUpdates = hasUpdate))
                             }
-                        },
-                        onTogglePinTool = { id, title -> mainVm.togglePinnedQuickTool(id, title) },
-                        onToggleDocViewMode = { mainVm.toggleHomeDocViewMode() },
-                        onChangeHomeSort = { field, asc -> mainVm.setHomeSort(field, asc) },
-                        onOpenDeviceFileOptions = { doc ->
-                            activePdfTabCallback = null
-                            activeOptionsTarget = FileOptionsTarget(
-                                displayName = doc.name,
-                                docType = doc.docType,
-                                filePath = doc.path,
-                                uriString = Uri.fromFile(java.io.File(doc.path)).toString(),
-                                sizeBytes = doc.sizeBytes,
-                                lastModifiedMs = doc.lastModifiedMs,
-                                deviceDoc = doc
-                            )
-                        },
-                        onOpenRecentFileOptions = { item ->
-                            activePdfTabCallback = null
-                            val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
-                            val path = if (parsed?.scheme == "file") parsed.path else null
-                            activeOptionsTarget = FileOptionsTarget(
-                                displayName = item.name,
-                                docType = item.docType,
-                                filePath = path,
-                                uriString = item.uriString.ifBlank { null },
-                                sizeBytes = item.sizeBytes,
-                                lastModifiedMs = item.lastOpenedMs,
-                                recentItem = item
-                            )
-                        },
-                        onMergeSelectedDocuments = { docs -> mainVm.openMergeWithDeviceDocs(docs) },
-                        onCompressSelectedDocuments = { docs -> mainVm.compressDeviceDocuments(docs) },
-                        onStarSelectedDocuments = { docs, starred ->
-                            mainVm.setDocumentsFavorite(docs.map { it.id }.toSet(), starred)
-                        },
-                        showSettingsUpdateDot = showSettingsUpdateDot,
-                        onOpenSettings = { navController.navigate(SettingsRoute) }
-                    )
+                        )
                 }
 
                 composable<PdfWorkspaceRoute> {
@@ -743,9 +763,11 @@ fun PaperlyRootApp(
                     )
                 }
 
-                    composable<SettingsRoute> {
+                    composable<SettingsRoute> { entry ->
+                        val route = entry.toRoute<SettingsRoute>()
                         SettingsScreen(
                             mainVm = mainVm,
+                            scrollToUpdates = route.scrollToUpdates,
                             onNavigateBack = { navController.popBackStack() }
                         )
                     }

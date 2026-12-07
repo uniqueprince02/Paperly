@@ -73,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,7 +85,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -117,12 +121,15 @@ import com.example.viewmodel.AppUpdateUiState
 @Composable
 fun SettingsScreen(
     mainVm: com.example.viewmodel.MainViewModel,
+    scrollToUpdates: Boolean = false,
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val savedGithubRepo by mainVm.githubRepo.collectAsStateWithLifecycle()
     val updateState by mainVm.appUpdateState.collectAsStateWithLifecycle()
+    val sharedUpdateState by mainVm.updateState.collectAsStateWithLifecycle()
     val showWhatsNewBadge by mainVm.showWhatsNewBadge.collectAsStateWithLifecycle()
     val releaseChangelogs by mainVm.releaseChangelogs.collectAsStateWithLifecycle()
     val isRefreshingChangelogs by mainVm.isRefreshingChangelogs.collectAsStateWithLifecycle()
@@ -141,6 +148,8 @@ fun SettingsScreen(
     var pendingInstallApk by remember { mutableStateOf<File?>(null) }
     var showInstallPermissionDialog by remember { mutableStateOf(false) }
     var compatibilityWarningDialog by remember { mutableStateOf<Pair<File, String>?>(null) }
+    var appUpdatesCardTopPx by remember { mutableStateOf<Int?>(null) }
+    var didScrollToUpdates by rememberSaveable(scrollToUpdates) { mutableStateOf(false) }
     val effectiveGithubRepo = savedGithubRepo.ifBlank { SupportConstants.GITHUB_REPO }
 
     val startInPlaceInstall: (File) -> Unit = { apkFile ->
@@ -162,12 +171,17 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        mainVm.markSettingsUpdateDotSeen()
-    }
-    LaunchedEffect(updateState) {
-        if (updateState is AppUpdateUiState.Available) {
-            mainVm.markSettingsUpdateDotSeen()
+    LaunchedEffect(scrollToUpdates, appUpdatesCardTopPx) {
+        val targetY = appUpdatesCardTopPx ?: return@LaunchedEffect
+        if (scrollToUpdates && !didScrollToUpdates && targetY > 0) {
+            didScrollToUpdates = true
+            val topPaddingPx = with(density) { 12.dp.roundToPx() }
+            val scrollTarget = (targetY - topPaddingPx).coerceAtLeast(0)
+            if (a11y.reduceMotion) {
+                scrollState.scrollTo(scrollTarget)
+            } else {
+                scrollState.animateScrollTo(scrollTarget)
+            }
         }
     }
     LaunchedEffect(showWhatsNewDialog) {
@@ -890,22 +904,29 @@ fun SettingsScreen(
                 }
 
                 // 8. Dedicated App Updates Card (right above About Paperly)
-                AppUpdatesGlassCard(
-                    settings = settings,
-                    updateState = updateState,
-                    effectiveGithubRepo = effectiveGithubRepo,
-                    showWhatsNewBadge = showWhatsNewBadge,
-                    isDark = isDark,
-                    reduceTransparency = a11y.reduceTransparency,
-                    onCheckForUpdates = {
-                        if (effectiveGithubRepo.isBlank()) {
-                            showGithubRepoDialog = true
-                        } else {
-                            mainVm.checkForAppUpdates()
-                        }
-                    },
-                    onToggleAutoCheck = { mainVm.setAutoCheckUpdatesOnLaunch(it) },
-                    onToggleWifiOnly = { mainVm.setDownloadUpdatesOnWifiOnly(it) },
+                Box(
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        appUpdatesCardTopPx = coords.positionInParent().y.toInt()
+                    }
+                ) {
+                    AppUpdatesGlassCard(
+                        settings = settings,
+                        updateState = updateState,
+                        effectiveGithubRepo = effectiveGithubRepo,
+                        showWhatsNewBadge = showWhatsNewBadge,
+                        hasUpdateDot = sharedUpdateState.showNotificationDot,
+                        isDark = isDark,
+                        reduceTransparency = a11y.reduceTransparency,
+                        onCheckForUpdates = {
+                            if (effectiveGithubRepo.isBlank()) {
+                                showGithubRepoDialog = true
+                            } else {
+                                mainVm.checkForAppUpdates()
+                            }
+                        },
+                        onToggleAutoCheck = { mainVm.setAutoCheckUpdatesOnLaunch(it) },
+                        onToggleWifiOnly = { mainVm.setDownloadUpdatesOnWifiOnly(it) },
+                        onToggleShowBubbleOnHome = { mainVm.setShowUpdateBubbleOnHome(it) },
                     onDownloadUpdate = { available ->
                         mainVm.downloadAndPrepareAppUpdate(
                             available = available,
@@ -952,6 +973,7 @@ fun SettingsScreen(
                     onEditGithubRepo = { showGithubRepoDialog = true },
                     onOpenWhatsNew = { showWhatsNewDialog = true }
                 )
+                }
 
                 // 9. About Paperly Card
                 GlassCard(

@@ -68,7 +68,7 @@ enum class HomeSortField(val label: String) {
 
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = true,
     val defaultCompression: CompressionMode = CompressionMode.BALANCED,
@@ -84,6 +84,7 @@ data class AppSettings(
     val lastHomeFilterCategory: DocumentFilterCategory = DocumentFilterCategory.ALL,
     val autoCheckUpdatesOnLaunch: Boolean = false,
     val downloadUpdatesOnWifiOnly: Boolean = true,
+    val showUpdateBubbleOnHome: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
     val lastSeenChangelogVersionCode: Int = 0
 )

@@ -31,6 +31,7 @@ import com.example.model.RichBlockType
 import com.example.model.ThemeMode
 import com.example.service.ApkCompatibilityResult
 import com.example.service.AppUpdaterInstaller
+import com.example.service.CachedRemoteUpdate
 import com.example.service.CorruptedDownloadException
 import com.example.service.DeviceDocumentScanner
 import com.example.service.DocumentFilterEngine
@@ -57,6 +58,8 @@ import com.example.service.TextCodeService
 import com.example.service.UpdateCheckResult
 import com.example.service.UpdateCheckerService
 import com.example.service.UpdateErrorKind
+import com.example.service.UpdateState
+import com.example.service.UpdateStateReducer
 import com.example.ui.components.MessageType
 import com.example.ui.navigation.DocxWorkspaceRoute
 import com.example.ui.navigation.HomeRoute
@@ -78,6 +81,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -261,14 +265,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
 
-    val showSettingsUpdateDot: StateFlow<Boolean> = combine(
-        _appUpdateState,
-        lastSeenUpdateVersion
-    ) { state, seenVersion ->
-        state is AppUpdateUiState.Available &&
-            state.latestVersion.isNotBlank() &&
-            state.latestVersion != seenVersion
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    private val _installedVersionCode = MutableStateFlow(
+        AppUpdaterInstaller.getInstalledVersion(application).versionCode
+    )
+    private val _optimisticSeenBubbleVersionCode = MutableStateFlow(0)
+
+    val updateState: StateFlow<UpdateState> = combine(
+        prefsRepo.cachedAvailableUpdateFlow,
+        prefsRepo.lastSeenBubbleVersionCodeFlow,
+        _optimisticSeenBubbleVersionCode,
+        settings,
+        _installedVersionCode
+    ) { cached, storedSeenCode, optimisticSeenCode, currentSettings, installedCode ->
+        UpdateStateReducer.computeState(
+            cachedUpdate = cached,
+            installedVersionCode = installedCode,
+            lastSeenBubbleVersionCode = maxOf(storedSeenCode, optimisticSeenCode),
+            bubbleEnabled = currentSettings.showUpdateBubbleOnHome
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        UpdateState(
+            installedVersionCode = _installedVersionCode.value,
+            bubbleEnabled = true
+        )
+    )
+
+    val showSettingsUpdateDot: StateFlow<Boolean> = updateState
+        .map { it.showNotificationDot }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private var updateDownloadJob: Job? = null
     private var pendingPermissionInstallApk: File? = null
@@ -394,6 +420,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
+            _installedVersionCode.value = installed.versionCode
             val installedVersionLabel = installed.versionName.trim().removePrefix("v").removePrefix("V")
             val migration = runCatching {
                 prefsRepo.runStartupMigrations(installed.versionCode)
@@ -404,6 +431,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 migration.previousInstalledVersionCode != installed.versionCode
 
             if (versionChanged) {
+                _optimisticSeenBubbleVersionCode.value = 0
                 prefsRepo.clearUpdateCacheAndPending()
                 withContext(Dispatchers.IO) {
                     UpdateCheckerService.cleanupOldUpdates(
@@ -426,6 +454,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     _showWhatsNewBadge.value = true
                 }
+                val cachedUpdate = runCatching { prefsRepo.getCachedAvailableUpdate() }.getOrNull()
+                if (cachedUpdate != null) {
+                    if (UpdateCheckerService.isRemoteVersionHigher(cachedUpdate.remoteVersionCode, installed.versionCode) &&
+                        android.os.Build.VERSION.SDK_INT >= cachedUpdate.minAndroid &&
+                        cachedUpdate.remoteVersionName.isNotBlank() &&
+                        !cachedUpdate.apkDownloadUrl.isNullOrBlank()
+                    ) {
+                        val avail = cachedUpdate.toUiAvailable()
+                        lastUpdateCheckAttempt = avail
+                        if (_appUpdateState.value is AppUpdateUiState.Idle || _appUpdateState.value is AppUpdateUiState.NotAvailable) {
+                            _appUpdateState.value = avail
+                        }
+                    } else {
+                        _optimisticSeenBubbleVersionCode.value = 0
+                        prefsRepo.clearUpdateCacheAndPending()
+                    }
+                }
                 val pendingDl = runCatching { prefsRepo.getPendingUpdateDownload() }.getOrNull()
                 withContext(Dispatchers.IO) {
                     UpdateCheckerService.cleanupOldUpdates(
@@ -447,6 +492,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is InstallStatusEvent.UserConfirmationNeeded -> Unit // Handled by Activity
                     InstallStatusEvent.Success -> {
                         val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
+                        _installedVersionCode.value = installed.versionCode
                         val st = _appUpdateState.value
                         val ver = when (st) {
                             is AppUpdateUiState.Installing -> st.latestVersion
@@ -458,6 +504,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             is AppUpdateUiState.ReadyToInstall -> st.versionCode
                             else -> installed.versionCode
                         }
+                        _optimisticSeenBubbleVersionCode.value = 0
+                        lastUpdateCheckAttempt = null
                         prefsRepo.clearUpdateCacheAndPending()
                         withContext(Dispatchers.IO) {
                             UpdateCheckerService.cleanupOldUpdates(
@@ -2391,6 +2439,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.updateSettings { it.copy(downloadUpdatesOnWifiOnly = enabled) }
     }
 
+    fun setShowUpdateBubbleOnHome(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(showUpdateBubbleOnHome = enabled) }
+    }
+
     fun markWhatsNewSeen() = viewModelScope.launch {
         _showWhatsNewBadge.value = false
         val installedCode = AppUpdaterInstaller.getInstalledVersion(getApplication()).versionCode
@@ -2479,6 +2531,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launch
         }
         prefsRepo.setGithubRepo(normalized)
+        _optimisticSeenBubbleVersionCode.value = 0
+        lastUpdateCheckAttempt = null
         prefsRepo.clearUpdateCacheAndPending()
         _appUpdateState.value = AppUpdateUiState.Idle
         if (checkAfterSave) {
@@ -2492,6 +2546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val targetRepo = savedRepo.ifBlank { SupportConstants.GITHUB_REPO }
             if (targetRepo.isBlank()) return@launch
             val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
+            _installedVersionCode.value = installed.versionCode
             val (cachedEtag, cachedJson) = runCatching { prefsRepo.getCachedUpdateHttpMeta() }
                 .getOrDefault(null to null)
 
@@ -2507,8 +2562,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { result ->
                 when (result) {
                     is UpdateCheckResult.Available -> {
+                        val checkedAt = System.currentTimeMillis()
                         prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
-                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                        prefsRepo.saveCachedAvailableUpdate(
+                            UpdateStateReducer.fromCheckAvailable(result, checkedAt)
+                        )
+                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = checkedAt) }
                         val available = result.toUiAvailable()
                         lastUpdateCheckAttempt = available
                         // Keep paused/ready downloads intact rather than overwriting progress on background checks
@@ -2517,13 +2576,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is UpdateCheckResult.NotAvailable -> {
+                        _optimisticSeenBubbleVersionCode.value = 0
+                        lastUpdateCheckAttempt = null
                         prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                        prefsRepo.saveCachedAvailableUpdate(null)
+                        prefsRepo.setLastSeenBubbleVersionCode(0)
                         prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
                         if (_appUpdateState.value is AppUpdateUiState.Available) {
                             _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
                         }
                     }
-                    is UpdateCheckResult.Error -> Unit // Never show scary popup when silent check is offline
+                    is UpdateCheckResult.Error -> Unit // Never show scary popup or wipe cached update when silent check is offline
                 }
             }
             refreshReleaseChangelogs(silent = true, repoOverride = targetRepo)
@@ -2560,11 +2623,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun markSettingsUpdateDotSeen() {
-        val state = _appUpdateState.value
-        if (state is AppUpdateUiState.Available && state.latestVersion.isNotBlank()) {
-            viewModelScope.launch {
-                prefsRepo.setLastSeenUpdateVersion(state.latestVersion)
+    fun markUpdateBubbleSeen(versionCode: Int) {
+        if (versionCode <= 0) return
+        if (versionCode > _optimisticSeenBubbleVersionCode.value) {
+            _optimisticSeenBubbleVersionCode.value = versionCode
+        }
+        viewModelScope.launch {
+            prefsRepo.setLastSeenBubbleVersionCode(versionCode)
+        }
+    }
+
+    fun prepareOpenSettingsFromUpdateIndicator() {
+        val state = updateState.value
+        if (state.shouldShowHomeBubble && state.remoteVersionCode > 0) {
+            markUpdateBubbleSeen(state.remoteVersionCode)
+        }
+        if (state.showNotificationDot) {
+            val currentUi = _appUpdateState.value
+            if (currentUi is AppUpdateUiState.Idle ||
+                currentUi is AppUpdateUiState.NotAvailable ||
+                currentUi is AppUpdateUiState.Error
+            ) {
+                viewModelScope.launch {
+                    val cached = prefsRepo.getCachedAvailableUpdate()
+                    if (cached != null &&
+                        UpdateCheckerService.isRemoteVersionHigher(cached.remoteVersionCode, _installedVersionCode.value)
+                    ) {
+                        val avail = cached.toUiAvailable()
+                        lastUpdateCheckAttempt = avail
+                        _appUpdateState.value = avail
+                    }
+                }
             }
         }
     }
@@ -2582,6 +2671,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _appUpdateState.value = AppUpdateUiState.Checking
             refreshReleaseChangelogs(silent = true, repoOverride = targetRepo)
             val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
+            _installedVersionCode.value = installed.versionCode
             val (cachedEtag, cachedJson) = runCatching { prefsRepo.getCachedUpdateHttpMeta() }
                 .getOrDefault(null to null)
             runCatching {
@@ -2596,16 +2686,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { result ->
                 when (result) {
                     is UpdateCheckResult.Available -> {
+                        val checkedAt = System.currentTimeMillis()
                         prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
-                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                        prefsRepo.saveCachedAvailableUpdate(
+                            UpdateStateReducer.fromCheckAvailable(result, checkedAt)
+                        )
+                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = checkedAt) }
                         val available = result.toUiAvailable()
                         lastUpdateCheckAttempt = available
                         _appUpdateState.value = available
-                        prefsRepo.setLastSeenUpdateVersion(result.latestVersion)
                         onUpdateAvailable(available)
                     }
                     is UpdateCheckResult.NotAvailable -> {
+                        _optimisticSeenBubbleVersionCode.value = 0
                         prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                        prefsRepo.saveCachedAvailableUpdate(null)
+                        prefsRepo.setLastSeenBubbleVersionCode(0)
                         prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
                         lastUpdateCheckAttempt = null
                         _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
@@ -2669,6 +2765,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissAvailableUpdate() {
         val current = _appUpdateState.value
+        val state = updateState.value
+        val versionToMark = (current as? AppUpdateUiState.Available)?.versionCode ?: state.remoteVersionCode
+        if (versionToMark > 0) {
+            markUpdateBubbleSeen(versionToMark)
+        }
         if (current is AppUpdateUiState.Available && !current.mandatory) {
             _appUpdateState.value = AppUpdateUiState.Idle
         }
@@ -2956,6 +3057,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppResumedForPendingUpdate() {
         val app = getApplication<Application>()
         val installed = AppUpdaterInstaller.getInstalledVersion(app)
+        _installedVersionCode.value = installed.versionCode
         val currentState = _appUpdateState.value
         val stateRemoteCode = when (currentState) {
             is AppUpdateUiState.Available -> currentState.versionCode
@@ -2964,9 +3066,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is AppUpdateUiState.InstalledDone -> currentState.versionCode
             else -> null
         }
-        if (stateRemoteCode != null && stateRemoteCode > 0 && stateRemoteCode <= installed.versionCode) {
+        val effectiveRemoteCode = maxOf(stateRemoteCode ?: 0, updateState.value.remoteVersionCode)
+        if (effectiveRemoteCode > 0 && effectiveRemoteCode <= installed.versionCode) {
             pendingPermissionInstallApk = null
             lastUpdateCheckAttempt = null
+            _optimisticSeenBubbleVersionCode.value = 0
             val cleanVer = installed.versionName.trim().removePrefix("v").removePrefix("V")
             _appUpdateState.value = AppUpdateUiState.NotAvailable("You have the latest version (v$cleanVer)")
             viewModelScope.launch {

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppSettings
 import com.example.model.RecentFileItem
+import com.example.service.CachedRemoteUpdate
 import com.example.service.PendingUpdateDownload
 import com.example.service.ReleaseChangelogEntry
 import kotlinx.coroutines.flow.Flow
@@ -49,6 +50,8 @@ class PreferencesRepository(private val context: Context) {
         val PENDING_UPDATE_DOWNLOAD = stringPreferencesKey("pending_update_download")
         val PDF_FIT_MODES = stringPreferencesKey("pdf_fit_modes")
         val RELEASE_CHANGELOGS_CACHE = stringPreferencesKey("release_changelogs_cache")
+        val CACHED_AVAILABLE_UPDATE = stringPreferencesKey("cached_available_update")
+        val LAST_SEEN_BUBBLE_VERSION_CODE = intPreferencesKey("last_seen_bubble_version_code")
     }
 
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
@@ -123,6 +126,48 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    val cachedAvailableUpdateFlow: Flow<CachedRemoteUpdate?> = context.paperlyDataStore.data.map { prefs ->
+        val raw = prefs[Keys.CACHED_AVAILABLE_UPDATE]
+        if (raw.isNullOrBlank()) {
+            null
+        } else {
+            runCatching { json.decodeFromString<CachedRemoteUpdate>(raw) }.getOrNull()
+        }
+    }
+
+    val lastSeenBubbleVersionCodeFlow: Flow<Int> = context.paperlyDataStore.data.map { prefs ->
+        (prefs[Keys.LAST_SEEN_BUBBLE_VERSION_CODE] ?: 0).coerceAtLeast(0)
+    }
+
+    suspend fun getCachedAvailableUpdate(): CachedRemoteUpdate? {
+        val raw = context.paperlyDataStore.data.first()[Keys.CACHED_AVAILABLE_UPDATE]
+        if (raw.isNullOrBlank()) return null
+        return runCatching { json.decodeFromString<CachedRemoteUpdate>(raw) }.getOrNull()
+    }
+
+    suspend fun saveCachedAvailableUpdate(update: CachedRemoteUpdate?) {
+        context.paperlyDataStore.edit { prefs ->
+            if (update == null) {
+                prefs.remove(Keys.CACHED_AVAILABLE_UPDATE)
+            } else {
+                prefs[Keys.CACHED_AVAILABLE_UPDATE] = json.encodeToString(update)
+            }
+        }
+    }
+
+    suspend fun setLastSeenBubbleVersionCode(versionCode: Int) {
+        context.paperlyDataStore.edit { prefs ->
+            if (versionCode <= 0) {
+                prefs.remove(Keys.LAST_SEEN_BUBBLE_VERSION_CODE)
+            } else {
+                val existing = (prefs[Keys.LAST_SEEN_BUBBLE_VERSION_CODE] ?: 0).coerceAtLeast(0)
+                if (versionCode > existing) {
+                    prefs[Keys.LAST_SEEN_BUBBLE_VERSION_CODE] = versionCode
+                }
+            }
+        }
+    }
+
     suspend fun saveCachedReleaseChangelogs(entries: List<ReleaseChangelogEntry>) {
         context.paperlyDataStore.edit { prefs ->
             prefs[Keys.RELEASE_CHANGELOGS_CACHE] = json.encodeToString(entries.take(25))
@@ -135,6 +180,8 @@ class PreferencesRepository(private val context: Context) {
             prefs.remove(Keys.UPDATE_CACHED_JSON)
             prefs.remove(Keys.PENDING_UPDATE_DOWNLOAD)
             prefs.remove(Keys.LAST_SEEN_UPDATE_VERSION)
+            prefs.remove(Keys.CACHED_AVAILABLE_UPDATE)
+            prefs.remove(Keys.LAST_SEEN_BUBBLE_VERSION_CODE)
         }
     }
 

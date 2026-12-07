@@ -19,7 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object SettingsMigrationEngine {
 
-    const val CURRENT_SCHEMA_VERSION = 2
+    const val CURRENT_SCHEMA_VERSION = 3
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -80,7 +80,15 @@ object SettingsMigrationEngine {
             didChange = true
         }
 
-        // Future step-by-step migrations go cleanly here (e.g., if (currentVersion < 3) { ... })
+        // v2 -> v3: Add Home update speech bubble toggle defaulting to true
+        if (currentVersion < 3) {
+            mutable.putIfAbsent("showUpdateBubbleOnHome", JsonPrimitive(true))
+            mutable["schemaVersion"] = JsonPrimitive(3)
+            currentVersion = 3
+            didChange = true
+        }
+
+        // Future step-by-step migrations go cleanly here (e.g., if (currentVersion < 4) { ... })
         val effectiveVersion = maxOf(currentVersion, CURRENT_SCHEMA_VERSION)
         val mergedJsonObj = JsonObject(mutable)
         val decoded = runCatching {

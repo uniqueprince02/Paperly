@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -69,10 +70,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -85,6 +88,56 @@ import com.example.viewmodel.AppUpdateUiState
 import java.io.File
 import java.util.Date
 
+val PaperlyUpdateDotOrange = Color(0xFFC4501B)
+
+@Composable
+fun UpdateNotificationDot(
+    modifier: Modifier = Modifier,
+    size: Dp = 9.dp,
+    ringWidth: Dp = 2.dp,
+    ringColor: Color = MaterialTheme.colorScheme.surface
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(PaperlyUpdateDotOrange)
+            .border(ringWidth, ringColor, CircleShape)
+            .clearAndSetSemantics {}
+    )
+}
+
+@Composable
+fun NewUpdatePill(
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = PaperlyUpdateDotOrange.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(99.dp),
+        border = BorderStroke(1.dp, PaperlyUpdateDotOrange.copy(alpha = 0.40f)),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            UpdateNotificationDot(
+                size = 8.dp,
+                ringWidth = 1.5.dp
+            )
+            Text(
+                text = "New",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = PaperlyUpdateDotOrange,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppUpdatesGlassCard(
@@ -92,11 +145,13 @@ fun AppUpdatesGlassCard(
     updateState: AppUpdateUiState,
     effectiveGithubRepo: String,
     showWhatsNewBadge: Boolean,
+    hasUpdateDot: Boolean = false,
     isDark: Boolean,
     reduceTransparency: Boolean,
     onCheckForUpdates: () -> Unit,
     onToggleAutoCheck: (Boolean) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
+    onToggleShowBubbleOnHome: (Boolean) -> Unit = {},
     onDownloadUpdate: (AppUpdateUiState.Available) -> Unit,
     onLaterUpdate: () -> Unit,
     onPauseDownload: () -> Unit,
@@ -144,13 +199,23 @@ fun AppUpdatesGlassCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "App Updates",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.align(Alignment.CenterVertically)
-                        )
+                        ) {
+                            Text(
+                                text = "App Updates",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (hasUpdateDot) {
+                                UpdateNotificationDot(
+                                    modifier = Modifier.testTag("settings_app_updates_dot")
+                                )
+                            }
+                        }
                         Surface(
                             color = accent.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(99.dp),
@@ -164,6 +229,13 @@ fun AppUpdatesGlassCard(
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (hasUpdateDot && updateState !is AppUpdateUiState.Available) {
+                            NewUpdatePill(
+                                modifier = Modifier
+                                    .align(Alignment.CenterVertically)
+                                    .testTag("settings_new_update_pill")
                             )
                         }
                     }
@@ -328,12 +400,23 @@ fun AppUpdatesGlassCard(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 val cleanAvailableVersion = updateState.latestVersion.trim().removePrefix("v").removePrefix("V")
-                                Text(
-                                    text = "Update v$cleanAvailableVersion available",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent
-                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Update v$cleanAvailableVersion available",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accent,
+                                        modifier = Modifier.align(Alignment.CenterVertically)
+                                    )
+                                    NewUpdatePill(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterVertically)
+                                            .testTag("settings_new_update_pill")
+                                    )
+                                }
                                 val metaParts = buildList {
                                     updateState.versionCode?.let { add("Build $it") }
                                     updateState.apkSizeBytes?.let { add(formatSizeMb(it)) }
@@ -694,6 +777,15 @@ fun AppUpdatesGlassCard(
             checked = settings.downloadUpdatesOnWifiOnly,
             onCheckedChange = onToggleWifiOnly,
             testTag = "settings_wifi_only_updates_switch"
+        )
+
+        // Toggle 3: Home update bubble (default on)
+        UpdaterToggleRow(
+            title = "Show update bubble on Home",
+            subtitle = "Briefly highlights the Settings icon once when a newer release is found",
+            checked = settings.showUpdateBubbleOnHome,
+            onCheckedChange = onToggleShowBubbleOnHome,
+            testTag = "settings_show_update_bubble_switch"
         )
     }
 }
