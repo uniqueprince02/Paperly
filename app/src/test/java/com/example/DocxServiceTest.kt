@@ -442,4 +442,242 @@ class DocxServiceTest {
         val rendered = DocxService().renderDocxToHtmlDocument(docxFile, mediaOutDir, fitLandscape = false)
         assertTrue("Expected multi-page split for long document, got ${rendered.pageCount}", rendered.pageCount >= 3)
     }
+
+    @Test
+    fun renderDocxToHtmlDocument_evaluatesComplexPageFieldOverStaleCacheAndDecodesSymbols() = runBlocking {
+        val docxFile = tempFolder.newFile("stale_footer_field.docx")
+        val mediaOutDir = tempFolder.newFolder("media_footer_field")
+
+        val footerXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:p>
+                <w:pPr><w:jc w:val="center"/></w:pPr>
+                <w:r><w:t xml:space="preserve">Page </w:t></w:r>
+                <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                <w:r><w:instrText xml:space="preserve"> PAGE \* MERGEFORMAT </w:instrText></w:r>
+                <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                <w:r><w:t>12</w:t></w:r>
+                <w:r><w:fldChar w:fldCharType="end"/></w:r>
+                <w:r><w:t xml:space="preserve"> of </w:t></w:r>
+                <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                <w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r>
+                <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                <w:r><w:t>99</w:t></w:r>
+                <w:r><w:fldChar w:fldCharType="end"/></w:r>
+              </w:p>
+            </w:ftr>
+        """.trimIndent()
+
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <w:body>
+                <w:p><w:r><w:t>First page body</w:t></w:r></w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p><w:r><w:t>Second page body</w:t></w:r><w:r><w:sym w:font="Symbol" w:char="F0A3"/></w:r></w:p>
+                <w:sectPr>
+                  <w:footerReference w:type="default" r:id="rIdFtr1"/>
+                  <w:pgSz w:w="11906" w:h="16838"/>
+                  <w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/>
+                </w:sectPr>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        val relsXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rIdFtr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+            </Relationships>
+        """.trimIndent()
+
+        ZipOutputStream(FileOutputStream(docxFile)).use { zos ->
+            fun put(name: String, s: String) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(s.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            put("word/document.xml", documentXml)
+            put("word/footer1.xml", footerXml)
+            put("word/_rels/document.xml.rels", relsXml)
+        }
+
+        val rendered = DocxService().renderDocxToHtmlDocument(docxFile, mediaOutDir, fitLandscape = false)
+        assertEquals(2, rendered.pageCount)
+        assertTrue(rendered.html.contains("Page 1 of 2") || (rendered.html.contains(">1<") || rendered.html.contains("Page ") && rendered.html.contains(" of 2")))
+        assertTrue(!rendered.html.contains(">12<") && !rendered.html.contains("Page 12"))
+        assertTrue(!rendered.html.contains("99"))
+        assertTrue(rendered.html.contains("≤"))
+
+        // Verify MetafileRenderer Symbol & MT Extra character decoding directly
+        assertEquals("≤", com.example.service.MetafileRenderer.decodeSymbolString("\u00A3", "Symbol", 2))
+        assertEquals("√", com.example.service.MetafileRenderer.decodeSymbolString("\u00D6", "Symbol", 2))
+        assertEquals("⎧", com.example.service.MetafileRenderer.decodeSymbolString("\u00EC", "Symbol", 2))
+    }
+
+    @Test
+    fun renderDocxToHtmlDocument_handlesNarrowAcademicTableOmmlPiecewiseAndNoEmbeddedImageText() = runBlocking {
+        val docxFile = tempFolder.newFile("bmate_like.docx")
+        val mediaOutDir = tempFolder.newFolder("media_bmate")
+
+        val themeXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme">
+              <a:themeElements>
+                <a:clrScheme name="Office">
+                  <a:dk1><a:srgbClr val="000000"/></a:dk1>
+                  <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+                  <a:accent1><a:srgbClr val="1B4F72"/></a:accent1>
+                </a:clrScheme>
+                <a:fontScheme name="Office">
+                  <a:majorFont><a:latin typeface="Times New Roman"/></a:majorFont>
+                  <a:minorFont><a:latin typeface="Times New Roman"/></a:minorFont>
+                </a:fontScheme>
+              </a:themeElements>
+            </a:theme>
+        """.trimIndent()
+
+        val stylesXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:style w:type="table" w:styleId="GridTable4">
+                <w:tblPr>
+                  <w:tblBorders>
+                    <w:top w:val="single" w:sz="4" w:color="auto"/>
+                    <w:left w:val="single" w:sz="4" w:color="auto"/>
+                    <w:bottom w:val="single" w:sz="4" w:color="auto"/>
+                    <w:right w:val="single" w:sz="4" w:color="auto"/>
+                    <w:insideH w:val="single" w:sz="4" w:color="auto"/>
+                    <w:insideV w:val="single" w:sz="4" w:color="auto"/>
+                  </w:tblBorders>
+                </w:tblPr>
+                <w:tblStylePr w:type="firstRow">
+                  <w:tcPr><w:shd w:val="clear" w:fill="EBF5FB"/></w:tcPr>
+                  <w:rPr><w:b/></w:rPr>
+                </w:tblStylePr>
+              </w:style>
+            </w:styles>
+        """.trimIndent()
+
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                        xmlns:v="urn:schemas-microsoft-com:vml"
+                        xmlns:o="urn:schemas-microsoft-com:office:office"
+                        xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+              <w:body>
+                <w:p>
+                  <w:pPr><w:jc w:val="center"/></w:pPr>
+                  <w:r>
+                    <w:rPr><w:color w:val="FFFFFF" w:themeColor="accent1"/></w:rPr>
+                    <w:t>Module 1: Laplace Transforms</w:t>
+                  </w:r>
+                </w:p>
+                <w:tbl>
+                  <w:tblPr>
+                    <w:tblStyle w:val="GridTable4"/>
+                    <w:tblLook w:val="04A0" w:firstRow="1"/>
+                  </w:tblPr>
+                  <w:tblGrid>
+                    <w:gridCol w:w="700"/>
+                    <w:gridCol w:w="6200"/>
+                    <w:gridCol w:w="900"/>
+                    <w:gridCol w:w="900"/>
+                    <w:gridCol w:w="1000"/>
+                  </w:tblGrid>
+                  <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="700"/></w:tcPr><w:p><w:r><w:t>Q. No.</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="6200"/></w:tcPr><w:p><w:r><w:t>Questions</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="900"/></w:tcPr><w:p><w:r><w:t>Marks</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="900"/></w:tcPr><w:p><w:r><w:t>CO</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="1000"/></w:tcPr><w:p><w:r><w:t>RBT Level</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                  <w:tr>
+                    <w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc>
+                    <w:tc>
+                      <w:p>
+                        <w:r><w:t xml:space="preserve">Express </w:t></w:r>
+                        <m:oMath>
+                          <m:r><m:t>f(t)=</m:t></m:r>
+                          <m:d>
+                            <m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr>
+                            <m:e><m:eqArr>
+                              <m:e><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>s</m:t></m:r></m:den></m:f></m:e>
+                              <m:e><m:r><m:rPr><m:scr m:val="double-struck"/></m:rPr><m:t>R</m:t></m:r></m:e>
+                            </m:eqArr></m:e>
+                          </m:d>
+                        </m:oMath>
+                        <w:r>
+                          <w:object>
+                            <v:shape style="width:42pt;height:18pt"><v:imagedata r:id="rIdWmf1"/></v:shape>
+                            <o:OLEObject ProgID="Equation.3" r:id="rIdOle1"/>
+                          </w:object>
+                        </w:r>
+                      </w:p>
+                    </w:tc>
+                    <w:tc><w:p><w:r><w:t>6</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>CO 1</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>L2</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                </w:tbl>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        val relsXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rIdWmf1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.wmf"/>
+              <Relationship Id="rIdOle1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject1.bin"/>
+            </Relationships>
+        """.trimIndent()
+
+        ZipOutputStream(FileOutputStream(docxFile)).use { zos ->
+            fun put(name: String, bytes: ByteArray) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+            put("word/document.xml", documentXml.toByteArray(Charsets.UTF_8))
+            put("word/styles.xml", stylesXml.toByteArray(Charsets.UTF_8))
+            put("word/theme/theme1.xml", themeXml.toByteArray(Charsets.UTF_8))
+            put("word/_rels/document.xml.rels", relsXml.toByteArray(Charsets.UTF_8))
+            put("word/media/image1.wmf", byteArrayOf(0xD7.toByte(), 0xCD.toByte(), 0xC6.toByte(), 0x9A.toByte()))
+            put("word/embeddings/oleObject1.bin", ByteArray(16))
+        }
+
+        val rendered = DocxService().renderDocxToHtmlDocument(docxFile, mediaOutDir, fitLandscape = false)
+        assertTrue(!rendered.html.contains("Embedded image"))
+        assertTrue(rendered.html.contains("omml-delim-chr"))
+        assertTrue(rendered.html.contains("omml-eqarr"))
+        assertTrue(rendered.html.contains("omml-frac"))
+        assertTrue(rendered.html.contains("ℝ"))
+        assertTrue(rendered.html.contains("#EBF5FB"))
+        assertTrue(rendered.html.contains("overflow-wrap:normal"))
+        assertTrue(rendered.html.contains("https://paperly.assets/fonts/tinos.ttf"))
+        assertTrue(rendered.html.contains("https://paperly.assets/fonts/noto_sans_math.ttf"))
+
+        // Verify .odttf XOR de-obfuscation restores TrueType SFNT magic (00 01 00 00)
+        val guid = "{11223344-5566-7788-99AA-BBCCDDEEFF00}"
+        val keyBytes = byteArrayOf(
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88.toByte(),
+            0x99.toByte(), 0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(),
+            0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte(), 0x00
+        )
+        val plainTtf = ByteArray(64) { 0x42 }
+        plainTtf[0] = 0x00; plainTtf[1] = 0x01; plainTtf[2] = 0x00; plainTtf[3] = 0x00
+        val obfuscated = plainTtf.copyOf()
+        for (i in 0 until 32) {
+            obfuscated[i] = (obfuscated[i].toInt() xor keyBytes[15 - (i % 16)].toInt()).toByte()
+        }
+        val restored = com.example.service.docx.DocxThemeAndStyleResolver.deobfuscateOdttf(obfuscated, guid)
+        assertEquals(0x00.toByte(), restored[0])
+        assertEquals(0x01.toByte(), restored[1])
+        assertEquals(0x00.toByte(), restored[2])
+        assertEquals(0x00.toByte(), restored[3])
+    }
 }

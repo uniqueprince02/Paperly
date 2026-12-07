@@ -3,8 +3,11 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Typeface
 import android.net.Uri
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -123,6 +126,7 @@ import com.example.service.DocxOoxmlEditor
 import com.example.service.DocxRenderedHtml
 import com.example.service.EditableBatchPatch
 import com.example.service.FileHelperService
+import com.example.service.MetafileRenderer
 import com.example.service.SelectionStyleState
 import com.example.service.TvCastManager
 import com.example.ui.components.DocumentPageIndicator
@@ -155,8 +159,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -172,6 +180,39 @@ fun DocxWorkspaceScreen(
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
+
+    // Register bundled TTF asset loader for WMF/EMF GDI text & Equation 3.0 symbol rendering
+    LaunchedEffect(context) {
+        val fontCache = ConcurrentHashMap<String, Typeface>()
+        fun loadAssetFont(fileName: String): Typeface? = fontCache[fileName] ?: runCatching {
+            Typeface.createFromAsset(context.assets, "fonts/$fileName").also {
+                fontCache[fileName] = it
+            }
+        }.getOrNull()
+
+        MetafileRenderer.typefaceProvider = { faceName, bold, italic, isSymbolOrMath ->
+            val lower = faceName.lowercase(Locale.US)
+            val assetFile = when {
+                isSymbolOrMath || "symbol" in lower || "mt extra" in lower || "math" in lower || "cambria math" in lower ->
+                    "noto_sans_math.ttf"
+                "times" in lower || "cambria" in lower || "georgia" in lower || "serif" in lower -> "tinos.ttf"
+                "courier" in lower || "consolas" in lower || "mono" in lower -> "cousine.ttf"
+                "arial" in lower || "helvetica" in lower || "tahoma" in lower || "verdana" in lower -> "arimo.ttf"
+                else -> "carlito.ttf"
+            }
+            val base = loadAssetFont(assetFile)
+            if (base != null && (bold || italic)) {
+                val style = when {
+                    bold && italic -> Typeface.BOLD_ITALIC
+                    bold -> Typeface.BOLD
+                    else -> Typeface.ITALIC
+                }
+                Typeface.create(base, style)
+            } else {
+                base
+            }
+        }
+    }
 
     val draftFile = remember(session?.id) {
         File(context.cacheDir, "docx_draft_${session?.id ?: "active"}.docx")
@@ -1209,6 +1250,7 @@ fun DocxWorkspaceScreen(
                                 if (doc != null) {
                                     DocxWebPageViewer(
                                         renderedHtml = doc,
+                                        mediaDir = renderMediaDir,
                                         revision = renderRevision,
                                         fitLandscape = fitLandscape,
                                         editable = isEditMode,
@@ -1712,6 +1754,7 @@ private class DocxJsBridge(
 @Composable
 private fun DocxWebPageViewer(
     renderedHtml: DocxRenderedHtml,
+    mediaDir: File,
     revision: Int,
     fitLandscape: Boolean,
     editable: Boolean,
@@ -1781,6 +1824,60 @@ private fun DocxWebPageViewer(
                     (v as? WebView)?.let { reportScrollMetrics(it) }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val uri = request?.url ?: return null
+                        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+                        if (scheme != "http" && scheme != "https") return null
+
+                        val corsHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+                        if (uri.host.equals("paperly.assets", ignoreCase = true)) {
+                            val relPath = uri.path.orEmpty().removePrefix("/")
+                            if (relPath.contains("..")) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    403,
+                                    "Forbidden",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
+                            if (relPath.startsWith("fonts/")) {
+                                val fontFile = relPath.removePrefix("fonts/")
+                                val stream = runCatching { ctx.assets.open("fonts/$fontFile") }.getOrNull()
+                                if (stream != null) {
+                                    return WebResourceResponse("font/ttf", null, 200, "OK", corsHeaders, stream)
+                                }
+                            } else if (relPath.startsWith("media/")) {
+                                val sub = relPath.removePrefix("media/")
+                                val target = File(mediaDir, sub).canonicalFile
+                                val rootCanon = mediaDir.canonicalFile
+                                if (target.path.startsWith(rootCanon.path + File.separator) && target.isFile) {
+                                    val mime = when (target.extension.lowercase(Locale.US)) {
+                                        "ttf", "otf" -> "font/ttf"
+                                        "png" -> "image/png"
+                                        "jpg", "jpeg" -> "image/jpeg"
+                                        "svg" -> "image/svg+xml"
+                                        else -> "application/octet-stream"
+                                    }
+                                    return WebResourceResponse(mime, null, 200, "OK", corsHeaders, FileInputStream(target))
+                                }
+                            }
+                        }
+                        // Strict offline guarantee: block any external network requests
+                        return WebResourceResponse(
+                            "text/plain",
+                            "UTF-8",
+                            403,
+                            "Offline",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         val v = view ?: return

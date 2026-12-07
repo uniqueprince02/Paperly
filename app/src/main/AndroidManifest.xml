@@ -39,7 +39,10 @@
             android:autoRemoveFromRecents="false"
             android:excludeFromRecents="false"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
             android:launchMode="singleTask"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:taskAffinity="${applicationId}"
             android:theme="@style/Theme.Paperly"
             android:windowSoftInputMode="adjustResize">
@@ -146,6 +149,7 @@
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/x-pdf" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/msword" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
                 <data android:mimeType="application/vnd.ms-excel" />
                 <data android:mimeType="text/csv" />

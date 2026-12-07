@@ -113,9 +113,39 @@ object MetafileRenderer {
         }.getOrNull()
     }
 
+    /** Optional host hook to resolve bundled Typeface assets (e.g. Tinos, Noto Sans Math). */
+    @Volatile
+    var typefaceProvider: ((faceName: String, bold: Boolean, italic: Boolean, isSymbolOrMath: Boolean) -> Typeface?)? = null
+
+    /**
+     * Returns intrinsic (widthPt, heightPt) of an EMF or Placeable WMF if encoded in its header.
+     */
+    fun extractIntrinsicDimensionsPt(bytes: ByteArray): Pair<Float, Float>? {
+        if (isEmf(bytes) && bytes.size >= 40) {
+            val frameL = s32(bytes, 24)
+            val frameT = s32(bytes, 28)
+            val frameR = s32(bytes, 32)
+            val frameB = s32(bytes, 36)
+            val fw = (frameR - frameL) * 72f / 2540f
+            val fh = (frameB - frameT) * 72f / 2540f
+            if (fw in 1f..2000f && fh in 1f..2000f) return fw to fh
+        }
+        if (bytes.size >= 22 && s32(bytes, 0) == WMF_PLACEABLE_MAGIC) {
+            val left = s16(bytes, 6)
+            val top = s16(bytes, 8)
+            val right = s16(bytes, 10)
+            val bottom = s16(bytes, 12)
+            val inch = u16(bytes, 14).takeIf { it > 0 } ?: 1440
+            val wPt = abs(right - left).toFloat() / inch.toFloat() * 72f
+            val hPt = abs(bottom - top).toFloat() / inch.toFloat() * 72f
+            if (wPt in 1f..2000f && hPt in 1f..2000f) return wPt to hPt
+        }
+        return null
+    }
+
     fun render(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
-        val w = reqWidth.coerceIn(32, 2048)
-        val h = reqHeight.coerceIn(32, 2048)
+        val w = reqWidth.coerceIn(16, 2400)
+        val h = reqHeight.coerceIn(16, 2400)
         return when {
             isEmf(bytes) -> renderEmf(bytes, w, h)
             isWmf(bytes) -> renderWmf(bytes, w, h)
@@ -145,7 +175,9 @@ object MetafileRenderer {
             val italic: Boolean,
             val underline: Boolean,
             val strikeOut: Boolean,
-            val faceName: String
+            val faceName: String,
+            val charSet: Int = 0,
+            val isEmHeight: Boolean = false
         ) : GdiObject
 
         data object Other : GdiObject
@@ -195,6 +227,8 @@ object MetafileRenderer {
             6 -> GdiObject.Pen(0, 1f, Color.WHITE)
             7 -> GdiObject.Pen(0, 1f, Color.BLACK)
             8 -> GdiObject.Pen(5, 0f, Color.TRANSPARENT) // NULL_PEN
+            10, 11 -> GdiObject.FontObj(12f, 400, false, false, false, "Courier New")
+            12, 13, 14, 17 -> GdiObject.FontObj(12f, 400, false, false, false, "Arial")
             else -> GdiObject.Other
         }
     }
@@ -489,15 +523,17 @@ object MetafileRenderer {
                     addObject(GdiObject.Brush(style, col))
                 }
                 0x02FB -> if (recBytes >= 24) { // CREATEFONTINDIRECT
-                    val lfH = abs(s16(bytes, p)).toFloat().coerceAtLeast(8f)
+                    val rawH = s16(bytes, p)
+                    val lfH = abs(rawH).toFloat().coerceAtLeast(4f)
                     val lfWeight = s16(bytes, p + 8)
                     val lfItalic = (bytes[p + 10].toInt() and 0xFF) != 0
                     val lfUnderline = (bytes[p + 11].toInt() and 0xFF) != 0
                     val lfStrike = (bytes[p + 12].toInt() and 0xFF) != 0
+                    val lfCharSet = bytes[p + 13].toInt() and 0xFF
                     val faceEnd = (p + 18 until min(pos + recBytes, p + 50)).firstOrNull { bytes[it] == 0.toByte() }
                         ?: min(pos + recBytes, p + 50)
                     val face = String(bytes, p + 18, (faceEnd - (p + 18)).coerceAtLeast(0), Charsets.ISO_8859_1)
-                    addObject(GdiObject.FontObj(lfH, lfWeight, lfItalic, lfUnderline, lfStrike, face))
+                    addObject(GdiObject.FontObj(lfH, lfWeight, lfItalic, lfUnderline, lfStrike, face, lfCharSet, isEmHeight = rawH < 0))
                 }
                 0x00F7, 0x0142, 0x06FF -> addObject(GdiObject.Other)
                 0x012D -> if (recBytes >= 8) { // SELECTOBJECT
@@ -670,15 +706,34 @@ object MetafileRenderer {
                     drawEmbeddedDib(canvas, bytes, dibStart, pos + recBytes, dstX, dstY, dstW, dstH)
                 }
                 0x0A32 -> if (recBytes >= 14) { // META_EXTTEXTOUT
-                    val ty = mapY(s16(bytes, p).toFloat())
-                    val tx = mapX(s16(bytes, p + 2).toFloat())
+                    val rawY = s16(bytes, p).toFloat()
+                    val rawX = s16(bytes, p + 2).toFloat()
+                    val ty = mapY(rawY)
+                    val tx = mapX(rawX)
                     val charCount = u16(bytes, p + 4)
                     val fwOpts = u16(bytes, p + 6)
                     var strPos = p + 8
-                    if ((fwOpts and 0x06) != 0) strPos += 8 // optional ETO_OPAQUE / ETO_CLIPPED rect
+                    if ((fwOpts and 0x06) != 0 && strPos + 8 <= pos + recBytes) {
+                        val cl = mapX(s16(bytes, strPos).toFloat())
+                        val ct = mapY(s16(bytes, strPos + 2).toFloat())
+                        val cr = mapX(s16(bytes, strPos + 4).toFloat())
+                        val cb = mapY(s16(bytes, strPos + 6).toFloat())
+                        if ((fwOpts and 0x02) != 0 && dc.bkMode == 2) {
+                            val bgPaint = Paint().apply { style = Paint.Style.FILL; color = dc.bkColor }
+                            canvas.drawRect(min(cl, cr), min(ct, cb), max(cl, cr), max(ct, cb), bgPaint)
+                        }
+                        strPos += 8
+                    }
                     if (charCount > 0 && strPos + charCount <= pos + recBytes) {
-                        val txt = String(bytes, strPos, charCount, Charsets.ISO_8859_1)
-                        drawGdiText(canvas, txt, tx, ty, dc, avgPxScale())
+                        val rawTxt = String(bytes, strPos, charCount, Charsets.ISO_8859_1)
+                        val txt = decodeSymbolString(rawTxt, dc.font)
+                        val paddedLen = charCount + (charCount and 1)
+                        val dxStart = strPos + paddedLen
+                        val dxOffsets = if (dxStart + charCount * 2 <= pos + recBytes) {
+                            val sx = abs(reqW / (dc.winExtX.takeIf { abs(it) > 1e-4f } ?: 1f))
+                            FloatArray(charCount) { i -> s16(bytes, dxStart + i * 2) * sx }
+                        } else null
+                        drawGdiText(canvas, txt, tx, ty, dc, avgPxScale(), dxOffsets)
                     }
                 }
                 0x0521 -> if (recBytes >= 10) { // META_TEXTOUT
@@ -686,10 +741,11 @@ object MetafileRenderer {
                     val strPos = p + 2
                     val paddedLen = charCount + (charCount % 2)
                     if (charCount > 0 && strPos + paddedLen + 4 <= pos + recBytes) {
-                        val txt = String(bytes, strPos, charCount, Charsets.ISO_8859_1)
+                        val rawTxt = String(bytes, strPos, charCount, Charsets.ISO_8859_1)
+                        val txt = decodeSymbolString(rawTxt, dc.font)
                         val ty = mapY(s16(bytes, strPos + paddedLen).toFloat())
                         val tx = mapX(s16(bytes, strPos + paddedLen + 2).toFloat())
-                        drawGdiText(canvas, txt, tx, ty, dc, avgPxScale())
+                        drawGdiText(canvas, txt, tx, ty, dc, avgPxScale(), null)
                     }
                 }
             }
@@ -809,6 +865,7 @@ object MetafileRenderer {
                 17 -> if (nSize >= 12) dc.mapMode = s32(bytes, p)
                 18 -> if (nSize >= 12) dc.bkMode = s32(bytes, p)
                 19 -> if (nSize >= 12) dc.polyFillMode = s32(bytes, p)
+                22 -> if (nSize >= 12) dc.textAlign = s32(bytes, p) // EMR_SETTEXTALIGN
                 25 -> if (nSize >= 12) dc.bkColor = colorRefToArgb(s32(bytes, p))
                 24 -> if (nSize >= 12) dc.textColor = colorRefToArgb(s32(bytes, p))
                 9 -> if (nSize >= 16) { // EMR_SETWINDOWEXTEX
@@ -871,13 +928,15 @@ object MetafileRenderer {
                 }
                 82 -> if (nSize >= 76) { // EMR_EXTCREATEFONTINDIRECTW
                     val ihFont = s32(bytes, p)
-                    val lfH = abs(s32(bytes, p + 4)).toFloat().coerceAtLeast(8f)
+                    val rawH = s32(bytes, p + 4)
+                    val lfH = abs(rawH).toFloat().coerceAtLeast(4f)
                     val lfWeight = s32(bytes, p + 20)
                     val lfItalic = (bytes[p + 24].toInt() and 0xFF) != 0
                     val lfUnderline = (bytes[p + 25].toInt() and 0xFF) != 0
                     val lfStrike = (bytes[p + 26].toInt() and 0xFF) != 0
+                    val lfCharSet = bytes[p + 27].toInt() and 0xFF
                     val rawFace = String(bytes, p + 32, min(64, pEnd - (p + 32)), Charsets.UTF_16LE)
-                    objects[ihFont] = GdiObject.FontObj(lfH, lfWeight, lfItalic, lfUnderline, lfStrike, rawFace.substringBefore('\u0000'))
+                    objects[ihFont] = GdiObject.FontObj(lfH, lfWeight, lfItalic, lfUnderline, lfStrike, rawFace.substringBefore('\u0000'), lfCharSet, isEmHeight = rawH < 0)
                 }
                 37 -> if (nSize >= 12) { // EMR_SELECTOBJECT
                     val ihObj = s32(bytes, p)
@@ -1171,6 +1230,44 @@ object MetafileRenderer {
                         canvas.clipRect(min(l, r), min(t, b), max(l, r), max(t, b), Region.Op.DIFFERENCE)
                     }
                 }
+                76, 77 -> if (nSize >= 100) { // EMR_BITBLT / EMR_STRETCHBLT
+                    val (dx, dy) = mapPoint(s32(bytes, p + 16).toFloat(), s32(bytes, p + 20).toFloat())
+                    val (dx2, dy2) = mapPoint(
+                        (s32(bytes, p + 16) + s32(bytes, p + 24)).toFloat(),
+                        (s32(bytes, p + 20) + s32(bytes, p + 28)).toFloat()
+                    )
+                    val offBmiSrc = s32(bytes, p + 76)
+                    val cbBmiSrc = s32(bytes, p + 80)
+                    val offBitsSrc = s32(bytes, p + 84)
+                    val cbBitsSrc = s32(bytes, p + 88)
+                    if (offBmiSrc >= 8 && cbBmiSrc >= 40 && offBitsSrc >= offBmiSrc &&
+                        pos + offBitsSrc + cbBitsSrc <= pEnd
+                    ) {
+                        val dib = ByteArray(cbBmiSrc + cbBitsSrc)
+                        System.arraycopy(bytes, pos + offBmiSrc, dib, 0, cbBmiSrc)
+                        System.arraycopy(bytes, pos + offBitsSrc, dib, cbBmiSrc, cbBitsSrc)
+                        drawEmbeddedDib(canvas, dib, 0, dib.size, min(dx, dx2), min(dy, dy2), abs(dx2 - dx), abs(dy2 - dy))
+                    }
+                }
+                80 -> if (nSize >= 76) { // EMR_SETDIBITSTODEVICE
+                    val (dx, dy) = mapPoint(s32(bytes, p + 16).toFloat(), s32(bytes, p + 20).toFloat())
+                    val (dx2, dy2) = mapPoint(
+                        (s32(bytes, p + 16) + s32(bytes, p + 32)).toFloat(),
+                        (s32(bytes, p + 20) + s32(bytes, p + 36)).toFloat()
+                    )
+                    val offBmiSrc = s32(bytes, p + 40)
+                    val cbBmiSrc = s32(bytes, p + 44)
+                    val offBitsSrc = s32(bytes, p + 48)
+                    val cbBitsSrc = s32(bytes, p + 52)
+                    if (offBmiSrc >= 8 && cbBmiSrc >= 40 && offBitsSrc >= offBmiSrc &&
+                        pos + offBitsSrc + cbBitsSrc <= pEnd
+                    ) {
+                        val dib = ByteArray(cbBmiSrc + cbBitsSrc)
+                        System.arraycopy(bytes, pos + offBmiSrc, dib, 0, cbBmiSrc)
+                        System.arraycopy(bytes, pos + offBitsSrc, dib, cbBmiSrc, cbBitsSrc)
+                        drawEmbeddedDib(canvas, dib, 0, dib.size, min(dx, dx2), min(dy, dy2), abs(dx2 - dx), abs(dy2 - dy))
+                    }
+                }
                 81 -> if (nSize >= 80) { // EMR_STRETCHDIBITS
                     val (dx, dy) = mapPoint(s32(bytes, p + 16).toFloat(), s32(bytes, p + 20).toFloat())
                     val (dx2, dy2) = mapPoint(
@@ -1195,19 +1292,47 @@ object MetafileRenderer {
                     val refY = s32(bytes, p + 32).toFloat()
                     val nChars = s32(bytes, p + 36)
                     val offString = s32(bytes, p + 40)
+                    val options = s32(bytes, p + 44)
+                    val offDx = s32(bytes, p + 64)
                     val (tx, ty) = mapPoint(refX, refY)
                     if (nChars > 0 && offString >= 8) {
                         val strStart = pos + offString
                         val byteLen = if (iType == 84) nChars * 2 else nChars
                         if (strStart + byteLen <= pEnd) {
-                            val txt = String(
+                            val rawTxt = String(
                                 bytes,
                                 strStart,
                                 byteLen,
                                 if (iType == 84) Charsets.UTF_16LE else Charsets.ISO_8859_1
                             )
-                            drawGdiText(canvas, txt, tx, ty, dc, avgPxScale())
+                            val txt = decodeSymbolString(rawTxt, dc.font)
+                            val dxOffsets = if (offDx >= 8 && (options and 0x2000) == 0 && (options and 0x10) == 0 &&
+                                pos + offDx + nChars * 4 <= pEnd
+                            ) {
+                                FloatArray(nChars) { i -> s32(bytes, pos + offDx + i * 4) * abs(baseScaleX) }
+                            } else null
+                            drawGdiText(canvas, txt, tx, ty, dc, avgPxScale(), dxOffsets)
                         }
+                    }
+                }
+                108 -> if (nSize >= 28) { // EMR_SMALLTEXTOUT
+                    val refX = s32(bytes, p).toFloat()
+                    val refY = s32(bytes, p + 4).toFloat()
+                    val nChars = s32(bytes, p + 8)
+                    val fuOptions = s32(bytes, p + 12)
+                    val noRect = (fuOptions and 0x0100) != 0
+                    val smallChars = (fuOptions and 0x0200) != 0
+                    val strStart = p + (if (noRect) 20 else 36)
+                    val byteLen = if (smallChars) nChars else nChars * 2
+                    val (tx, ty) = mapPoint(refX, refY)
+                    if (nChars > 0 && strStart + byteLen <= pEnd) {
+                        val rawTxt = String(
+                            bytes,
+                            strStart,
+                            byteLen,
+                            if (smallChars) Charsets.ISO_8859_1 else Charsets.UTF_16LE
+                        )
+                        drawGdiText(canvas, decodeSymbolString(rawTxt, dc.font), tx, ty, dc, avgPxScale(), null)
                     }
                 }
             }
@@ -1229,33 +1354,64 @@ object MetafileRenderer {
         }
     }
 
+    internal fun decodeSymbolString(raw: String, faceName: String, charSet: Int): String {
+        val face = faceName.lowercase(java.util.Locale.US)
+        val isSymbol = "symbol" in face || "euclid symbol" in face || (charSet == 2 && ("mt extra" !in face && "wingdings" !in face && "webdings" !in face))
+        val isMtExtra = "mt extra" in face || "euclid extra" in face
+        val isWingdings = "wingdings" in face || "webdings" in face
+        if (!isSymbol && !isMtExtra && !isWingdings) return raw
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            val code = ch.code and 0xFF
+            val mapped = when {
+                isSymbol -> SYMBOL_MAP[code] ?: ch
+                isMtExtra -> MT_EXTRA_MAP[code] ?: ch
+                isWingdings -> WINGDINGS_MAP[code] ?: ch
+                else -> ch
+            }
+            sb.append(mapped)
+        }
+        return sb.toString()
+    }
+
+    private fun decodeSymbolString(raw: String, font: GdiObject.FontObj): String =
+        decodeSymbolString(raw, font.faceName, font.charSet)
+
     private fun drawGdiText(
         canvas: Canvas,
         text: String,
         x: Float,
         y: Float,
         dc: DcState,
-        pxScale: Float
+        pxScale: Float,
+        dxOffsets: FloatArray? = null
     ) {
-        if (text.isBlank()) return
+        if (text.isEmpty() || (text.isBlank() && dxOffsets == null)) return
+        val isBold = dc.font.weight >= 700
         val style = when {
-            dc.font.weight >= 700 && dc.font.italic -> Typeface.BOLD_ITALIC
-            dc.font.weight >= 700 -> Typeface.BOLD
+            isBold && dc.font.italic -> Typeface.BOLD_ITALIC
+            isBold -> Typeface.BOLD
             dc.font.italic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
+        val face = dc.font.faceName.lowercase(java.util.Locale.US)
+        val isSymbolOrMath = dc.font.charSet == 2 || "symbol" in face || "mt extra" in face ||
+            "cambria" in face || "math" in face || text.any { it.code > 0x2000 }
+        val providedTypeface = typefaceProvider?.invoke(dc.font.faceName, isBold, dc.font.italic, isSymbolOrMath)
         val fam = when {
-            dc.font.faceName.contains("serif", ignoreCase = true) && !dc.font.faceName.contains("sans", true) -> Typeface.SERIF
-            dc.font.faceName.contains("courier", ignoreCase = true) || dc.font.faceName.contains("mono", true) -> Typeface.MONOSPACE
+            "serif" in face && "sans" !in face -> Typeface.SERIF
+            "times" in face || "georgia" in face || "cambria" in face -> Typeface.SERIF
+            "courier" in face || "mono" in face -> Typeface.MONOSPACE
             else -> Typeface.SANS_SERIF
         }
+        val heightFactor = if (dc.font.isEmHeight) 1.06f else 0.90f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = dc.textColor
-            textSize = (dc.font.height * pxScale).coerceAtLeast(8f)
-            typeface = Typeface.create(fam, style)
+            textSize = (dc.font.height * pxScale * heightFactor).coerceAtLeast(6f)
+            typeface = providedTypeface ?: Typeface.create(fam, style)
             isUnderlineText = dc.font.underline
             isStrikeThruText = dc.font.strikeOut
-            textAlign = when (dc.textAlign and 0x06) {
+            textAlign = if (dxOffsets != null) Paint.Align.LEFT else when (dc.textAlign and 0x06) {
                 0x06 -> Paint.Align.CENTER
                 0x02 -> Paint.Align.RIGHT
                 else -> Paint.Align.LEFT
@@ -1266,7 +1422,23 @@ object MetafileRenderer {
             0x08 -> y - paint.descent() // TA_BOTTOM
             else -> y - paint.ascent() // TA_TOP
         }
-        canvas.drawText(text, x, baselineY, paint)
+        if (dxOffsets != null && dxOffsets.size == text.length && text.length > 1) {
+            val totalDx = dxOffsets.sum()
+            var curX = when (dc.textAlign and 0x06) {
+                0x06 -> x - totalDx * 0.5f
+                0x02 -> x - totalDx
+                else -> x
+            }
+            for (i in text.indices) {
+                val chStr = text[i].toString()
+                if (!chStr.isBlank()) {
+                    canvas.drawText(chStr, curX, baselineY, paint)
+                }
+                curX += dxOffsets[i]
+            }
+        } else {
+            canvas.drawText(text, x, baselineY, paint)
+        }
     }
 
     private fun drawEmbeddedDib(
@@ -1327,4 +1499,60 @@ object MetafileRenderer {
             ((data[pos + 1].toInt() and 0xFF) shl 8) or
             ((data[pos + 2].toInt() and 0xFF) shl 16) or
             ((data[pos + 3].toInt() and 0xFF) shl 24)
+
+    private val SYMBOL_MAP: Map<Int, Char> = hashMapOf(
+        0x22 to '∀', 0x24 to '∃', 0x27 to '∋', 0x2A to '∗', 0x2D to '−',
+        0x40 to '≅', 0x41 to 'Α', 0x42 to 'Β', 0x43 to 'Χ', 0x44 to 'Δ',
+        0x45 to 'Ε', 0x46 to 'Φ', 0x47 to 'Γ', 0x48 to 'Η', 0x49 to 'Ι',
+        0x4A to 'ϑ', 0x4B to 'Κ', 0x4C to 'Λ', 0x4D to 'Μ', 0x4E to 'Ν',
+        0x4F to 'Ο', 0x50 to 'Π', 0x51 to 'Θ', 0x52 to 'Ρ', 0x53 to 'Σ',
+        0x54 to 'Τ', 0x55 to 'Υ', 0x56 to 'ς', 0x57 to 'Ω', 0x58 to 'Ξ',
+        0x59 to 'Ψ', 0x5A to 'Ζ', 0x5C to '∴', 0x5E to '⊥', 0x60 to '‾',
+        0x61 to 'α', 0x62 to 'β', 0x63 to 'χ', 0x64 to 'δ', 0x65 to 'ε',
+        0x66 to 'φ', 0x67 to 'γ', 0x68 to 'η', 0x69 to 'ι', 0x6A to 'ϕ',
+        0x6B to 'κ', 0x6C to 'λ', 0x6D to 'μ', 0x6E to 'ν', 0x6F to 'ο',
+        0x70 to 'π', 0x71 to 'θ', 0x72 to 'ρ', 0x73 to 'σ', 0x74 to 'τ',
+        0x75 to 'υ', 0x76 to 'ϖ', 0x77 to 'ω', 0x78 to 'ξ', 0x79 to 'ψ',
+        0x7A to 'ζ', 0x7E to '∼',
+        0xA1 to 'ϒ', 0xA2 to '′', 0xA3 to '≤', 0xA4 to '⁄', 0xA5 to '∞',
+        0xA6 to 'ƒ', 0xA7 to '♣', 0xA8 to '♦', 0xA9 to '♥', 0xAA to '♠',
+        0xAB to '↔', 0xAC to '←', 0xAD to '↑', 0xAE to '→', 0xAF to '↓',
+        0xB0 to '°', 0xB1 to '±', 0xB2 to '″', 0xB3 to '≥', 0xB4 to '×',
+        0xB5 to '∝', 0xB6 to '∂', 0xB7 to '•', 0xB8 to '÷', 0xB9 to '≠',
+        0xBA to '≡', 0xBB to '≈', 0xBC to '…', 0xBD to '│', 0xBE to '─',
+        0xBF to '↵', 0xC0 to 'ℵ', 0xC1 to 'ℑ', 0xC2 to 'ℜ', 0xC3 to '℘',
+        0xC4 to '⊗', 0xC5 to '⊕', 0xC6 to '∅', 0xC7 to '∩', 0xC8 to '∪',
+        0xC9 to '⊃', 0xCA to '⊇', 0xCB to '⊄', 0xCC to '⊂', 0xCD to '⊆',
+        0xCE to '∈', 0xCF to '∉', 0xD0 to '∠', 0xD1 to '∇', 0xD5 to '∏',
+        0xD6 to '√', 0xD7 to '⋅', 0xD8 to '¬', 0xD9 to '∧', 0xDA to '∨',
+        0xDB to '⇔', 0xDC to '⇐', 0xDD to '⇑', 0xDE to '⇒', 0xDF to '⇓',
+        0xE0 to '◊', 0xE1 to '⟨', 0xE5 to '∑',
+        0xE6 to '⎛', 0xE7 to '⎜', 0xE8 to '⎝',
+        0xE9 to '⎡', 0xEA to '⎢', 0xEB to '⎣',
+        0xEC to '⎧', 0xED to '⎨', 0xEE to '⎩', 0xEF to '⎪',
+        0xF1 to '⟩', 0xF2 to '∫', 0xF3 to '⌠', 0xF4 to '⎮', 0xF5 to '⌡',
+        0xF6 to '⎞', 0xF7 to '⎟', 0xF8 to '⎠',
+        0xF9 to '⎤', 0xFA to '⎥', 0xFB to '⎦',
+        0xFC to '⎫', 0xFD to '⎬', 0xFE to '⎭'
+    )
+
+    private val MT_EXTRA_MAP: Map<Int, Char> = hashMapOf(
+        0x21 to '\u2002', 0x22 to '\u2004', 0x23 to '\u2009', 0x24 to '\u200A',
+        0x26 to '\u2038', 0x27 to '\u2032', 0x28 to '\u2033', 0x29 to '\u2034',
+        0x2C to '⟨', 0x2F to '⟩', 0x3C to '⟨', 0x3E to '⟩',
+        0x4B to '⋯', 0x4C to '⋮', 0x4D to '⋱', 0x4E to '⋰',
+        0x61 to '⌒', 0x62 to '⌢', 0x63 to '⌣', 0x66 to '≻',
+        0x68 to 'ℏ', 0x6A to 'ℓ', 0x6B to '∘', 0x6C to '⋯',
+        0x6D to '⋮', 0x6E to '⋱', 0x6F to '⋰', 0x70 to '≺',
+        0x72 to '→', 0x73 to '←', 0x74 to '↔'
+    )
+
+    private val WINGDINGS_MAP: Map<Int, Char> = hashMapOf(
+        0x27 to '✂', 0x2B to '✉', 0x2C to '✍', 0x31 to '❐', 0x32 to '❑',
+        0x6C to '●', 0x6D to '○', 0x6E to '■', 0x6F to '□',
+        0x70 to '▪', 0x71 to '❑', 0x72 to '❒', 0x73 to '◆', 0x74 to '◇',
+        0x75 to '❖', 0x76 to '✦', 0x77 to '◈',
+        0xD8 to '➢', 0xE0 to '➡', 0xE8 to '➔', 0xFC to '✔', 0xFB to '✘',
+        0xFD to '☑', 0xFE to '☒'
+    )
 }

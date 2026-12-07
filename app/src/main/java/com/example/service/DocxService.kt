@@ -13,10 +13,30 @@ import android.text.TextPaint
 import com.example.model.BlockAlignment
 import com.example.model.RichBlock
 import com.example.model.RichBlockType
+import com.example.service.docx.DocxDomUtils
+import com.example.service.docx.DocxDomUtils.findDirectChildren
+import com.example.service.docx.DocxDomUtils.findEntry
+import com.example.service.docx.DocxDomUtils.findFirstChild
+import com.example.service.docx.DocxDomUtils.findFirstDescendant
+import com.example.service.docx.DocxDomUtils.findLastChild
+import com.example.service.docx.DocxDomUtils.parseDom
+import com.example.service.docx.DocxFieldAndTextRenderer
+import com.example.service.docx.DocxMetafileAndMediaPipeline
+import com.example.service.docx.DocxNumberingDef
+import com.example.service.docx.DocxOmmlRenderer
+import com.example.service.docx.DocxPageLayoutEngine
+import com.example.service.docx.DocxRelInfo
+import com.example.service.docx.DocxRenderContext
+import com.example.service.docx.DocxRenderedPage
+import com.example.service.docx.DocxSectionGeometry
+import com.example.service.docx.DocxStyleDef
+import com.example.service.docx.DocxTableLayoutEngine
+import com.example.service.docx.DocxTableStyleDef
+import com.example.service.docx.DocxTheme
+import com.example.service.docx.DocxThemeAndStyleResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
-import org.w3c.dom.Node
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -25,7 +45,6 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.roundToInt
 
 data class DocxRenderedHtml(
@@ -40,52 +59,61 @@ data class DocxRenderedHtml(
 class DocxService {
 
     suspend fun readDocx(file: File, mediaDir: File? = null): List<RichBlock> = withContext(Dispatchers.IO) {
-        val entries = mutableMapOf<String, ByteArray>()
-        ZipInputStream(FileInputStream(file)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    entries[entry.name] = zis.readBytes()
-                }
-                entry = zis.nextEntry
-            }
-        }
-        val xmlBytes = entries["word/document.xml"]
+        val entries = loadZipEntries(file)
+        val xmlBytes = findEntry(entries, "word/document.xml")
             ?: throw IllegalStateException("Invalid DOCX: missing word/document.xml")
 
-        val hasMedia = entries.keys.any { it.startsWith("word/media/", ignoreCase = true) }
+        val hasMedia = entries.keys.any { it.removePrefix("/").startsWith("word/media/", ignoreCase = true) }
         val resolvedMediaDir = if (hasMedia) {
             (mediaDir ?: File(
                 System.getProperty("java.io.tmpdir") ?: ".",
                 "paperly_docx_media_${file.nameWithoutExtension}_${file.length()}"
             )).also { dir ->
                 dir.mkdirs()
-                for ((name, bytes) in entries) {
-                    if (name.startsWith("word/media/", ignoreCase = true)) {
-                        val relPath = name.removePrefix("word/")
-                        val outFile = File(dir, relPath)
-                        outFile.parentFile?.mkdirs()
-                        outFile.writeBytes(bytes)
-                    }
-                }
+                DocxMetafileAndMediaPipeline(dir).prepareAllMedia(entries)
             }
         } else {
             null
         }
+        val mediaPipeline = resolvedMediaDir?.let { dir ->
+            DocxMetafileAndMediaPipeline(dir).apply { prepareAllMedia(entries) }
+        }
 
-        val relsMap = parseRelationships(entries["word/_rels/document.xml.rels"])
-        val parsedStyles = parseStylesAndTables(entries["word/styles.xml"])
-        val numberingMap = parseNumbering(entries["word/numbering.xml"])
-        parseDocumentXmlDom(xmlBytes, relsMap, parsedStyles.textStyles, parsedStyles.tableStyles, numberingMap, resolvedMediaDir)
+        val theme = DocxThemeAndStyleResolver.parseTheme(entries)
+        val relsMap = parseRelationships(findEntry(entries, "word/_rels/document.xml.rels"))
+        val parsedStyles = DocxThemeAndStyleResolver.parseStylesAndTables(
+            findEntry(entries, "word/styles.xml"),
+            theme
+        )
+        val numberingMap = DocxThemeAndStyleResolver.parseNumbering(
+            findEntry(entries, "word/numbering.xml"),
+            theme
+        )
+        parseDocumentXmlDom(
+            xmlBytes = xmlBytes,
+            entries = entries,
+            theme = theme,
+            relsMap = relsMap,
+            stylesMap = parsedStyles.textStyles,
+            tableStylesMap = parsedStyles.tableStyles,
+            defaultParagraphStyleId = parsedStyles.defaultParagraphStyleId,
+            numberingMap = numberingMap,
+            mediaDir = resolvedMediaDir,
+            mediaPipeline = mediaPipeline
+        )
     }
 
     private fun parseDocumentXmlDom(
         xmlBytes: ByteArray,
-        relsMap: Map<String, DocxRel>,
+        entries: Map<String, ByteArray>,
+        theme: DocxTheme,
+        relsMap: Map<String, DocxRelInfo>,
         stylesMap: Map<String, DocxStyleDef>,
         tableStylesMap: Map<String, DocxTableStyleDef>,
+        defaultParagraphStyleId: String?,
         numberingMap: DocxNumberingDef,
-        mediaDir: File?
+        mediaDir: File?,
+        mediaPipeline: DocxMetafileAndMediaPipeline?
     ): List<RichBlock> {
         val doc = parseDom(xmlBytes)
         val body = findFirstChild(doc.documentElement, "w:body")
@@ -99,10 +127,13 @@ class DocxService {
         val marginRightPt = (pgMarEl?.getAttribute("w:right")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
         val printableWidthPt = (pageWidthPt - marginLeftPt - marginRightPt).coerceAtLeast(240f)
 
-        val ctx = DocxHtmlRenderContext(
+        val ctx = DocxRenderContext(
+            entries = entries,
             relsMap = relsMap,
+            theme = theme,
             stylesMap = stylesMap,
             tableStylesMap = tableStylesMap,
+            defaultParagraphStyleId = defaultParagraphStyleId,
             numberingMap = numberingMap
         )
         val blocks = mutableListOf<RichBlock>()
@@ -113,7 +144,7 @@ class DocxService {
                 val row = mutableListOf<String>()
                 for (tc in findDirectChildren(tr, "w:tc")) {
                     val cellText = findDirectChildren(tc, "w:p").joinToString(" ") { pEl ->
-                        collectParagraphText(pEl).trim()
+                        DocxFieldAndTextRenderer.collectParagraphText(pEl).trim()
                     }.trim()
                     row.add(cellText)
                 }
@@ -164,9 +195,9 @@ class DocxService {
                         var pBold = baseStyle.bold ?: false
                         var pItalic = baseStyle.italic ?: false
                         var pUnderline = baseStyle.underline ?: false
-                        var pStrike = false
+                        var pStrike = baseStyle.strike ?: false
                         var pColorHex = baseStyle.colorHex ?: "#1F1A17"
-                        var pFontFamily = mapCssFontToFamilyName(baseStyle.fontFamilyCss)
+                        var pFontFamily = mapCssFontToFamilyName(baseStyle.rawFontName ?: baseStyle.fontFamilyCss)
                         var pFontSizeSp = baseStyle.fontSizePt?.roundToInt() ?: 16
                         var pHighlightHex: String? = null
                         var pLinkUrl: String? = null
@@ -191,18 +222,19 @@ class DocxService {
                                     val v = st.getAttribute("w:val")
                                     if (v != "0" && !v.equals("false", true)) pStrike = true
                                 }
-                                findFirstChild(rp, "w:color")?.getAttribute("w:val")?.let(::normalizeHexColor)?.let {
+                                DocxThemeAndStyleResolver.resolveColorElement(findFirstChild(rp, "w:color"), theme)?.let {
                                     pColorHex = it
                                 }
                                 findFirstChild(rp, "w:sz")?.getAttribute("w:val")?.toFloatOrNull()?.div(2f)?.roundToInt()?.let {
                                     pFontSizeSp = it.coerceIn(10, 36)
                                 }
                                 findFirstChild(rp, "w:rFonts")?.let { rf ->
-                                    val ascii = rf.getAttribute("w:ascii").ifBlank { rf.getAttribute("w:hAnsi") }
-                                    if (ascii.isNotBlank()) pFontFamily = mapWordFontToFamilyName(ascii)
+                                    val fontName = DocxThemeAndStyleResolver.resolveFontName(rf, theme)
+                                    if (!fontName.isNullOrBlank()) pFontFamily = mapWordFontToFamilyName(fontName)
                                 }
-                                val hl = findFirstChild(rp, "w:highlight")?.getAttribute("w:val")?.let(::highlightNameToHex)
-                                    ?: findFirstChild(rp, "w:shd")?.getAttribute("w:fill")?.let(::normalizeHexColor)
+                                val hl = findFirstChild(rp, "w:highlight")?.getAttribute("w:val")
+                                    ?.let(DocxDomUtils::highlightNameToHex)
+                                    ?: DocxThemeAndStyleResolver.resolveShadingFill(findFirstChild(rp, "w:shd"), theme)
                                 if (hl != null) pHighlightHex = hl
                             }
 
@@ -211,6 +243,19 @@ class DocxService {
                                 val rc = rChildren.item(j) as? Element ?: continue
                                 when (rc.tagName) {
                                     "w:t", "w:delText" -> textSb.append(rc.textContent.orEmpty())
+                                    "w:sym" -> {
+                                        val hex = rc.getAttribute("w:char")
+                                        val font = rc.getAttribute("w:font")
+                                        val code = hex.toIntOrNull(16)
+                                        if (code != null) {
+                                            val mapped = if (font.isNotBlank()) {
+                                                MetafileRenderer.decodeSymbolString((code and 0xFF).toChar().toString(), font, 2)
+                                            } else {
+                                                code.toChar().toString()
+                                            }
+                                            textSb.append(mapped)
+                                        }
+                                    }
                                     "w:br" -> if (rc.getAttribute("w:type") != "page") textSb.append("\n")
                                     "w:tab" -> textSb.append("    ")
                                     "w:drawing", "mc:AlternateContent" -> {
@@ -222,7 +267,8 @@ class DocxService {
                                         val rId = blip?.getAttribute("r:embed")?.ifBlank { blip.getAttribute("r:link") }
                                         val rel = rId?.let { relsMap[it] }
                                         if (rel != null && !rel.isExternal && mediaDir != null) {
-                                            val imgFile = File(mediaDir, rel.target)
+                                            val resolvedRel = mediaPipeline?.resolveTarget(rel.target)?.relativeUrl ?: rel.target
+                                            val imgFile = File(mediaDir, resolvedRel.removePrefix("word/"))
                                             if (imgFile.exists()) {
                                                 val cxPt = findFirstDescendant(drawing, "wp:extent")
                                                     ?.getAttribute("cx")?.toDoubleOrNull()?.div(12700.0)?.toFloat()
@@ -249,7 +295,8 @@ class DocxService {
                                         val rId = imageData?.getAttribute("r:id")?.ifBlank { imageData.getAttribute("o:relid") }
                                         val rel = rId?.let { relsMap[it] }
                                         if (rel != null && !rel.isExternal && mediaDir != null) {
-                                            val imgFile = File(mediaDir, rel.target)
+                                            val resolvedRel = mediaPipeline?.resolveTarget(rel.target)?.relativeUrl ?: rel.target
+                                            val imgFile = File(mediaDir, resolvedRel.removePrefix("word/"))
                                             if (imgFile.exists()) {
                                                 extractedImages.add(
                                                     RichBlock(
@@ -272,7 +319,7 @@ class DocxService {
                             when (pc.tagName) {
                                 "w:r" -> processRunElement(pc)
                                 "m:oMath", "m:oMathPara" -> {
-                                    val eqText = extractOmmlPlainText(pc).trim()
+                                    val eqText = DocxOmmlRenderer.extractOmmlPlainText(pc).trim()
                                     if (eqText.isNotEmpty()) {
                                         if (textSb.isNotEmpty() && !textSb.last().isWhitespace()) textSb.append(' ')
                                         textSb.append(eqText)
@@ -286,7 +333,7 @@ class DocxService {
                                             when (cc.tagName) {
                                                 "w:r" -> processRunElement(cc)
                                                 "m:oMath", "m:oMathPara" -> {
-                                                    val eqText = extractOmmlPlainText(cc).trim()
+                                                    val eqText = DocxOmmlRenderer.extractOmmlPlainText(cc).trim()
                                                     if (eqText.isNotEmpty()) {
                                                         if (textSb.isNotEmpty() && !textSb.last().isWhitespace()) textSb.append(' ')
                                                         textSb.append(eqText)
@@ -365,29 +412,6 @@ class DocxService {
 
         visitBodyNode(body)
         return if (blocks.isEmpty()) listOf(RichBlock(text = "")) else blocks
-    }
-
-    private fun collectParagraphText(p: Element): String {
-        val sb = StringBuilder()
-        fun walk(node: Element) {
-            val children = node.childNodes
-            for (i in 0 until children.length) {
-                val c = children.item(i) as? Element ?: continue
-                when (c.tagName) {
-                    "w:t", "w:delText" -> sb.append(c.textContent.orEmpty())
-                    "m:oMath", "m:oMathPara" -> {
-                        val eq = extractOmmlPlainText(c).trim()
-                        if (eq.isNotEmpty()) {
-                            if (sb.isNotEmpty() && !sb.last().isWhitespace()) sb.append(' ')
-                            sb.append(eq)
-                        }
-                    }
-                    else -> walk(c)
-                }
-            }
-        }
-        walk(p)
-        return sb.toString()
     }
 
     suspend fun writeDocx(blocks: List<RichBlock>, outputFile: File): File = withContext(Dispatchers.IO) {
@@ -807,103 +831,104 @@ class DocxService {
         fitLandscape: Boolean = false,
         editable: Boolean = false
     ): DocxRenderedHtml = withContext(Dispatchers.IO) {
-        val entries = mutableMapOf<String, ByteArray>()
-        ZipInputStream(FileInputStream(file)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    entries[entry.name] = zis.readBytes()
-                }
-                entry = zis.nextEntry
-            }
-        }
-
-        val docXml = entries["word/document.xml"]
+        val entries = loadZipEntries(file)
+        val docXml = findEntry(entries, "word/document.xml")
             ?: throw IllegalStateException("Invalid DOCX: missing word/document.xml")
 
         if (mediaDir.exists()) mediaDir.deleteRecursively()
         mediaDir.mkdirs()
-        for ((name, bytes) in entries) {
-            if (name.startsWith("word/media/", ignoreCase = true)) {
-                val relPath = name.removePrefix("word/")
-                val outFile = File(mediaDir, relPath)
-                outFile.parentFile?.mkdirs()
-                outFile.writeBytes(bytes)
-            }
-        }
 
-        val relsMap = parseRelationships(entries["word/_rels/document.xml.rels"])
-        val parsedStyles = parseStylesAndTables(entries["word/styles.xml"])
-        val numberingMap = parseNumbering(entries["word/numbering.xml"])
+        val mediaPipeline = DocxMetafileAndMediaPipeline(mediaDir).apply {
+            prepareAllMedia(entries)
+        }
+        val theme = DocxThemeAndStyleResolver.parseTheme(entries)
+        val embeddedFonts = DocxThemeAndStyleResolver.extractEmbeddedFonts(entries, mediaDir)
+        val bundledAndEmbeddedCss = DocxThemeAndStyleResolver.buildBundledAndEmbeddedFontCss(embeddedFonts)
+
+        val relsMap = parseRelationships(findEntry(entries, "word/_rels/document.xml.rels"))
+        val parsedStyles = DocxThemeAndStyleResolver.parseStylesAndTables(
+            findEntry(entries, "word/styles.xml"),
+            theme
+        )
+        val numberingMap = DocxThemeAndStyleResolver.parseNumbering(
+            findEntry(entries, "word/numbering.xml"),
+            theme
+        )
+        val footnotesMap = parseNotesMap(findEntry(entries, "word/footnotes.xml"), "w:footnote")
+        val endnotesMap = parseNotesMap(findEntry(entries, "word/endnotes.xml"), "w:endnote")
+        val (docTitle, docAuthor) = parseCoreProperties(findEntry(entries, "docProps/core.xml"))
+        val evenAndOddHeaders = parseEvenAndOddHeaders(findEntry(entries, "word/settings.xml"))
 
         val doc = parseDom(docXml)
         val body = findFirstChild(doc.documentElement, "w:body")
             ?: return@withContext renderBlocksToHtmlDocument(readDocx(file, mediaDir), fitLandscape, editable)
 
-        val sectPr = findLastChild(body, "w:sectPr")
-        val pgSzEl = sectPr?.let { findFirstChild(it, "w:pgSz") }
-        val pgMarEl = sectPr?.let { findFirstChild(it, "w:pgMar") }
+        val firstSectPr = findLastChild(body, "w:sectPr")
+        val initGeom = DocxPageLayoutEngine.parseSectionGeometry(firstSectPr)
 
-        val pageWidthPt = (pgSzEl?.getAttribute("w:w")?.toFloatOrNull()?.div(20f) ?: 595f).coerceIn(360f, 1200f)
-        val pageHeightPt = (pgSzEl?.getAttribute("w:h")?.toFloatOrNull()?.div(20f) ?: 842f).coerceIn(400f, 1600f)
-        val marginTopPt = (pgMarEl?.getAttribute("w:top")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
-        val marginRightPt = (pgMarEl?.getAttribute("w:right")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
-        val marginBottomPt = (pgMarEl?.getAttribute("w:bottom")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
-        val marginLeftPt = (pgMarEl?.getAttribute("w:left")?.toFloatOrNull()?.div(20f) ?: 54f).coerceIn(0f, 120f)
-
-        val ctx = DocxHtmlRenderContext(
+        val baseCtx = DocxRenderContext(
+            entries = entries,
             relsMap = relsMap,
+            theme = theme,
             stylesMap = parsedStyles.textStyles,
             tableStylesMap = parsedStyles.tableStyles,
+            defaultParagraphStyleId = parsedStyles.defaultParagraphStyleId,
+            defaultTableStyleId = parsedStyles.defaultTableStyleId,
             numberingMap = numberingMap,
+            mediaPipeline = mediaPipeline,
             nodeIndex = DocxOoxmlEditor.indexBodyElements(body),
             editable = editable,
-            pageWidthPt = pageWidthPt,
-            pageHeightPt = pageHeightPt,
-            marginTopPt = marginTopPt,
-            marginRightPt = marginRightPt,
-            marginBottomPt = marginBottomPt,
-            marginLeftPt = marginLeftPt
+            pageWidthPt = initGeom.pageWidthPt,
+            pageHeightPt = initGeom.pageHeightPt,
+            marginTopPt = initGeom.marginTopPt,
+            marginRightPt = initGeom.marginRightPt,
+            marginBottomPt = initGeom.marginBottomPt,
+            marginLeftPt = initGeom.marginLeftPt,
+            headerDistPt = initGeom.headerDistPt,
+            footerDistPt = initGeom.footerDistPt,
+            gutterPt = initGeom.gutterPt,
+            docTitle = docTitle,
+            docAuthor = docAuthor,
+            docFileName = file.name,
+            footnotesMap = footnotesMap,
+            endnotesMap = endnotesMap
         )
 
-        val pageBodies = renderBodyPages(body, ctx)
-        val totalPages = pageBodies.size.coerceAtLeast(1)
-        val (pageHeaders, pageFooters) = if (!fitLandscape) {
-            renderHeadersAndFootersForPages(
-                sectPr = sectPr,
+        val pages = DocxPageLayoutEngine.renderBodyPagedWithSections(
+            body = body,
+            baseCtx = baseCtx,
+            fitLandscape = fitLandscape
+        ) { sectGeom, globalPageNum, fieldPageNum, _, hdrFtrCtx ->
+            resolveHeaderAndFooterHtml(
+                sectGeom = sectGeom,
+                globalPageNum = globalPageNum,
+                fieldPageNum = fieldPageNum,
+                evenAndOddHeaders = evenAndOddHeaders,
                 entries = entries,
-                relsMap = relsMap,
-                ctx = ctx,
-                totalPages = totalPages
+                docRelsMap = relsMap,
+                hdrFtrCtx = hdrFtrCtx
             )
-        } else {
-            emptyList<String>() to emptyList<String>()
         }
 
-        val html = buildPagedDocumentHtml(
-            pageBodies = pageBodies,
-            pageWidthPt = pageWidthPt,
-            pageHeightPt = pageHeightPt,
-            marginTopPt = marginTopPt,
-            marginRightPt = marginRightPt,
-            marginBottomPt = marginBottomPt,
-            marginLeftPt = marginLeftPt,
-            defaultFontPt = ctx.defaultFontPt,
-            defaultColorHex = ctx.defaultColorHex,
-            defaultFontFamilyCss = ctx.defaultFontCss,
+        val html = DocxPageLayoutEngine.buildPagedHtmlDocument(
+            pages = pages,
+            defaultFontPt = baseCtx.defaultFontPt,
+            defaultColorHex = baseCtx.defaultColorHex,
+            defaultFontFamilyCss = baseCtx.defaultFontCss,
+            bundledAndEmbeddedFontCss = bundledAndEmbeddedCss,
             fitLandscape = fitLandscape,
             editable = editable,
-            pageHeaders = pageHeaders,
-            pageFooters = pageFooters
+            editorScriptProvider = ::buildWysiwygEditorScript
         )
 
-        val pageWidthPx = (pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
+        val firstPageGeom = pages.firstOrNull()?.geometry ?: initGeom
+        val pageWidthPx = (firstPageGeom.pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
         DocxRenderedHtml(
             html = html,
             baseUrl = "file://${mediaDir.absolutePath}/",
-            pageWidthPt = pageWidthPt,
-            pageHeightPt = pageHeightPt,
-            pageCount = totalPages,
+            pageWidthPt = firstPageGeom.pageWidthPt,
+            pageHeightPt = firstPageGeom.pageHeightPt,
+            pageCount = pages.size.coerceAtLeast(1),
             viewportCssWidthPx = if (fitLandscape) 0 else pageWidthPx + 24
         )
     }
@@ -974,19 +999,20 @@ class DocxService {
                 }
             }
         }
-        val html = buildPagedDocumentHtml(
-            pageBodies = listOf(bodyHtml),
-            pageWidthPt = 595f,
-            pageHeightPt = 842f,
-            marginTopPt = 54f,
-            marginRightPt = 54f,
-            marginBottomPt = 54f,
-            marginLeftPt = 54f,
+        val html = DocxPageLayoutEngine.buildPagedHtmlDocument(
+            pages = listOf(
+                DocxRenderedPage(
+                    htmlBody = bodyHtml,
+                    geometry = DocxSectionGeometry(pageWidthPt = 595f, pageHeightPt = 842f)
+                )
+            ),
             defaultFontPt = 11f,
             defaultColorHex = "#1F1A17",
             defaultFontFamilyCss = "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,sans-serif",
+            bundledAndEmbeddedFontCss = DocxThemeAndStyleResolver.buildBundledAndEmbeddedFontCss(emptyList()),
             fitLandscape = fitLandscape,
-            editable = editable
+            editable = editable,
+            editorScriptProvider = ::buildWysiwygEditorScript
         )
         val pageWidthPx = (595f * 96f / 72f).roundToInt().coerceAtLeast(480)
         return DocxRenderedHtml(
@@ -999,312 +1025,106 @@ class DocxService {
         )
     }
 
-    private fun buildPagedDocumentHtml(
-        pageBodies: List<String>,
-        pageWidthPt: Float,
-        pageHeightPt: Float,
-        marginTopPt: Float,
-        marginRightPt: Float,
-        marginBottomPt: Float,
-        marginLeftPt: Float,
-        defaultFontPt: Float,
-        defaultColorHex: String,
-        defaultFontFamilyCss: String,
-        fitLandscape: Boolean,
-        editable: Boolean = false,
-        pageHeaders: List<String> = emptyList(),
-        pageFooters: List<String> = emptyList()
-    ): String {
-        val pageWidthPx = (pageWidthPt * 96f / 72f).roundToInt().coerceAtLeast(480)
-        val pageHeightPx = (pageHeightPt * 96f / 72f).roundToInt().coerceAtLeast(640)
-        val viewportWidthPx = pageWidthPx + 24
-        val viewportMeta = if (fitLandscape) {
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes\"/>"
-        } else {
-            "<meta name=\"viewport\" content=\"width=$viewportWidthPx, minimum-scale=0.2, maximum-scale=5.0, user-scalable=yes\"/>"
-        }
-        val pageSizeCss = if (fitLandscape) {
-            "width:100%;max-width:100%;min-height:auto;"
-        } else {
-            "width:${pageWidthPx}px;min-height:${pageHeightPx}px;"
-        }
-        val resolvedPagePaddingCss = if (fitLandscape) {
-            "16pt 14pt"
-        } else {
-            "${marginTopPt}pt ${marginRightPt}pt ${marginBottomPt}pt ${marginLeftPt}pt"
-        }
-        val showCornerMarks = !fitLandscape &&
-            marginTopPt >= 14f && marginRightPt >= 14f && marginBottomPt >= 14f && marginLeftPt >= 14f
-        val armPt = 18f
-        val tlTop = (marginTopPt - armPt).coerceAtLeast(4f)
-        val tlLeft = (marginLeftPt - armPt).coerceAtLeast(4f)
-        val trRight = (marginRightPt - armPt).coerceAtLeast(4f)
-        val blBottom = (marginBottomPt - armPt).coerceAtLeast(4f)
-        val headerTopPt = (marginTopPt * 0.35f).coerceIn(6f, (marginTopPt - 10f).coerceAtLeast(6f))
-        val footerBottomPt = (marginBottomPt * 0.35f).coerceIn(6f, (marginBottomPt - 10f).coerceAtLeast(6f))
+    private fun resolveHeaderAndFooterHtml(
+        sectGeom: DocxSectionGeometry,
+        globalPageNum: Int,
+        fieldPageNum: Int,
+        evenAndOddHeaders: Boolean,
+        entries: Map<String, ByteArray>,
+        docRelsMap: Map<String, DocxRelInfo>,
+        hdrFtrCtx: DocxRenderContext
+    ): Pair<String, String> {
+        val sectPr = sectGeom.sectPr ?: return "" to ""
+        val wantFirst = sectGeom.titlePg &&
+            (globalPageNum == 1 || (sectGeom.pgNumStart != null && fieldPageNum == sectGeom.pgNumStart))
+        val wantEven = !wantFirst && evenAndOddHeaders && (fieldPageNum % 2 == 0)
 
-        return buildString {
-            append("<!DOCTYPE html><html><head><meta charset=\"UTF-8\">")
-            append(viewportMeta)
-            append("<style>")
-            append("*{box-sizing:border-box;}")
-            append("html,body{margin:0;padding:0;background:transparent;font-family:$defaultFontFamilyCss;-webkit-text-size-adjust:100%;}")
-            append(".page-wrap{padding:14px 12px 24px 12px;display:flex;flex-direction:column;align-items:center;gap:16px;}")
-            append(".docx-page{position:relative;$pageSizeCss;background:#FFFFFF;color:#1F1A17;")
-            append("padding:$resolvedPagePaddingCss;")
-            append("border:1px solid #BDBDBD;border-radius:2px;box-shadow:0 6px 24px rgba(0,0,0,0.24);overflow-wrap:break-word;}")
-            if (showCornerMarks) {
-                append(".crop-mark{position:absolute;width:${armPt}pt;height:${armPt}pt;pointer-events:none;}")
-                append(".crop-tl{top:${tlTop}pt;left:${tlLeft}pt;border-right:1.2px solid #C8C8C8;border-bottom:1.2px solid #C8C8C8;}")
-                append(".crop-tr{top:${tlTop}pt;right:${trRight}pt;border-left:1.2px solid #C8C8C8;border-bottom:1.2px solid #C8C8C8;}")
-                append(".crop-bl{bottom:${blBottom}pt;left:${tlLeft}pt;border-right:1.2px solid #C8C8C8;border-top:1.2px solid #C8C8C8;}")
-                append(".crop-br{bottom:${blBottom}pt;right:${trRight}pt;border-left:1.2px solid #C8C8C8;border-top:1.2px solid #C8C8C8;}")
-            }
-            append(".docx-header{position:absolute;top:${headerTopPt}pt;left:${marginLeftPt}pt;right:${marginRightPt}pt;pointer-events:none;font-size:9.5pt;color:#444;}")
-            append(".docx-footer{position:absolute;bottom:${footerBottomPt}pt;left:${marginLeftPt}pt;right:${marginRightPt}pt;pointer-events:none;font-size:9.5pt;color:#444;}")
-            append("p{margin:0 0 4pt 0;line-height:1.35;font-size:${defaultFontPt}pt;color:$defaultColorHex;}")
-            append("table{border-collapse:collapse;width:100%;table-layout:fixed;margin:0;clear:both;}")
-            append("td{vertical-align:top;overflow-wrap:break-word;word-break:normal;}")
-            append("td p:last-child{margin-bottom:0;}")
-            append(".li-row{display:flex;align-items:flex-start;margin:0 0 2.5pt 0;line-height:1.35;}")
-            append(".li-marker{flex:0 0 auto;min-width:14pt;display:inline-block;user-select:none;}")
-            append(".li-body{flex:1 1 auto;min-width:0;}")
-            append("a{color:#1B5E9E;text-decoration:underline;}")
-            append("img{max-width:100%;height:auto;vertical-align:middle;}")
-            append(".omml-math{display:inline-flex;align-items:center;vertical-align:middle;flex-wrap:wrap;gap:1pt;font-family:'Times New Roman',Georgia,serif;line-height:1.18;margin:0 2pt;}")
-            append(".omml-para{display:inline-flex;align-items:center;vertical-align:middle;}")
-            append(".omml-frac{display:inline-flex;flex-direction:column;align-items:center;vertical-align:middle;margin:0 2pt;font-size:0.92em;line-height:1.08;}")
-            append(".omml-num{padding:0 3pt 1pt 3pt;border-bottom:1px solid currentColor;text-align:center;}")
-            append(".omml-den{padding:1pt 3pt 0 3pt;text-align:center;}")
-            append(".omml-rad{display:inline-flex;align-items:stretch;vertical-align:middle;margin:0 1.5pt;}")
-            append(".omml-rad-deg{font-size:0.65em;align-self:flex-start;margin-right:-1pt;}")
-            append(".omml-rad-sign{font-size:1.1em;line-height:1;padding-top:1pt;}")
-            append(".omml-rad-body{border-top:1px solid currentColor;padding:1pt 2pt 0 2pt;display:inline-flex;align-items:center;}")
-            append(".omml-delim{display:inline-flex;align-items:center;vertical-align:middle;}")
-            append(".omml-delim-chr{font-size:1.25em;line-height:1;padding:0 1pt;}")
-            append(".omml-matrix{display:inline-table;border-collapse:collapse;vertical-align:middle;width:auto !important;margin:0 2pt;}")
-            append(".omml-matrix td{padding:1pt 4pt;text-align:center;vertical-align:middle;border:none;}")
-            append(".omml-eqarr{display:inline-flex;flex-direction:column;align-items:flex-start;vertical-align:middle;gap:1pt;padding:1pt 2pt;}")
-            append(".omml-subsup{display:inline-flex;flex-direction:column;vertical-align:middle;font-size:0.72em;line-height:1;margin-left:1pt;}")
-            append(".omml-lim{display:inline-flex;flex-direction:column;align-items:center;vertical-align:middle;line-height:1.05;margin:0 1.5pt;}")
-            append(".omml-bar-top{border-top:1px solid currentColor;padding-top:1pt;}")
-            append(".omml-bar-bot{border-bottom:1px solid currentColor;padding-bottom:1pt;}")
-            append(".omml-box{border:1px solid currentColor;padding:1pt 3pt;margin:0 1pt;}")
-            append("sup,sub{font-size:0.74em;line-height:0;}")
-            if (editable) {
-                append("[data-p-id]{cursor:text;min-height:1.2em;outline:none;transition:background-color 120ms ease;}")
-                append("[data-p-id]:focus{box-shadow:inset 2.5px 0 0 #C4501B;background-color:rgba(196,80,27,0.03);border-radius:2px;}")
-            }
-            append("</style></head><body><div class=\"page-wrap\">")
-            val effectivePages = pageBodies.ifEmpty { listOf("") }
-            for ((idx, pageContent) in effectivePages.withIndex()) {
-                append("<div class=\"docx-page\" data-page-index=\"$idx\">")
-                if (showCornerMarks) {
-                    append("<div class=\"crop-mark crop-tl\"></div>")
-                    append("<div class=\"crop-mark crop-tr\"></div>")
-                    append("<div class=\"crop-mark crop-bl\"></div>")
-                    append("<div class=\"crop-mark crop-br\"></div>")
+        fun renderPart(refTag: String): String {
+            val refs = findDirectChildren(sectPr, refTag)
+            if (refs.isEmpty()) return ""
+            val chosenRef = when {
+                wantFirst -> refs.firstOrNull { it.getAttribute("w:type").equals("first", true) }
+                    ?: refs.firstOrNull {
+                        it.getAttribute("w:type").isBlank() || it.getAttribute("w:type").equals("default", true)
+                    }
+                wantEven -> refs.firstOrNull { it.getAttribute("w:type").equals("even", true) }
+                    ?: refs.firstOrNull {
+                        it.getAttribute("w:type").isBlank() || it.getAttribute("w:type").equals("default", true)
+                    }
+                else -> refs.firstOrNull {
+                    it.getAttribute("w:type").isBlank() || it.getAttribute("w:type").equals("default", true)
+                } ?: refs.firstOrNull()
+            } ?: return ""
+
+            val rId = chosenRef.getAttribute("r:id")
+            val target = docRelsMap[rId]?.target?.removePrefix("/") ?: return ""
+            val partPath = if (target.startsWith("word/", true)) target else "word/$target"
+            val partBytes = findEntry(entries, partPath) ?: return ""
+            val fileName = partPath.substringAfterLast('/')
+            val partRelsPath = "word/_rels/$fileName.rels"
+            val partRels = parseRelationships(findEntry(entries, partRelsPath))
+            val partCtx = hdrFtrCtx.copy(relsMap = docRelsMap + partRels)
+
+            val root = runCatching { parseDom(partBytes).documentElement }.getOrNull() ?: return ""
+            fun renderPartNodes(container: Element): String {
+                val sb = StringBuilder()
+                val list = container.childNodes
+                for (i in 0 until list.length) {
+                    val el = list.item(i) as? Element ?: continue
+                    when (el.tagName) {
+                        "w:p" -> sb.append(DocxFieldAndTextRenderer.renderParagraph(el, partCtx))
+                        "w:tbl" -> sb.append(
+                            DocxTableLayoutEngine.renderTable(el, partCtx) { cellEl, cellCtx, ov ->
+                                val csb = StringBuilder()
+                                val cKids = cellEl.childNodes
+                                for (k in 0 until cKids.length) {
+                                    val ck = cKids.item(k) as? Element ?: continue
+                                    if (ck.tagName == "w:p") {
+                                        csb.append(DocxFieldAndTextRenderer.renderParagraph(ck, cellCtx, cellOverride = ov))
+                                    } else if (ck.tagName == "w:tbl") {
+                                        csb.append(
+                                            DocxTableLayoutEngine.renderTable(ck, cellCtx) { innerEl, innerCtx, innerOv ->
+                                                findDirectChildren(innerEl, "w:p").joinToString("") { p ->
+                                                    DocxFieldAndTextRenderer.renderParagraph(p, innerCtx, cellOverride = innerOv)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                                csb.toString()
+                            }
+                        )
+                        "w:sdt" -> findFirstChild(el, "w:sdtContent")?.let { sb.append(renderPartNodes(it)) }
+                    }
                 }
-                val hdr = pageHeaders.getOrNull(idx)
-                if (!hdr.isNullOrBlank()) {
-                    append("<div class=\"docx-header\">$hdr</div>")
+                return sb.toString()
+            }
+
+            val html = renderPartNodes(root)
+            val stripped = html.replace(Regex("<[^>]*>"), "").replace("&nbsp;", " ").trim()
+            return if (stripped.isNotBlank() || html.contains("<img") || html.contains("<svg")) html else ""
+        }
+
+        return renderPart("w:headerReference") to renderPart("w:footerReference")
+    }
+
+    private fun loadZipEntries(file: File): Map<String, ByteArray> {
+        val entries = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(FileInputStream(file)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    entries[entry.name] = zis.readBytes()
                 }
-                append(pageContent)
-                val ftr = pageFooters.getOrNull(idx)
-                if (!ftr.isNullOrBlank()) {
-                    append("<div class=\"docx-footer\">$ftr</div>")
-                }
-                append("</div>")
+                entry = zis.nextEntry
             }
-            append("</div>")
-            if (editable) {
-                append(buildWysiwygEditorScript(defaultFontPt, defaultColorHex))
-            }
-            append("</body></html>")
         }
+        return entries
     }
 
-    private data class DocxRel(val target: String, val isExternal: Boolean)
-
-    private data class DocxStyleDef(
-        val basedOn: String? = null,
-        val fontSizePt: Float? = null,
-        val colorHex: String? = null,
-        val fontFamilyCss: String? = null,
-        val bold: Boolean? = null,
-        val italic: Boolean? = null,
-        val underline: Boolean? = null,
-        val align: String? = null,
-        val spaceBeforePt: Float? = null,
-        val spaceAfterPt: Float? = null,
-        val bottomBorderCss: String? = null,
-        val bgHex: String? = null
-    )
-
-    private data class DocxTableBorderSet(
-        val top: String? = null,
-        val bottom: String? = null,
-        val left: String? = null,
-        val right: String? = null,
-        val insideH: String? = null,
-        val insideV: String? = null
-    ) {
-        fun mergeOver(base: DocxTableBorderSet): DocxTableBorderSet = DocxTableBorderSet(
-            top = top ?: base.top,
-            bottom = bottom ?: base.bottom,
-            left = left ?: base.left,
-            right = right ?: base.right,
-            insideH = insideH ?: base.insideH,
-            insideV = insideV ?: base.insideV
-        )
-
-        fun hasAnyVisibleBorder(): Boolean = listOf(top, bottom, left, right, insideH, insideV)
-            .any { it != null && it != "none" }
-    }
-
-    private data class DocxTableStyleDef(
-        val basedOn: String? = null,
-        val borders: DocxTableBorderSet = DocxTableBorderSet(),
-        val cellMarTopPt: Float? = null,
-        val cellMarRightPt: Float? = null,
-        val cellMarBottomPt: Float? = null,
-        val cellMarLeftPt: Float? = null,
-        val tblBgHex: String? = null,
-        val tcBgHex: String? = null,
-        val firstRowBgHex: String? = null,
-        val firstRowBold: Boolean? = null,
-        val firstRowColorHex: String? = null,
-        val firstRowBorders: DocxTableBorderSet = DocxTableBorderSet()
-    )
-
-    private data class ParsedStylesResult(
-        val textStyles: Map<String, DocxStyleDef>,
-        val tableStyles: Map<String, DocxTableStyleDef>
-    )
-
-    private data class DocxNumberingDef(
-        val abstractNums: Map<String, Map<Int, String>> = emptyMap(), // abstractId -> (ilvl -> numFmt)
-        val numToAbstract: Map<String, String> = emptyMap()
-    ) {
-        fun isBullet(numId: String, ilvl: Int): Boolean {
-            val absId = numToAbstract[numId] ?: return true
-            val fmt = abstractNums[absId]?.get(ilvl) ?: abstractNums[absId]?.get(0) ?: "bullet"
-            return fmt == "bullet"
-        }
-    }
-
-    private data class DocxHtmlRenderContext(
-        val relsMap: Map<String, DocxRel>,
-        val stylesMap: Map<String, DocxStyleDef>,
-        val tableStylesMap: Map<String, DocxTableStyleDef> = emptyMap(),
-        val numberingMap: DocxNumberingDef,
-        val listCounters: MutableMap<String, Int> = mutableMapOf(),
-        val nodeIndex: OoxmlBodyIndex? = null,
-        val editable: Boolean = false,
-        val pageWidthPt: Float = 595f,
-        val pageHeightPt: Float = 842f,
-        val marginTopPt: Float = 54f,
-        val marginRightPt: Float = 54f,
-        val marginBottomPt: Float = 54f,
-        val marginLeftPt: Float = 54f,
-        val suppressEditIds: Boolean = false,
-        val pageNumberOneBased: Int = 1,
-        val totalPagesForField: Int = 1
-    ) {
-        val defaultFontPt: Float = stylesMap["__docDefault__"]?.fontSizePt ?: 11f
-        val defaultColorHex: String = stylesMap["__docDefault__"]?.colorHex ?: "#1F1A17"
-        val defaultFontCss: String = stylesMap["__docDefault__"]?.fontFamilyCss
-            ?: "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif"
-        val printableWidthPt: Float = (pageWidthPt - marginLeftPt - marginRightPt).coerceAtLeast(220f)
-        val printableHeightPt: Float = (pageHeightPt - marginTopPt - marginBottomPt).coerceAtLeast(260f)
-
-        fun resolveStyle(styleId: String?): DocxStyleDef {
-            if (styleId.isNullOrBlank()) return stylesMap["__docDefault__"] ?: DocxStyleDef()
-            val chain = mutableListOf<DocxStyleDef>()
-            var curId: String? = styleId
-            val seen = mutableSetOf<String>()
-            while (curId != null && curId.isNotBlank() && seen.add(curId)) {
-                val st = stylesMap[curId] ?: break
-                chain.add(st)
-                curId = st.basedOn
-            }
-            stylesMap["__docDefault__"]?.let { chain.add(it) }
-            var merged = DocxStyleDef()
-            for (s in chain.asReversed()) {
-                merged = DocxStyleDef(
-                    fontSizePt = s.fontSizePt ?: merged.fontSizePt,
-                    colorHex = s.colorHex ?: merged.colorHex,
-                    fontFamilyCss = s.fontFamilyCss ?: merged.fontFamilyCss,
-                    bold = s.bold ?: merged.bold,
-                    italic = s.italic ?: merged.italic,
-                    underline = s.underline ?: merged.underline,
-                    align = s.align ?: merged.align,
-                    spaceBeforePt = s.spaceBeforePt ?: merged.spaceBeforePt,
-                    spaceAfterPt = s.spaceAfterPt ?: merged.spaceAfterPt,
-                    bottomBorderCss = s.bottomBorderCss ?: merged.bottomBorderCss,
-                    bgHex = s.bgHex ?: merged.bgHex
-                )
-            }
-            return merged
-        }
-
-        fun resolveTableStyle(styleId: String?): DocxTableStyleDef {
-            if (styleId.isNullOrBlank()) return DocxTableStyleDef()
-            val chain = mutableListOf<DocxTableStyleDef>()
-            var curId: String? = styleId
-            val seen = mutableSetOf<String>()
-            while (curId != null && curId.isNotBlank() && seen.add(curId)) {
-                val st = tableStylesMap[curId] ?: break
-                chain.add(st)
-                curId = st.basedOn
-            }
-            var merged = DocxTableStyleDef()
-            for (s in chain.asReversed()) {
-                merged = DocxTableStyleDef(
-                    borders = s.borders.mergeOver(merged.borders),
-                    cellMarTopPt = s.cellMarTopPt ?: merged.cellMarTopPt,
-                    cellMarRightPt = s.cellMarRightPt ?: merged.cellMarRightPt,
-                    cellMarBottomPt = s.cellMarBottomPt ?: merged.cellMarBottomPt,
-                    cellMarLeftPt = s.cellMarLeftPt ?: merged.cellMarLeftPt,
-                    tblBgHex = s.tblBgHex ?: merged.tblBgHex,
-                    tcBgHex = s.tcBgHex ?: merged.tcBgHex,
-                    firstRowBgHex = s.firstRowBgHex ?: merged.firstRowBgHex,
-                    firstRowBold = s.firstRowBold ?: merged.firstRowBold,
-                    firstRowColorHex = s.firstRowColorHex ?: merged.firstRowColorHex,
-                    firstRowBorders = s.firstRowBorders.mergeOver(merged.firstRowBorders)
-                )
-            }
-            // Built-in OOXML fallback for Grid table styles when styles.xml omits border details
-            val lowerId = styleId.lowercase(Locale.US)
-            if (!merged.borders.hasAnyVisibleBorder() && "grid" in lowerId) {
-                val defGrid = "1.0px solid #333333"
-                merged = merged.copy(
-                    borders = DocxTableBorderSet(
-                        top = merged.borders.top ?: defGrid,
-                        bottom = merged.borders.bottom ?: defGrid,
-                        left = merged.borders.left ?: defGrid,
-                        right = merged.borders.right ?: defGrid,
-                        insideH = merged.borders.insideH ?: defGrid,
-                        insideV = merged.borders.insideV ?: defGrid
-                    )
-                )
-            }
-            return merged
-        }
-    }
-
-    private fun parseDom(xmlBytes: ByteArray): org.w3c.dom.Document {
-        val dbf = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = false
-            isExpandEntityReferences = false
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-        }
-        return dbf.newDocumentBuilder().parse(xmlBytes.inputStream())
-    }
-
-    private fun parseRelationships(xmlBytes: ByteArray?): Map<String, DocxRel> {
+    private fun parseRelationships(xmlBytes: ByteArray?): Map<String, DocxRelInfo> {
         if (xmlBytes == null) return emptyMap()
-        val map = mutableMapOf<String, DocxRel>()
+        val map = mutableMapOf<String, DocxRelInfo>()
         runCatching {
             val doc = parseDom(xmlBytes)
             val nodes = doc.getElementsByTagName("Relationship")
@@ -1312,1487 +1132,51 @@ class DocxService {
                 val el = nodes.item(i) as? Element ?: continue
                 val id = el.getAttribute("Id")
                 val target = el.getAttribute("Target")
-                val external = el.getAttribute("TargetMode").equals("External", ignoreCase = true)
+                val mode = el.getAttribute("TargetMode")
                 if (id.isNotBlank() && target.isNotBlank()) {
-                    val normalized = if (external) target else target.removePrefix("/").removePrefix("word/")
-                    map[id] = DocxRel(target = normalized, isExternal = external)
+                    map[id] = DocxRelInfo(
+                        target = target.removePrefix("../word/").removePrefix("/"),
+                        isExternal = mode.equals("External", ignoreCase = true)
+                    )
                 }
             }
         }
         return map
     }
 
-    private fun parseStylesAndTables(xmlBytes: ByteArray?): ParsedStylesResult {
-        if (xmlBytes == null) return ParsedStylesResult(emptyMap(), emptyMap())
-        val map = mutableMapOf<String, DocxStyleDef>()
-        val tableMap = mutableMapOf<String, DocxTableStyleDef>()
+    private fun parseNotesMap(xmlBytes: ByteArray?, itemTag: String): Map<String, Element> {
+        if (xmlBytes == null) return emptyMap()
+        val map = mutableMapOf<String, Element>()
         runCatching {
-            val doc = parseDom(xmlBytes)
-            val root = doc.documentElement ?: return@runCatching
-            findFirstChild(root, "w:docDefaults")?.let { defs ->
-                val rPr = findFirstChild(defs, "w:rPrDefault")?.let { findFirstChild(it, "w:rPr") }
-                val pPr = findFirstChild(defs, "w:pPrDefault")?.let { findFirstChild(it, "w:pPr") }
-                map["__docDefault__"] = extractStyleDef(basedOn = null, pPr = pPr, rPr = rPr)
-            }
-            val styleNodes = root.childNodes
-            for (i in 0 until styleNodes.length) {
-                val el = styleNodes.item(i) as? Element ?: continue
-                if (el.tagName != "w:style") continue
-                val id = el.getAttribute("w:styleId")
-                if (id.isBlank()) continue
-                val styleType = el.getAttribute("w:type")
-                val basedOn = findFirstChild(el, "w:basedOn")?.getAttribute("w:val")
-                val pPr = findFirstChild(el, "w:pPr")
-                val rPr = findFirstChild(el, "w:rPr")
-                map[id] = extractStyleDef(basedOn, pPr, rPr)
-                if (styleType.equals("table", ignoreCase = true) || findFirstChild(el, "w:tblPr") != null) {
-                    tableMap[id] = extractTableStyleDef(el, basedOn)
-                }
+            val root = parseDom(xmlBytes).documentElement ?: return@runCatching
+            for (el in findDirectChildren(root, itemTag)) {
+                val noteType = el.getAttribute("w:type")
+                if (noteType.equals("separator", true) || noteType.equals("continuationSeparator", true)) continue
+                val id = el.getAttribute("w:id").trim()
+                if (id.isNotBlank()) map[id] = el
             }
         }
-        return ParsedStylesResult(map, tableMap)
+        return map
     }
 
-    private fun parseBordersElement(bordersEl: Element?): DocxTableBorderSet {
-        if (bordersEl == null) return DocxTableBorderSet()
-        return DocxTableBorderSet(
-            top = findFirstChild(bordersEl, "w:top")?.let(::borderToCss),
-            bottom = findFirstChild(bordersEl, "w:bottom")?.let(::borderToCss),
-            left = (findFirstChild(bordersEl, "w:left") ?: findFirstChild(bordersEl, "w:start"))?.let(::borderToCss),
-            right = (findFirstChild(bordersEl, "w:right") ?: findFirstChild(bordersEl, "w:end"))?.let(::borderToCss),
-            insideH = findFirstChild(bordersEl, "w:insideH")?.let(::borderToCss),
-            insideV = findFirstChild(bordersEl, "w:insideV")?.let(::borderToCss)
-        )
+    private fun parseCoreProperties(xmlBytes: ByteArray?): Pair<String, String> {
+        if (xmlBytes == null) return "" to ""
+        return runCatching {
+            val root = parseDom(xmlBytes).documentElement ?: return@runCatching "" to ""
+            val title = findFirstChild(root, "dc:title")?.textContent?.trim().orEmpty()
+            val creator = findFirstChild(root, "dc:creator")?.textContent?.trim().orEmpty()
+            title to creator
+        }.getOrDefault("" to "")
     }
 
-    private fun extractTableStyleDef(styleEl: Element, basedOn: String?): DocxTableStyleDef {
-        val tblPr = findFirstChild(styleEl, "w:tblPr")
-        val tcPr = findFirstChild(styleEl, "w:tcPr")
-        val tblBorders = parseBordersElement(tblPr?.let { findFirstChild(it, "w:tblBorders") })
-        val tcBorders = parseBordersElement(tcPr?.let { findFirstChild(it, "w:tcBorders") })
-        val marEl = tblPr?.let { findFirstChild(it, "w:tblCellMar") }
-            ?: tcPr?.let { findFirstChild(it, "w:tcMar") }
-        val marTop = marEl?.let { findFirstChild(it, "w:top") }?.getAttribute("w:w")?.toFloatOrNull()?.div(20f)
-        val marRight = marEl?.let { findFirstChild(it, "w:right") ?: findFirstChild(it, "w:end") }?.getAttribute("w:w")?.toFloatOrNull()?.div(20f)
-        val marBottom = marEl?.let { findFirstChild(it, "w:bottom") }?.getAttribute("w:w")?.toFloatOrNull()?.div(20f)
-        val marLeft = marEl?.let { findFirstChild(it, "w:left") ?: findFirstChild(it, "w:start") }?.getAttribute("w:w")?.toFloatOrNull()?.div(20f)
-
-        val tblBg = tblPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-        val tcBg = tcPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-
-        var firstRowBg: String? = null
-        var firstRowBold: Boolean? = null
-        var firstRowColor: String? = null
-        var firstRowBorders = DocxTableBorderSet()
-        for (tblStylePr in findDirectChildren(styleEl, "w:tblStylePr")) {
-            if (tblStylePr.getAttribute("w:type").equals("firstRow", ignoreCase = true)) {
-                val frTcPr = findFirstChild(tblStylePr, "w:tcPr")
-                val frRPr = findFirstChild(tblStylePr, "w:rPr")
-                firstRowBg = frTcPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-                firstRowBorders = parseBordersElement(frTcPr?.let { findFirstChild(it, "w:tcBorders") })
-                firstRowBold = frRPr?.let { findFirstChild(it, "w:b") }?.let { b ->
-                    val v = b.getAttribute("w:val"); v != "0" && !v.equals("false", ignoreCase = true)
-                }
-                firstRowColor = frRPr?.let { findFirstChild(it, "w:color") }?.getAttribute("w:val")?.let(::normalizeHexColor)
-            }
-        }
-        return DocxTableStyleDef(
-            basedOn = basedOn,
-            borders = tcBorders.mergeOver(tblBorders),
-            cellMarTopPt = marTop,
-            cellMarRightPt = marRight,
-            cellMarBottomPt = marBottom,
-            cellMarLeftPt = marLeft,
-            tblBgHex = tblBg,
-            tcBgHex = tcBg,
-            firstRowBgHex = firstRowBg,
-            firstRowBold = firstRowBold,
-            firstRowColorHex = firstRowColor,
-            firstRowBorders = firstRowBorders
-        )
-    }
-
-    private fun extractStyleDef(basedOn: String?, pPr: Element?, rPr: Element?): DocxStyleDef {
-        val sz = rPr?.let { findFirstChild(it, "w:sz") }?.getAttribute("w:val")?.toFloatOrNull()?.div(2f)
-        val col = rPr?.let { findFirstChild(it, "w:color") }?.getAttribute("w:val")?.let(::normalizeHexColor)
-        val fontFamilyCss = rPr?.let { findFirstChild(it, "w:rFonts") }?.let { rf ->
-            val ascii = rf.getAttribute("w:ascii").ifBlank { rf.getAttribute("w:hAnsi") }
-            wordFontToCssFallback(ascii)
-        }
-        val bold = rPr?.let { findFirstChild(it, "w:b") }?.let { b ->
-            val v = b.getAttribute("w:val")
-            v != "0" && !v.equals("false", ignoreCase = true)
-        }
-        val italic = rPr?.let { findFirstChild(it, "w:i") }?.let { itEl ->
-            val v = itEl.getAttribute("w:val")
-            v != "0" && !v.equals("false", ignoreCase = true)
-        }
-        val underline = rPr?.let { findFirstChild(it, "w:u") }?.let { u ->
-            val v = u.getAttribute("w:val")
-            v.isNotBlank() && v != "none"
-        }
-        val align = pPr?.let { findFirstChild(it, "w:jc") }?.getAttribute("w:val")?.let(::mapAlignment)
-        val spacing = pPr?.let { findFirstChild(it, "w:spacing") }
-        val before = spacing?.getAttribute("w:before")?.toFloatOrNull()?.div(20f)
-        val after = spacing?.getAttribute("w:after")?.toFloatOrNull()?.div(20f)
-        val bottomBorder = pPr?.let { findFirstChild(it, "w:pBdr") }?.let { findFirstChild(it, "w:bottom") }
-            ?.let(::borderToCss)
-        val bgHex = pPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-
-        return DocxStyleDef(
-            basedOn = basedOn,
-            fontSizePt = sz,
-            colorHex = col,
-            fontFamilyCss = fontFamilyCss,
-            bold = bold,
-            italic = italic,
-            underline = underline,
-            align = align,
-            spaceBeforePt = before,
-            spaceAfterPt = after,
-            bottomBorderCss = bottomBorder,
-            bgHex = bgHex
-        )
-    }
-
-    private fun parseNumbering(xmlBytes: ByteArray?): DocxNumberingDef {
-        if (xmlBytes == null) return DocxNumberingDef()
-        val absMap = mutableMapOf<String, MutableMap<Int, String>>()
-        val numToAbs = mutableMapOf<String, String>()
-        runCatching {
-            val doc = parseDom(xmlBytes)
-            val root = doc.documentElement ?: return@runCatching
-            for (i in 0 until root.childNodes.length) {
-                val el = root.childNodes.item(i) as? Element ?: continue
-                when (el.tagName) {
-                    "w:abstractNum" -> {
-                        val absId = el.getAttribute("w:abstractNumId")
-                        val lvls = mutableMapOf<Int, String>()
-                        for (j in 0 until el.childNodes.length) {
-                            val lvl = el.childNodes.item(j) as? Element ?: continue
-                            if (lvl.tagName == "w:lvl") {
-                                val ilvl = lvl.getAttribute("w:ilvl").toIntOrNull() ?: 0
-                                val fmt = findFirstChild(lvl, "w:numFmt")?.getAttribute("w:val") ?: "bullet"
-                                lvls[ilvl] = fmt
-                            }
-                        }
-                        if (absId.isNotBlank()) absMap[absId] = lvls
-                    }
-                    "w:num" -> {
-                        val numId = el.getAttribute("w:numId")
-                        val absId = findFirstChild(el, "w:abstractNumId")?.getAttribute("w:val")
-                        if (numId.isNotBlank() && !absId.isNullOrBlank()) {
-                            numToAbs[numId] = absId
-                        }
-                    }
-                }
-            }
-        }
-        return DocxNumberingDef(abstractNums = absMap, numToAbstract = numToAbs)
-    }
-
-    private data class ParagraphBreakInfo(
-        val breakBefore: Boolean = false,
-        val hasExplicitAfterBreak: Boolean = false,
-        val splitIndexInChildNodes: Int = -1
-    )
-
-    private fun elementContainsPageBreak(el: Element): Boolean {
-        if (el.tagName == "w:lastRenderedPageBreak") return true
-        if (el.tagName == "w:br" && el.getAttribute("w:type").equals("page", ignoreCase = true)) return true
-        val children = el.childNodes
-        for (i in 0 until children.length) {
-            val c = children.item(i) as? Element ?: continue
-            if (elementContainsPageBreak(c)) return true
-        }
-        return false
-    }
-
-    private fun elementHasVisibleContent(el: Element): Boolean {
-        val children = el.childNodes
-        for (i in 0 until children.length) {
-            val c = children.item(i) as? Element ?: continue
-            when (c.tagName) {
-                "w:t", "w:delText" -> if (!c.textContent.isNullOrEmpty()) return true
-                "w:drawing", "w:pict", "w:object", "m:oMath", "m:oMathPara", "w:sym" -> return true
-                else -> if (c.tagName != "w:pPr" && c.tagName != "w:rPr" && elementHasVisibleContent(c)) return true
-            }
-        }
-        return false
-    }
-
-    private fun analyzeParagraphBreaks(p: Element): ParagraphBreakInfo {
-        val pPr = findFirstChild(p, "w:pPr")
-        val hasBreakBeforeProp = pPr != null && findFirstChild(pPr, "w:pageBreakBefore") != null
-        val sectPrAfter = pPr?.let { findFirstChild(it, "w:sectPr") }
-        val isNonContinuousSectAfter = sectPrAfter != null &&
-            !findFirstChild(sectPrAfter, "w:type")?.getAttribute("w:val").equals("continuous", ignoreCase = true)
-
-        var seenVisibleBefore = false
-        var seenBreak = false
-        var breakBefore = hasBreakBeforeProp
-        var breakAtChildIdx = -1
-        var seenVisibleAfterBreak = false
-
-        val children = p.childNodes
-        for (i in 0 until children.length) {
-            val child = children.item(i) as? Element ?: continue
-            if (child.tagName == "w:pPr") continue
-            val hasBrk = elementContainsPageBreak(child)
-            val hasVis = elementHasVisibleContent(child)
-            if (hasBrk) {
-                if (!seenVisibleBefore && !seenBreak) {
-                    // Break appears before any visible text in this paragraph -> break before paragraph!
-                    if (child.tagName == "w:r") {
-                        // Inspect inside this run in case visible text follows the break inside the SAME run
-                        var visBeforeInRun = false
-                        var brkSeenInRun = false
-                        var visAfterInRun = false
-                        val rKids = child.childNodes
-                        for (k in 0 until rKids.length) {
-                            val rk = rKids.item(k) as? Element ?: continue
-                            if (rk.tagName == "w:rPr") continue
-                            val rkBrk = elementContainsPageBreak(rk)
-                            val rkVis = rk.tagName in setOf("w:t", "w:delText", "w:drawing", "w:pict", "w:object", "w:sym") &&
-                                (rk.tagName !in setOf("w:t", "w:delText") || !rk.textContent.isNullOrEmpty())
-                            if (rkBrk) {
-                                brkSeenInRun = true
-                            } else if (rkVis) {
-                                if (!brkSeenInRun) visBeforeInRun = true else visAfterInRun = true
-                            }
-                        }
-                        if (!visBeforeInRun) {
-                            breakBefore = true
-                        } else {
-                            seenBreak = true
-                            breakAtChildIdx = i
-                            if (visAfterInRun) seenVisibleAfterBreak = true
-                        }
-                    } else {
-                        breakBefore = true
-                    }
-                } else if (!seenBreak) {
-                    seenBreak = true
-                    breakAtChildIdx = i
-                }
-            } else if (hasVis) {
-                if (seenBreak) seenVisibleAfterBreak = true else seenVisibleBefore = true
-            }
-        }
-
-        val splitMid = if (seenBreak && seenVisibleBefore && seenVisibleAfterBreak && breakAtChildIdx >= 0) {
-            breakAtChildIdx
-        } else -1
-        val afterBreak = isNonContinuousSectAfter || (seenBreak && !breakBefore && splitMid < 0)
-        return ParagraphBreakInfo(
-            breakBefore = breakBefore,
-            hasExplicitAfterBreak = afterBreak,
-            splitIndexInChildNodes = splitMid
-        )
-    }
-
-    private fun bodyHasBreakMarkers(body: Element): Boolean {
-        if (body.getElementsByTagName("w:lastRenderedPageBreak").length > 0) return true
-        if (body.getElementsByTagName("w:pageBreakBefore").length > 0) return true
-        val brs = body.getElementsByTagName("w:br")
-        for (i in 0 until brs.length) {
-            val br = brs.item(i) as? Element ?: continue
-            if (br.getAttribute("w:type").equals("page", ignoreCase = true)) return true
-        }
-        val sects = body.getElementsByTagName("w:sectPr")
-        for (i in 0 until sects.length) {
-            val sp = sects.item(i) as? Element ?: continue
-            if (sp.parentNode?.nodeName == "w:pPr") {
-                val t = findFirstChild(sp, "w:type")?.getAttribute("w:val")
-                if (!t.equals("continuous", ignoreCase = true)) return true
-            }
-        }
-        return false
-    }
-
-    private fun estimateParagraphHeightPt(p: Element, availWidthPt: Float, ctx: DocxHtmlRenderContext): Float {
-        val pPr = findFirstChild(p, "w:pPr")
-        val pStyleId = pPr?.let { findFirstChild(it, "w:pStyle") }?.getAttribute("w:val")
-        val baseStyle = ctx.resolveStyle(pStyleId)
-        val spacing = pPr?.let { findFirstChild(it, "w:spacing") }
-        val spaceBefore = spacing?.getAttribute("w:before")?.toFloatOrNull()?.div(20f) ?: baseStyle.spaceBeforePt ?: 0f
-        val spaceAfter = spacing?.getAttribute("w:after")?.toFloatOrNull()?.div(20f) ?: baseStyle.spaceAfterPt ?: 3.5f
-        val fontPt = (p.getElementsByTagName("w:sz").let { list ->
-            (0 until list.length).mapNotNull { (list.item(it) as? Element)?.getAttribute("w:val")?.toFloatOrNull()?.div(2f) }.maxOrNull()
-        } ?: baseStyle.fontSizePt ?: ctx.defaultFontPt).coerceIn(7f, 40f)
-
-        var imageMaxHPt = 0f
-        val extents = p.getElementsByTagName("wp:extent")
-        for (i in 0 until extents.length) {
-            val cy = (extents.item(i) as? Element)?.getAttribute("cy")?.toDoubleOrNull()?.div(12700.0)?.toFloat() ?: 0f
-            // Ignore floating anchors in height if small margin logos, count inline images
-            val isAnchor = (extents.item(i) as? Element)?.parentNode?.nodeName == "wp:anchor"
-            if (!isAnchor && cy > imageMaxHPt) imageMaxHPt = cy
-        }
-
-        val fracCount = p.getElementsByTagName("m:f").length + p.getElementsByTagName("m:eqArr").length + p.getElementsByTagName("m:m").length
-        val mathExtraPt = fracCount * 14f
-
-        val textLen = collectParagraphText(p).length
-        val brCount = p.getElementsByTagName("w:br").length
-        val avgCharWidthPt = (fontPt * 0.50f).coerceAtLeast(3.5f)
-        val charsPerLine = (availWidthPt / avgCharWidthPt).coerceAtLeast(12f)
-        val lines = kotlin.math.ceil(textLen.coerceAtLeast(1) / charsPerLine.toDouble()).toFloat().coerceAtLeast(1f) + brCount
-        val lineHeightPt = fontPt * 1.35f
-        val contentH = maxOf(lines * lineHeightPt + mathExtraPt, imageMaxHPt)
-        return spaceBefore + contentH + spaceAfter
-    }
-
-    private fun renderBodyPages(body: Element, ctx: DocxHtmlRenderContext): List<String> {
-        val pages = mutableListOf<String>()
-        var currentPage = StringBuilder()
-        var currentHeightPt = 0f
-        val hasWordBreaks = bodyHasBreakMarkers(body)
-        val maxPageHeightPt = if (hasWordBreaks) ctx.printableHeightPt * 1.42f else ctx.printableHeightPt * 1.01f
-
-        fun flushPageIfNonEmpty() {
-            if (currentPage.isNotBlank()) {
-                pages.add(currentPage.toString())
-                currentPage = StringBuilder()
-                currentHeightPt = 0f
-            }
-        }
-
-        fun visitTopLevel(parent: Element) {
-            val children = parent.childNodes
-            for (i in 0 until children.length) {
-                val child = children.item(i) as? Element ?: continue
-                when (child.tagName) {
-                    "w:p" -> {
-                        val breakInfo = analyzeParagraphBreaks(child)
-                        val estH = estimateParagraphHeightPt(child, ctx.printableWidthPt, ctx)
-                        if (breakInfo.breakBefore) {
-                            flushPageIfNonEmpty()
-                        } else if (currentPage.isNotBlank() && currentHeightPt + estH > maxPageHeightPt) {
-                            flushPageIfNonEmpty()
-                        }
-
-                        if (breakInfo.splitIndexInChildNodes >= 0) {
-                            val preHtml = renderParagraph(child, ctx, childEndExclusive = breakInfo.splitIndexInChildNodes)
-                            if (preHtml.isNotEmpty()) currentPage.append(preHtml)
-                            flushPageIfNonEmpty()
-                            val postHtml = renderParagraph(
-                                p = child,
-                                ctx = ctx.copy(suppressEditIds = true),
-                                childStartInclusive = breakInfo.splitIndexInChildNodes
-                            )
-                            if (postHtml.isNotEmpty()) {
-                                currentPage.append(postHtml)
-                                currentHeightPt += (estH * 0.5f)
-                            }
-                        } else {
-                            val isPureBreakPara = (breakInfo.breakBefore || breakInfo.hasExplicitAfterBreak) &&
-                                collectParagraphText(child).isBlank() &&
-                                findFirstDescendant(child, "w:drawing") == null &&
-                                findFirstDescendant(child, "w:pict") == null &&
-                                findFirstDescendant(child, "w:object") == null &&
-                                findFirstDescendant(child, "m:oMath") == null &&
-                                findFirstDescendant(child, "m:oMathPara") == null
-                            if (!isPureBreakPara) {
-                                currentPage.append(renderParagraph(child, ctx))
-                                currentHeightPt += estH
-                            }
-                        }
-
-                        if (breakInfo.hasExplicitAfterBreak) {
-                            flushPageIfNonEmpty()
-                        }
-                    }
-                    "w:tbl" -> {
-                        renderTablePaged(
-                            tbl = child,
-                            ctx = ctx,
-                            hasWordBreaks = hasWordBreaks,
-                            maxPageHeightPt = maxPageHeightPt,
-                            currentHeightPt = { currentHeightPt },
-                            addHeightPt = { h -> currentHeightPt += h },
-                            appendHtml = { html -> currentPage.append(html) },
-                            flushPage = { flushPageIfNonEmpty() },
-                            isCurrentPageEmpty = { currentPage.isBlank() }
-                        )
-                    }
-                    "w:sdt" -> findFirstChild(child, "w:sdtContent")?.let { visitTopLevel(it) }
-                    "mc:AlternateContent" -> {
-                        val choice = findFirstChild(child, "mc:Choice") ?: findFirstChild(child, "mc:Fallback")
-                        if (choice != null) visitTopLevel(choice)
-                    }
-                }
-            }
-        }
-
-        visitTopLevel(body)
-        if (currentPage.isNotBlank() || pages.isEmpty()) {
-            pages.add(currentPage.toString())
-        }
-        return pages
-    }
-
-    private fun renderContainerChildren(parent: Element, ctx: DocxHtmlRenderContext): String {
-        val sb = StringBuilder()
-        val children = parent.childNodes
-        for (i in 0 until children.length) {
-            val child = children.item(i) as? Element ?: continue
-            when (child.tagName) {
-                "w:p" -> sb.append(renderParagraph(child, ctx))
-                "w:tbl" -> sb.append(renderTable(child, ctx))
-                "w:sdt" -> {
-                    findFirstChild(child, "w:sdtContent")?.let { sdtContent ->
-                        sb.append(renderContainerChildren(sdtContent, ctx))
-                    }
-                }
-                "mc:AlternateContent" -> {
-                    val choice = findFirstChild(child, "mc:Choice")
-                        ?: findFirstChild(child, "mc:Fallback")
-                    if (choice != null) sb.append(renderContainerChildren(choice, ctx))
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun analyzeTableRowBreaks(tr: Element): Pair<Boolean, Boolean> {
-        var breakBeforeRow = false
-        var breakAfterRow = false
-        val cells = findDirectChildren(tr, "w:tc")
-        for (tc in cells) {
-            val paras = findDirectChildren(tc, "w:p")
-            for ((pIdx, p) in paras.withIndex()) {
-                val info = analyzeParagraphBreaks(p)
-                if (info.breakBefore && pIdx == 0) breakBeforeRow = true
-                if (info.breakBefore && pIdx > 0) {
-                    // Mid-cell page break implies row starts/splits across page
-                    breakBeforeRow = true
-                }
-                if (info.hasExplicitAfterBreak) breakAfterRow = true
-            }
-        }
-        return breakBeforeRow to breakAfterRow
-    }
-
-    private data class PreparedTableLayout(
-        val tblShd: String?,
-        val mergedBorders: DocxTableBorderSet,
-        val tblStyle: DocxTableStyleDef,
-        val tblDefaultMargin: Element?,
-        val colWidthPcts: List<Float>,
-        val colWidthsPt: List<Float>,
-        val rows: List<Element>,
-        val cellsPerRow: List<List<Element>>,
-        val skipCell: Array<BooleanArray>,
-        val rowSpanMap: Map<Pair<Int, Int>, Int>,
-        val headerRowIndices: List<Int>
-    )
-
-    private fun prepareTableLayout(tbl: Element, ctx: DocxHtmlRenderContext): PreparedTableLayout? {
-        val rows = findDirectChildren(tbl, "w:tr")
-        if (rows.isEmpty()) return null
-
-        val tblPr = findFirstChild(tbl, "w:tblPr")
-        val tblStyleId = tblPr?.let { findFirstChild(it, "w:tblStyle") }?.getAttribute("w:val")
-        val tblStyle = ctx.resolveTableStyle(tblStyleId)
-        val inlineBorders = parseBordersElement(tblPr?.let { findFirstChild(it, "w:tblBorders") })
-        val mergedBorders = inlineBorders.mergeOver(tblStyle.borders)
-        val tblDefaultMargin = tblPr?.let { findFirstChild(it, "w:tblCellMar") }
-        val tblShd = tblPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-            ?: tblStyle.tblBgHex
-
-        val gridCols = findFirstChild(tbl, "w:tblGrid")
-            ?.let { findDirectChildren(it, "w:gridCol") }
-            ?.mapNotNull { it.getAttribute("w:w").toFloatOrNull() }
-            .orEmpty()
-
-        val cellsPerRow = rows.map { findDirectChildren(it, "w:tc") }
-        val colWidthPcts: List<Float> = if (gridCols.isNotEmpty() && gridCols.sum() > 0f) {
-            val sum = gridCols.sum()
-            gridCols.map { it / sum * 100f }
-        } else {
-            val row0 = cellsPerRow.firstOrNull().orEmpty()
-            val row0Dxa = row0.mapNotNull { tc ->
-                val tcW = findFirstChild(tc, "w:tcPr")?.let { findFirstChild(it, "w:tcW") }
-                if (tcW?.getAttribute("w:type") == "dxa") tcW.getAttribute("w:w").toFloatOrNull() else null
-            }
-            if (row0Dxa.size == row0.size && row0Dxa.sum() > 0f) {
-                val sum = row0Dxa.sum()
-                row0Dxa.map { it / sum * 100f }
-            } else {
-                emptyList()
-            }
-        }
-        val colWidthsPt = if (colWidthPcts.isNotEmpty()) {
-            colWidthPcts.map { ctx.printableWidthPt * (it / 100f) }
-        } else {
-            val maxCols = cellsPerRow.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
-            List(maxCols) { ctx.printableWidthPt / maxCols }
-        }
-
-        val rowCount = rows.size
-        val skipCell = Array(rowCount) { BooleanArray(32) }
-        val rowSpanMap = mutableMapOf<Pair<Int, Int>, Int>()
-
-        for (rIdx in cellsPerRow.indices) {
-            var colCursor = 0
-            for (tc in cellsPerRow[rIdx]) {
-                val tcPr = findFirstChild(tc, "w:tcPr")
-                val span = tcPr?.let { findFirstChild(it, "w:gridSpan") }?.getAttribute("w:val")?.toIntOrNull() ?: 1
-                val vMerge = tcPr?.let { findFirstChild(it, "w:vMerge") }
-                if (vMerge != null) {
-                    val vVal = vMerge.getAttribute("w:val")
-                    if (vVal == "restart") {
-                        var spanRows = 1
-                        var lookR = rIdx + 1
-                        while (lookR < rowCount) {
-                            val nextTc = findCellAtGridCol(cellsPerRow[lookR], colCursor)
-                            val nextVMerge = nextTc?.let { findFirstChild(it, "w:tcPr") }?.let { findFirstChild(it, "w:vMerge") }
-                            if (nextVMerge != null && nextVMerge.getAttribute("w:val") != "restart") {
-                                if (colCursor < 32) skipCell[lookR][colCursor] = true
-                                spanRows++
-                                lookR++
-                            } else {
-                                break
-                            }
-                        }
-                        if (spanRows > 1) rowSpanMap[rIdx to colCursor] = spanRows
-                    }
-                }
-                colCursor += span
-            }
-        }
-
-        val headerRowIndices = mutableListOf<Int>()
-        for (rIdx in rows.indices) {
-            val isHdr = findFirstChild(rows[rIdx], "w:trPr")?.let { findFirstChild(it, "w:tblHeader") } != null
-            if (isHdr) headerRowIndices.add(rIdx) else break
-        }
-
-        return PreparedTableLayout(
-            tblShd = tblShd,
-            mergedBorders = mergedBorders,
-            tblStyle = tblStyle,
-            tblDefaultMargin = tblDefaultMargin,
-            colWidthPcts = colWidthPcts,
-            colWidthsPt = colWidthsPt,
-            rows = rows,
-            cellsPerRow = cellsPerRow,
-            skipCell = skipCell,
-            rowSpanMap = rowSpanMap,
-            headerRowIndices = headerRowIndices
-        )
-    }
-
-    private fun estimateRowHeightPt(layout: PreparedTableLayout, rIdx: Int, ctx: DocxHtmlRenderContext): Float {
-        val tcs = layout.cellsPerRow[rIdx]
-        var maxCellH = 22f
-        var colCursor = 0
-        for (tc in tcs) {
-            val tcPr = findFirstChild(tc, "w:tcPr")
-            val span = tcPr?.let { findFirstChild(it, "w:gridSpan") }?.getAttribute("w:val")?.toIntOrNull() ?: 1
-            var availW = 0f
-            for (c in colCursor until (colCursor + span)) {
-                availW += layout.colWidthsPt.getOrElse(c) { 80f }
-            }
-            availW = (availW - 10f).coerceAtLeast(36f)
-            var cellH = 6f
-            for (p in findDirectChildren(tc, "w:p")) {
-                cellH += estimateParagraphHeightPt(p, availW, ctx)
-            }
-            if (cellH > maxCellH) maxCellH = cellH
-            colCursor += span
-        }
-        return maxCellH
-    }
-
-    private fun emitTableSliceHtml(
-        layout: PreparedTableLayout,
-        rowIndices: List<Int>,
-        ctx: DocxHtmlRenderContext,
-        repeatedHeaderCount: Int = 0
-    ): String {
-        if (rowIndices.isEmpty()) return ""
-        val sb = StringBuilder()
-        sb.append("<table style=\"border-collapse:collapse;width:100%;table-layout:fixed;clear:both;")
-        if (layout.tblShd != null) sb.append("background-color:${layout.tblShd};")
-        sb.append("\">")
-
-        if (layout.colWidthPcts.isNotEmpty()) {
-            sb.append("<colgroup>")
-            for (pct in layout.colWidthPcts) {
-                sb.append("<col style=\"width:${"%.2f".format(java.util.Locale.US, pct)}%;\"/>")
-            }
-            sb.append("</colgroup>")
-        }
-
-        val lastRealRow = rowIndices.last()
-        val lastPos = rowIndices.lastIndex
-        val defMarTop = layout.tblStyle.cellMarTopPt ?: 2.5f
-        val defMarRight = layout.tblStyle.cellMarRightPt ?: 4.5f
-        val defMarBottom = layout.tblStyle.cellMarBottomPt ?: 2.5f
-        val defMarLeft = layout.tblStyle.cellMarLeftPt ?: 4.5f
-
-        for ((pos, rIdx) in rowIndices.withIndex()) {
-            val isRepeatedHeader = pos < repeatedHeaderCount
-            val rowCtx = if (isRepeatedHeader) ctx.copy(suppressEditIds = true) else ctx
-            val isFirstVisibleRow = pos == 0
-            val isLastVisibleRow = pos == lastPos
-            val tcs = layout.cellsPerRow[rIdx]
-            val applyFirstRowStyle = rIdx == 0 && (
-                layout.tblStyle.firstRowBgHex != null ||
-                    layout.tblStyle.firstRowBold == true ||
-                    layout.tblStyle.firstRowBorders.hasAnyVisibleBorder()
-                )
-
-            sb.append("<tr>")
-            var colCursor = 0
-            for (cIdx in tcs.indices) {
-                val tc = tcs[cIdx]
-                val tcPr = findFirstChild(tc, "w:tcPr")
-                val colSpan = tcPr?.let { findFirstChild(it, "w:gridSpan") }?.getAttribute("w:val")?.toIntOrNull() ?: 1
-                if (colCursor < 32 && layout.skipCell[rIdx][colCursor]) {
-                    if (isFirstVisibleRow) {
-                        // Continuation of vertically merged cell from previous page: keep column structure
-                        sb.append("<td")
-                        if (colSpan > 1) sb.append(" colspan=\"$colSpan\"")
-                        val bL = if (cIdx == 0) layout.mergedBorders.left else layout.mergedBorders.insideV
-                        val bR = if (cIdx == tcs.lastIndex) layout.mergedBorders.right else layout.mergedBorders.insideV
-                        val phStyle = buildString {
-                            if (layout.mergedBorders.top != null) append("border-top:${layout.mergedBorders.top};")
-                            if (bL != null) append("border-left:$bL;")
-                            if (bR != null) append("border-right:$bR;")
-                        }
-                        sb.append(" style=\"$phStyle\"></td>")
-                    }
-                    colCursor += colSpan
-                    continue
-                }
-                val rawRowSpan = layout.rowSpanMap[rIdx to colCursor] ?: 1
-                val rowSpan = if (rawRowSpan > 1) {
-                    val maxRemain = (lastRealRow - rIdx + 1).coerceAtLeast(1)
-                    rawRowSpan.coerceAtMost(maxRemain)
-                } else 1
-
-                val fill = tcPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-                    ?: (if (applyFirstRowStyle) layout.tblStyle.firstRowBgHex else null)
-                    ?: layout.tblStyle.tcBgHex
-                val vAlign = tcPr?.let { findFirstChild(it, "w:vAlign") }?.getAttribute("w:val")?.let {
-                    when (it) {
-                        "center" -> "middle"
-                        "bottom" -> "bottom"
-                        else -> "top"
-                    }
-                } ?: "top"
-
-                val tcBorders = tcPr?.let { findFirstChild(it, "w:tcBorders") }
-                val frB = if (applyFirstRowStyle) layout.tblStyle.firstRowBorders else DocxTableBorderSet()
-                val bTop = tcBorders?.let { findFirstChild(it, "w:top") }?.let(::borderToCss)
-                    ?: frB.top
-                    ?: if (isFirstVisibleRow) (layout.mergedBorders.top ?: layout.mergedBorders.insideH) else layout.mergedBorders.insideH
-                val bBottom = tcBorders?.let { findFirstChild(it, "w:bottom") }?.let(::borderToCss)
-                    ?: frB.bottom
-                    ?: if (isLastVisibleRow) (layout.mergedBorders.bottom ?: layout.mergedBorders.insideH) else layout.mergedBorders.insideH
-                val bLeft = tcBorders?.let { findFirstChild(it, "w:left") ?: findFirstChild(it, "w:start") }?.let(::borderToCss)
-                    ?: frB.left
-                    ?: if (cIdx == 0) layout.mergedBorders.left else layout.mergedBorders.insideV
-                val bRight = tcBorders?.let { findFirstChild(it, "w:right") ?: findFirstChild(it, "w:end") }?.let(::borderToCss)
-                    ?: frB.right
-                    ?: if (cIdx == tcs.lastIndex) layout.mergedBorders.right else layout.mergedBorders.insideV
-
-                val tcMar = tcPr?.let { findFirstChild(it, "w:tcMar") } ?: layout.tblDefaultMargin
-                val padTop = marPt(tcMar, "w:top", defMarTop)
-                val padRight = marPt(tcMar, "w:right", defMarRight)
-                val padBottom = marPt(tcMar, "w:bottom", defMarBottom)
-                val padLeft = marPt(tcMar, "w:left", defMarLeft)
-
-                val tdStyle = buildString {
-                    append("vertical-align:$vAlign;")
-                    append("padding:${padTop}pt ${padRight}pt ${padBottom}pt ${padLeft}pt;")
-                    if (fill != null) append("background-color:$fill;")
-                    if (bTop != null) append("border-top:$bTop;")
-                    if (bBottom != null) append("border-bottom:$bBottom;")
-                    if (bLeft != null) append("border-left:$bLeft;")
-                    if (bRight != null) append("border-right:$bRight;")
-                    if (applyFirstRowStyle && layout.tblStyle.firstRowBold == true) append("font-weight:700;")
-                    if (applyFirstRowStyle && layout.tblStyle.firstRowColorHex != null) append("color:${layout.tblStyle.firstRowColorHex};")
-                    if (layout.colWidthPcts.isEmpty()) {
-                        val tcW = tcPr?.let { findFirstChild(it, "w:tcW") }
-                        val wVal = tcW?.getAttribute("w:w")?.toFloatOrNull()
-                        val wType = tcW?.getAttribute("w:type")
-                        if (wVal != null && wVal > 0f && wType == "pct") {
-                            append("width:${(wVal / 50f).coerceIn(5f, 100f)}%;")
-                        }
-                    }
-                }
-                sb.append("<td")
-                if (colSpan > 1) sb.append(" colspan=\"$colSpan\"")
-                if (rowSpan > 1) sb.append(" rowspan=\"$rowSpan\"")
-                sb.append(" style=\"$tdStyle\">")
-                sb.append(renderContainerChildren(tc, rowCtx))
-                sb.append("</td>")
-                colCursor += colSpan
-            }
-            sb.append("</tr>")
-        }
-        sb.append("</table>")
-        return sb.toString()
-    }
-
-    private fun renderTablePaged(
-        tbl: Element,
-        ctx: DocxHtmlRenderContext,
-        hasWordBreaks: Boolean,
-        maxPageHeightPt: Float,
-        currentHeightPt: () -> Float,
-        addHeightPt: (Float) -> Unit,
-        appendHtml: (String) -> Unit,
-        flushPage: () -> Unit,
-        isCurrentPageEmpty: () -> Boolean
-    ) {
-        val layout = prepareTableLayout(tbl, ctx) ?: return
-        var currentSlice = mutableListOf<Int>()
-        var repeatedHeaderCount = 0
-
-        for (rIdx in layout.rows.indices) {
-            val (breakBeforeRow, breakAfterRow) = analyzeTableRowBreaks(layout.rows[rIdx])
-            val rowH = estimateRowHeightPt(layout, rIdx, ctx)
-
-            if (breakBeforeRow) {
-                if (currentSlice.isNotEmpty()) {
-                    appendHtml(emitTableSliceHtml(layout, currentSlice, ctx, repeatedHeaderCount))
-                    currentSlice = mutableListOf()
-                    repeatedHeaderCount = 0
-                }
-                if (!isCurrentPageEmpty()) {
-                    flushPage()
-                }
-                if (layout.headerRowIndices.isNotEmpty() && rIdx !in layout.headerRowIndices) {
-                    currentSlice.addAll(layout.headerRowIndices)
-                    repeatedHeaderCount = layout.headerRowIndices.size
-                }
-            } else {
-                val wouldOverflow = currentHeightPt() + rowH > maxPageHeightPt
-                if (wouldOverflow && (!isCurrentPageEmpty() || currentSlice.isNotEmpty())) {
-                    if (currentSlice.isNotEmpty()) {
-                        appendHtml(emitTableSliceHtml(layout, currentSlice, ctx, repeatedHeaderCount))
-                        currentSlice = mutableListOf()
-                        repeatedHeaderCount = 0
-                    }
-                    flushPage()
-                    if (layout.headerRowIndices.isNotEmpty() && rIdx !in layout.headerRowIndices) {
-                        currentSlice.addAll(layout.headerRowIndices)
-                        repeatedHeaderCount = layout.headerRowIndices.size
-                    }
-                }
-            }
-
-            currentSlice.add(rIdx)
-            addHeightPt(rowH)
-
-            if (breakAfterRow) {
-                appendHtml(emitTableSliceHtml(layout, currentSlice, ctx, repeatedHeaderCount))
-                currentSlice = mutableListOf()
-                repeatedHeaderCount = 0
-                flushPage()
-            }
-        }
-
-        if (currentSlice.isNotEmpty()) {
-            appendHtml(emitTableSliceHtml(layout, currentSlice, ctx, repeatedHeaderCount))
-        }
-    }
-
-    private fun renderTable(tbl: Element, ctx: DocxHtmlRenderContext): String {
-        val layout = prepareTableLayout(tbl, ctx) ?: return ""
-        return emitTableSliceHtml(layout, layout.rows.indices.toList(), ctx, repeatedHeaderCount = 0)
-    }
-
-    private fun findCellAtGridCol(cells: List<Element>, targetCol: Int): Element? {
-        var cursor = 0
-        for (tc in cells) {
-            if (cursor == targetCol) return tc
-            val span = findFirstChild(tc, "w:tcPr")
-                ?.let { findFirstChild(it, "w:gridSpan") }
-                ?.getAttribute("w:val")?.toIntOrNull() ?: 1
-            cursor += span
-        }
-        return null
-    }
-
-    private fun renderParagraph(
-        p: Element,
-        ctx: DocxHtmlRenderContext,
-        childStartInclusive: Int = 0,
-        childEndExclusive: Int = Int.MAX_VALUE
-    ): String {
-        val pPr = findFirstChild(p, "w:pPr")
-        val pStyleId = pPr?.let { findFirstChild(it, "w:pStyle") }?.getAttribute("w:val")
-        val baseStyle = ctx.resolveStyle(pStyleId)
-
-        val align = pPr?.let { findFirstChild(it, "w:jc") }?.getAttribute("w:val")?.let(::mapAlignment)
-            ?: baseStyle.align ?: "left"
-
-        val spacing = pPr?.let { findFirstChild(it, "w:spacing") }
-        val spaceBefore = spacing?.getAttribute("w:before")?.toFloatOrNull()?.div(20f) ?: baseStyle.spaceBeforePt ?: 0f
-        val spaceAfter = spacing?.getAttribute("w:after")?.toFloatOrNull()?.div(20f) ?: baseStyle.spaceAfterPt ?: 3.5f
-
-        val ind = pPr?.let { findFirstChild(it, "w:ind") }
-        val leftInd = ind?.getAttribute("w:left")?.toFloatOrNull()?.div(20f) ?: 0f
-
-        val pShd = pPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-            ?: baseStyle.bgHex
-        val pBdr = pPr?.let { findFirstChild(it, "w:pBdr") }
-        val bottomB = pBdr?.let { findFirstChild(it, "w:bottom") }?.let(::borderToCss) ?: baseStyle.bottomBorderCss
-        val topB = pBdr?.let { findFirstChild(it, "w:top") }?.let(::borderToCss)
-        val leftB = pBdr?.let { findFirstChild(it, "w:left") }?.let(::borderToCss)
-
-        val numPr = pPr?.let { findFirstChild(it, "w:numPr") }
-        val numId = numPr?.let { findFirstChild(it, "w:numId") }?.getAttribute("w:val")
-        val ilvl = numPr?.let { findFirstChild(it, "w:ilvl") }?.getAttribute("w:val")?.toIntOrNull() ?: 0
-
-        val runsHtml = buildString {
-            val children = p.childNodes
-            val start = childStartInclusive.coerceIn(0, children.length)
-            val end = childEndExclusive.coerceIn(start, children.length)
-            for (i in start until end) {
-                val child = children.item(i) as? Element ?: continue
-                append(renderParagraphChild(child, baseStyle, ctx))
-            }
-        }
-
-        val pStyleCss = buildString {
-            append("text-align:$align;")
-            append("margin:${spaceBefore}pt 0 ${spaceAfter}pt ${leftInd}pt;")
-            if (pShd != null) append("background-color:$pShd;padding:2pt 4pt;")
-            if (bottomB != null) append("border-bottom:$bottomB;padding-bottom:2pt;")
-            if (topB != null) append("border-top:$topB;padding-top:2pt;")
-            if (leftB != null) append("border-left:$leftB;padding-left:6pt;")
-        }
-
-        val pId = if (ctx.suppressEditIds) null else ctx.nodeIndex?.paragraphIds?.get(p)
-        val idAttr = pId?.let { " data-p-id=\"$it\"" }.orEmpty()
-        val editAttr = if (ctx.editable && pId != null) " contenteditable=\"true\" spellcheck=\"true\"" else ""
-
-        if (!numId.isNullOrBlank() && numId != "0" && (runsHtml.isNotBlank() || (ctx.editable && pId != null))) {
-            val isBullet = ctx.numberingMap.isBullet(numId, ilvl)
-            val marker = if (isBullet) {
-                "•"
-            } else {
-                val key = "${numId}_$ilvl"
-                val next = (ctx.listCounters[key] ?: 0) + 1
-                ctx.listCounters[key] = next
-                "$next."
-            }
-            val listKind = if (isBullet) "bullet" else "number"
-            val listMarginLeft = (leftInd + ilvl * 10f).coerceAtLeast(2f)
-            val listContent = if (runsHtml.isEmpty() && ctx.editable && pId != null) "<br/>" else runsHtml
-            return "<div class=\"li-row\" style=\"margin:${spaceBefore}pt 0 ${spaceAfter}pt ${listMarginLeft}pt;text-align:$align;" +
-                (if (bottomB != null) "border-bottom:$bottomB;padding-bottom:2pt;" else "") +
-                "\"><span class=\"li-marker\" contenteditable=\"false\">$marker</span>" +
-                "<div class=\"li-body\"$idAttr$editAttr data-align=\"$align\" data-list-kind=\"$listKind\" data-indent-pt=\"$leftInd\">$listContent</div></div>"
-        }
-
-        val bodyContent = if (runsHtml.isEmpty()) {
-            when {
-                ctx.editable && pId != null -> "<br/>"
-                bottomB != null || topB != null -> ""
-                else -> "&nbsp;"
-            }
-        } else {
-            runsHtml
-        }
-        return "<p$idAttr$editAttr data-align=\"$align\" data-list-kind=\"none\" data-indent-pt=\"$leftInd\" style=\"$pStyleCss\">$bodyContent</p>"
-    }
-
-    private fun renderParagraphChild(child: Element, baseStyle: DocxStyleDef, ctx: DocxHtmlRenderContext): String = buildString {
-        when (child.tagName) {
-            "w:r" -> append(renderRun(child, baseStyle, ctx))
-            "m:oMath", "m:oMathPara" -> append(renderOmmlElementHtml(child, ctx))
-            "w:fldSimple" -> {
-                val instr = child.getAttribute("w:instr").uppercase(Locale.US)
-                when {
-                    "NUMPAGES" in instr -> append(ctx.totalPagesForField.toString())
-                    "PAGE" in instr -> append(ctx.pageNumberOneBased.toString())
-                    else -> {
-                        for (j in 0 until child.childNodes.length) {
-                            val sub = child.childNodes.item(j) as? Element ?: continue
-                            append(renderParagraphChild(sub, baseStyle, ctx))
-                        }
-                    }
-                }
-            }
-            "w:hyperlink" -> {
-                val rId = child.getAttribute("r:id")
-                val rel = ctx.relsMap[rId]
-                val inner = buildString {
-                    for (j in 0 until child.childNodes.length) {
-                        val sub = child.childNodes.item(j) as? Element ?: continue
-                        append(renderParagraphChild(sub, baseStyle, ctx))
-                    }
-                }
-                if (rel != null && rel.isExternal && inner.isNotEmpty()) {
-                    append("<a href=\"${escapeHtml(rel.target)}\">$inner</a>")
-                } else {
-                    append(inner)
-                }
-            }
-            "w:sdt" -> {
-                findFirstChild(child, "w:sdtContent")?.let { sdt ->
-                    for (j in 0 until sdt.childNodes.length) {
-                        val sub = sdt.childNodes.item(j) as? Element ?: continue
-                        append(renderParagraphChild(sub, baseStyle, ctx))
-                    }
-                }
-            }
-            "mc:AlternateContent" -> {
-                val choice = findFirstChild(child, "mc:Choice") ?: findFirstChild(child, "mc:Fallback")
-                if (choice != null) {
-                    for (j in 0 until choice.childNodes.length) {
-                        val sub = choice.childNodes.item(j) as? Element ?: continue
-                        append(renderParagraphChild(sub, baseStyle, ctx))
-                    }
-                }
-            }
-        }
-    }
-
-    private fun renderRun(r: Element, pBase: DocxStyleDef, ctx: DocxHtmlRenderContext): String {
-        val rPr = findFirstChild(r, "w:rPr")
-        val bold = rPr?.let { findFirstChild(it, "w:b") }?.let {
-            val v = it.getAttribute("w:val"); v != "0" && !v.equals("false", ignoreCase = true)
-        } ?: pBase.bold ?: false
-        val italic = rPr?.let { findFirstChild(it, "w:i") }?.let {
-            val v = it.getAttribute("w:val"); v != "0" && !v.equals("false", ignoreCase = true)
-        } ?: pBase.italic ?: false
-        val underline = rPr?.let { findFirstChild(it, "w:u") }?.let {
-            val v = it.getAttribute("w:val"); v.isNotBlank() && v != "none"
-        } ?: pBase.underline ?: false
-        val strike = rPr?.let { findFirstChild(it, "w:strike") ?: findFirstChild(it, "w:dstrike") }?.let {
-            val v = it.getAttribute("w:val"); v != "0" && !v.equals("false", ignoreCase = true)
-        } ?: false
-        val caps = rPr?.let { findFirstChild(it, "w:caps") }?.let {
-            val v = it.getAttribute("w:val"); v != "0" && !v.equals("false", ignoreCase = true)
-        } ?: false
-        val vertAlign = rPr?.let { findFirstChild(it, "w:vertAlign") }?.getAttribute("w:val")
-        val szPt = rPr?.let { findFirstChild(it, "w:sz") }?.getAttribute("w:val")?.toFloatOrNull()?.div(2f)
-            ?: pBase.fontSizePt ?: ctx.defaultFontPt
-        val colorHex = rPr?.let { findFirstChild(it, "w:color") }?.getAttribute("w:val")?.let(::normalizeHexColor)
-            ?: pBase.colorHex ?: ctx.defaultColorHex
-        val fontFamilyCss = rPr?.let { findFirstChild(it, "w:rFonts") }?.let { rf ->
-            val ascii = rf.getAttribute("w:ascii").ifBlank { rf.getAttribute("w:hAnsi") }
-            wordFontToCssFallback(ascii)
-        } ?: pBase.fontFamilyCss
-        val bgHex = rPr?.let { findFirstChild(it, "w:shd") }?.getAttribute("w:fill")?.let(::normalizeHexColor)
-            ?: rPr?.let { findFirstChild(it, "w:highlight") }?.getAttribute("w:val")?.let(::highlightNameToHex)
-
-        val css = buildString {
-            append("font-size:${szPt}pt;color:$colorHex;")
-            if (fontFamilyCss != null) append("font-family:$fontFamilyCss;")
-            if (bold) append("font-weight:700;")
-            if (italic) append("font-style:italic;")
-            val decs = buildList {
-                if (underline) add("underline")
-                if (strike) add("line-through")
-            }
-            if (decs.isNotEmpty()) append("text-decoration:${decs.joinToString(" ")};")
-            if (caps) append("text-transform:uppercase;")
-            if (bgHex != null) append("background-color:$bgHex;padding:1pt 4pt;border-radius:3pt;")
-        }
-
-        val innerSb = StringBuilder()
-        val children = r.childNodes
-        for (i in 0 until children.length) {
-            val child = children.item(i) as? Element ?: continue
-            when (child.tagName) {
-                "w:t", "w:delText" -> innerSb.append(escapeHtml(child.textContent.orEmpty()))
-                "w:instrText" -> {
-                    val instr = child.textContent.orEmpty().uppercase(Locale.US)
-                    if ("NUMPAGES" in instr) innerSb.append(ctx.totalPagesForField.toString())
-                    else if ("PAGE" in instr) innerSb.append(ctx.pageNumberOneBased.toString())
-                }
-                "w:br" -> {
-                    if (!child.getAttribute("w:type").equals("page", ignoreCase = true)) {
-                        innerSb.append("<br/>")
-                    }
-                }
-                "w:tab" -> innerSb.append("<span style=\"display:inline-block;min-width:16pt;\">&emsp;</span>")
-                "w:sym" -> {
-                    val ch = child.getAttribute("w:char")
-                    innerSb.append(
-                        ch.toIntOrNull(16)?.let { code ->
-                            if (code in 32..65535) code.toChar().toString() else "•"
-                        } ?: "•"
-                    )
-                }
-                "w:drawing" -> innerSb.append(renderDrawing(child, ctx))
-                "w:pict", "w:object" -> innerSb.append(renderVmlPict(child, ctx))
-                "m:oMath", "m:oMathPara" -> innerSb.append(renderOmmlElementHtml(child, ctx))
-                "mc:AlternateContent" -> {
-                    val choice = findFirstChild(child, "mc:Choice") ?: findFirstChild(child, "mc:Fallback")
-                    choice?.let { ch ->
-                        val d = findFirstDescendant(ch, "w:drawing")
-                        if (d != null) {
-                            innerSb.append(renderDrawing(d, ctx))
-                        } else {
-                            val pict = findFirstDescendant(ch, "w:pict") ?: findFirstDescendant(ch, "w:object")
-                            if (pict != null) {
-                                innerSb.append(renderVmlPict(pict, ctx))
-                            } else {
-                                findFirstDescendant(ch, "m:oMath")?.let { innerSb.append(renderOmmlElementHtml(it, ctx)) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        val inner = innerSb.toString()
-        if (inner.isEmpty()) return ""
-        val styled = if (inner.startsWith("<img ")) inner else "<span style=\"$css\">$inner</span>"
-        return when (vertAlign?.lowercase(Locale.US)) {
-            "superscript" -> "<sup>$styled</sup>"
-            "subscript" -> "<sub>$styled</sub>"
-            else -> styled
-        }
-    }
-
-    private fun renderDrawing(drawing: Element, ctx: DocxHtmlRenderContext): String {
-        val blip = findFirstDescendant(drawing, "a:blip") ?: return ""
-        val rId = blip.getAttribute("r:embed").ifBlank { blip.getAttribute("r:link") }
-        val rel = ctx.relsMap[rId] ?: return ""
-        val extent = findFirstDescendant(drawing, "wp:extent")
-        val widthPt = extent?.getAttribute("cx")?.toDoubleOrNull()?.div(12700.0)
-        val heightPt = extent?.getAttribute("cy")?.toDoubleOrNull()?.div(12700.0)
-        val prstGeom = findFirstDescendant(drawing, "a:prstGeom")?.getAttribute("prst")
-        val isEllipse = prstGeom.equals("ellipse", ignoreCase = true)
-        val isRoundRect = prstGeom.equals("roundRect", ignoreCase = true)
-
-        val anchor = findFirstChild(drawing, "wp:anchor")
-        val floatCss = if (anchor != null) {
-            val behindDoc = anchor.getAttribute("behindDoc") == "1"
-            val posH = findFirstChild(anchor, "wp:positionH")
-            val alignH = posH?.let { findFirstChild(it, "wp:align") }?.textContent?.trim()?.lowercase(Locale.US)
-            val posOffsetPt = posH?.let { findFirstChild(it, "wp:posOffset") }?.textContent?.trim()?.toDoubleOrNull()?.div(12700.0)
-            val relFrom = posH?.getAttribute("relativeFrom")?.lowercase(Locale.US).orEmpty()
-            val side = when {
-                alignH == "left" -> "left"
-                alignH == "right" -> "right"
-                posOffsetPt != null && !behindDoc -> {
-                    val thresholdMidPt = if (relFrom == "page") ctx.pageWidthPt * 0.42 else ctx.printableWidthPt * 0.42
-                    if (posOffsetPt > thresholdMidPt) "right" else if (posOffsetPt < thresholdMidPt * 0.65) "left" else null
-                }
-                else -> null
-            }
-            when (side) {
-                "left" -> "float:left;margin:0 8pt 4pt 0;"
-                "right" -> "float:right;margin:0 0 4pt 8pt;"
-                else -> ""
-            }
-        } else ""
-
-        val imgStyle = buildString {
-            append("max-width:100%;display:inline-block;")
-            if (floatCss.isNotEmpty()) append(floatCss)
-            if (widthPt != null && widthPt > 0.0) append("width:${"%.1f".format(java.util.Locale.US, widthPt)}pt;")
-            if (isEllipse && heightPt != null && heightPt > 0.0) {
-                append("height:${"%.1f".format(java.util.Locale.US, heightPt)}pt;border-radius:50%;object-fit:cover;")
-            } else {
-                append("height:auto;")
-                if (isRoundRect) append("border-radius:8px;")
-            }
-        }
-        return "<img src=\"${escapeHtml(rel.target)}\" style=\"$imgStyle\" alt=\"Embedded image\"/>"
-    }
-
-    private fun renderVmlPict(pict: Element, ctx: DocxHtmlRenderContext): String {
-        val imageData = findFirstDescendant(pict, "v:imagedata") ?: return ""
-        val rId = imageData.getAttribute("r:id").ifBlank { imageData.getAttribute("o:relid") }
-        val rel = ctx.relsMap[rId] ?: return ""
-        return "<img src=\"${escapeHtml(rel.target)}\" style=\"max-width:100%;height:auto;\" alt=\"Embedded image\"/>"
-    }
-
-    private fun renderHeadersAndFootersForPages(
-        sectPr: Element?,
-        entries: Map<String, ByteArray>,
-        relsMap: Map<String, DocxRel>,
-        ctx: DocxHtmlRenderContext,
-        totalPages: Int
-    ): Pair<List<String>, List<String>> {
-        if (sectPr == null) return emptyList<String>() to emptyList()
-        val hasTitlePg = findFirstChild(sectPr, "w:titlePg") != null
-
-        fun resolvePart(refTag: String, type: String): Pair<Element, Map<String, DocxRel>>? {
-            for (ref in findDirectChildren(sectPr, refTag)) {
-                val refType = ref.getAttribute("w:type").ifBlank { "default" }
-                if (!refType.equals(type, ignoreCase = true)) continue
-                val rId = ref.getAttribute("r:id")
-                val target = relsMap[rId]?.takeIf { !it.isExternal }?.target ?: continue
-                val xmlBytes = entries["word/$target"] ?: continue
-                val root = runCatching { parseDom(xmlBytes).documentElement }.getOrNull() ?: continue
-                val fileName = target.substringAfterLast('/')
-                val partRels = parseRelationships(entries["word/_rels/$fileName.rels"])
-                return root to partRels
-            }
-            return null
-        }
-
-        val defaultHdr = resolvePart("w:headerReference", "default")
-        val firstHdr = if (hasTitlePg) resolvePart("w:headerReference", "first") ?: defaultHdr else defaultHdr
-        val defaultFtr = resolvePart("w:footerReference", "default")
-        val firstFtr = if (hasTitlePg) resolvePart("w:footerReference", "first") ?: defaultFtr else defaultFtr
-
-        fun renderPart(part: Pair<Element, Map<String, DocxRel>>?, pageNum: Int): String {
-            if (part == null) return ""
-            val (root, partRels) = part
-            val mergedRels = if (partRels.isEmpty()) ctx.relsMap else ctx.relsMap + partRels
-            val partCtx = ctx.copy(
-                relsMap = mergedRels,
-                suppressEditIds = true,
-                editable = false,
-                pageNumberOneBased = pageNum,
-                totalPagesForField = totalPages
-            )
-            val html = renderContainerChildren(root, partCtx)
-            val plainCheck = html.replace(Regex("<[^>]*>"), "").replace("&nbsp;", "").trim()
-            return if (plainCheck.isEmpty() && "<img" !in html) "" else html
-        }
-
-        val headers = (1..totalPages).map { pNum ->
-            renderPart(if (pNum == 1) firstHdr else defaultHdr, pNum)
-        }
-        val footers = (1..totalPages).map { pNum ->
-            renderPart(if (pNum == 1) firstFtr else defaultFtr, pNum)
-        }
-        return headers to footers
-    }
-
-    private fun renderOmmlElementHtml(node: Element, ctx: DocxHtmlRenderContext): String {
-        val ce = if (ctx.editable) " contenteditable=\"false\"" else ""
-        return when (node.tagName) {
-            "m:oMathPara" -> {
-                val inner = buildString {
-                    for (i in 0 until node.childNodes.length) {
-                        val c = node.childNodes.item(i) as? Element ?: continue
-                        if (c.tagName == "m:oMathParaPr") continue
-                        append(renderOmmlInnerHtml(c, ctx))
-                    }
-                }
-                if (inner.isBlank()) "" else "<span class=\"omml-math omml-para\"$ce>$inner</span>"
-            }
-            "m:oMath" -> {
-                val inner = renderOmmlChildrenHtml(node, ctx)
-                if (inner.isBlank()) "" else "<span class=\"omml-math\"$ce>$inner</span>"
-            }
-            else -> renderOmmlInnerHtml(node, ctx)
-        }
-    }
-
-    private fun renderOmmlChildrenHtml(parent: Element, ctx: DocxHtmlRenderContext): String = buildString {
-        for (i in 0 until parent.childNodes.length) {
-            val c = parent.childNodes.item(i) as? Element ?: continue
-            append(renderOmmlInnerHtml(c, ctx))
-        }
-    }
-
-    private fun renderOmmlInnerHtml(el: Element, ctx: DocxHtmlRenderContext): String {
-        return when (el.tagName) {
-            "m:oMath", "m:oMathPara" -> renderOmmlChildrenHtml(el, ctx)
-            "m:r" -> {
-                val rPr = findFirstChild(el, "m:rPr")
-                val sty = rPr?.let { findFirstChild(it, "m:sty") }?.getAttribute("m:val")
-                val isNormal = sty == "p" || findFirstChild(rPr ?: el, "m:nor") != null
-                val wrPr = findFirstChild(el, "w:rPr")
-                val isBold = sty == "b" || sty == "bi" || wrPr?.let { findFirstChild(it, "w:b") } != null
-                val isItalic = sty == "bi" || (!isNormal && sty != "b")
-                val color = wrPr?.let { findFirstChild(it, "w:color") }?.getAttribute("w:val")?.let(::normalizeHexColor)
-                val tText = buildString {
-                    for (i in 0 until el.childNodes.length) {
-                        val c = el.childNodes.item(i) as? Element ?: continue
-                        if (c.tagName == "m:t" || c.tagName == "w:t") append(c.textContent.orEmpty())
-                    }
-                }
-                if (tText.isEmpty()) return ""
-                val styleStr = buildString {
-                    if (isBold) append("font-weight:700;")
-                    if (isItalic && tText.any { it.isLetter() }) append("font-style:italic;")
-                    if (color != null) append("color:$color;")
-                }
-                val escaped = escapeHtml(tText)
-                if (styleStr.isEmpty()) escaped else "<span style=\"$styleStr\">$escaped</span>"
-            }
-            "m:f" -> {
-                val num = findFirstChild(el, "m:num")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val den = findFirstChild(el, "m:den")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val fType = findFirstChild(el, "m:fPr")?.let { findFirstChild(it, "m:type") }?.getAttribute("m:val")
-                if (fType == "lin" || fType == "skw") {
-                    "$num / $den"
-                } else {
-                    "<span class=\"omml-frac\"><span class=\"omml-num\">$num</span><span class=\"omml-den\">$den</span></span>"
-                }
-            }
-            "m:sSup" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "$base<sup>$sup</sup>"
-            }
-            "m:sSub" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val sub = findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "$base<sub>$sub</sub>"
-            }
-            "m:sSubSup" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val sub = findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "$base<span class=\"omml-subsup\"><span>$sup</span><span>$sub</span></span>"
-            }
-            "m:sPre" -> {
-                val sub = findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "<span class=\"omml-subsup\"><span>$sup</span><span>$sub</span></span>$base"
-            }
-            "m:rad" -> {
-                val deg = findFirstChild(el, "m:deg")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val degHide = findFirstChild(el, "m:radPr")?.let { findFirstChild(it, "m:degHide") }?.getAttribute("m:val") == "1"
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val degHtml = if (!degHide && deg.isNotBlank()) "<span class=\"omml-rad-deg\">$deg</span>" else ""
-                "<span class=\"omml-rad\">$degHtml<span class=\"omml-rad-sign\">√</span><span class=\"omml-rad-body\">$body</span></span>"
-            }
-            "m:d" -> {
-                val dPr = findFirstChild(el, "m:dPr")
-                val begChrEl = dPr?.let { findFirstChild(it, "m:begChr") }
-                val endChrEl = dPr?.let { findFirstChild(it, "m:endChr") }
-                val sepChrEl = dPr?.let { findFirstChild(it, "m:sepChr") }
-                val begChr = if (begChrEl != null) begChrEl.getAttribute("m:val") else "("
-                val endChr = if (endChrEl != null) endChrEl.getAttribute("m:val") else ")"
-                val sepChr = if (sepChrEl != null) sepChrEl.getAttribute("m:val") else "|"
-                val items = findDirectChildren(el, "m:e").map { renderOmmlChildrenHtml(it, ctx) }
-                val sepHtml = if (sepChr.isNotEmpty()) " ${escapeHtml(sepChr)} " else " "
-                "<span class=\"omml-delim\">" +
-                    (if (begChr.isNotEmpty()) "<span class=\"omml-delim-chr\">${escapeHtml(begChr)}</span>" else "") +
-                    items.joinToString(sepHtml) +
-                    (if (endChr.isNotEmpty()) "<span class=\"omml-delim-chr\">${escapeHtml(endChr)}</span>" else "") +
-                    "</span>"
-            }
-            "m:m" -> {
-                val rows = findDirectChildren(el, "m:mr")
-                buildString {
-                    append("<table class=\"omml-matrix\">")
-                    for (mr in rows) {
-                        append("<tr>")
-                        for (cell in findDirectChildren(mr, "m:e")) {
-                            append("<td>${renderOmmlChildrenHtml(cell, ctx)}</td>")
-                        }
-                        append("</tr>")
-                    }
-                    append("</table>")
-                }
-            }
-            "m:eqArr" -> {
-                val rows = findDirectChildren(el, "m:e")
-                buildString {
-                    append("<span class=\"omml-eqarr\">")
-                    for (row in rows) {
-                        append("<span>${renderOmmlChildrenHtml(row, ctx)}</span>")
-                    }
-                    append("</span>")
-                }
-            }
-            "m:nary" -> {
-                val nPr = findFirstChild(el, "m:naryPr")
-                val op = nPr?.let { findFirstChild(it, "m:chr") }?.getAttribute("m:val")?.ifEmpty { null } ?: "∫"
-                val sub = findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val lim = if (sub.isNotBlank() || sup.isNotBlank()) {
-                    "<span class=\"omml-subsup\"><span>$sup</span><span>$sub</span></span>"
-                } else ""
-                "<span style=\"font-size:1.15em;\">${escapeHtml(op)}</span>$lim $body"
-            }
-            "m:func" -> {
-                val fName = findFirstChild(el, "m:fName")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "$fName $body"
-            }
-            "m:limLow" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val lim = findFirstChild(el, "m:lim")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "<span class=\"omml-lim\"><span>$base</span><span style=\"font-size:0.74em;\">$lim</span></span>"
-            }
-            "m:limUpp" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val lim = findFirstChild(el, "m:lim")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "<span class=\"omml-lim\"><span style=\"font-size:0.74em;\">$lim</span><span>$base</span></span>"
-            }
-            "m:bar" -> {
-                val pos = findFirstChild(el, "m:barPr")?.let { findFirstChild(it, "m:pos") }?.getAttribute("m:val")
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val cls = if (pos == "bot") "omml-bar-bot" else "omml-bar-top"
-                "<span class=\"$cls\">$body</span>"
-            }
-            "m:acc" -> {
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                val chr = findFirstChild(el, "m:accPr")?.let { findFirstChild(it, "m:chr") }?.getAttribute("m:val").orEmpty()
-                if (chr.isNotBlank()) "$body${escapeHtml(chr)}" else body
-            }
-            "m:borderBox" -> {
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, ctx) }.orEmpty()
-                "<span class=\"omml-box\">$body</span>"
-            }
-            "m:e", "m:box", "m:groupChr", "m:phant" -> renderOmmlChildrenHtml(el, ctx)
-            "w:r" -> renderRun(el, DocxStyleDef(), ctx)
-            else -> {
-                if (el.tagName.endsWith("Pr")) "" else renderOmmlChildrenHtml(el, ctx)
-            }
-        }
-    }
-
-    private fun extractOmmlPlainText(el: Element): String {
-        return when (el.tagName) {
-            "m:t", "w:t" -> el.textContent.orEmpty()
-            "m:f" -> {
-                val num = findFirstChild(el, "m:num")?.let(::extractOmmlPlainText).orEmpty().trim()
-                val den = findFirstChild(el, "m:den")?.let(::extractOmmlPlainText).orEmpty().trim()
-                "($num)/($den)"
-            }
-            "m:sSup" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                val s = findFirstChild(el, "m:sup")?.let(::extractOmmlPlainText).orEmpty()
-                "$e^($s)"
-            }
-            "m:sSub" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                val s = findFirstChild(el, "m:sub")?.let(::extractOmmlPlainText).orEmpty()
-                "${e}_($s)"
-            }
-            "m:sSubSup" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                val sub = findFirstChild(el, "m:sub")?.let(::extractOmmlPlainText).orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let(::extractOmmlPlainText).orEmpty()
-                "${e}_($sub)^($sup)"
-            }
-            "m:rad" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                "√($e)"
-            }
-            "m:d" -> {
-                val dPr = findFirstChild(el, "m:dPr")
-                val beg = dPr?.let { findFirstChild(it, "m:begChr") }?.getAttribute("m:val") ?: "("
-                val end = dPr?.let { findFirstChild(it, "m:endChr") }?.getAttribute("m:val") ?: ")"
-                val items = findDirectChildren(el, "m:e").joinToString(" | ") { extractOmmlPlainText(it) }
-                "$beg$items$end"
-            }
-            "m:m" -> findDirectChildren(el, "m:mr").joinToString("; ") { mr ->
-                findDirectChildren(mr, "m:e").joinToString(", ") { extractOmmlPlainText(it) }
-            }
-            "m:eqArr" -> findDirectChildren(el, "m:e").joinToString("; ") { extractOmmlPlainText(it) }
-            "m:nary" -> {
-                val op = findFirstChild(el, "m:naryPr")?.let { findFirstChild(it, "m:chr") }?.getAttribute("m:val")?.ifEmpty { null } ?: "∫"
-                val sub = findFirstChild(el, "m:sub")?.let(::extractOmmlPlainText).orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let(::extractOmmlPlainText).orEmpty()
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                "$op${if (sub.isNotBlank()) "_$sub" else ""}${if (sup.isNotBlank()) "^$sup" else ""} $e"
-            }
-            else -> {
-                if (el.tagName.endsWith("Pr")) return ""
-                buildString {
-                    for (i in 0 until el.childNodes.length) {
-                        val c = el.childNodes.item(i) as? Element ?: continue
-                        append(extractOmmlPlainText(c))
-                    }
-                }
-            }
-        }
-    }
-
-    private fun findFirstChild(parent: Element, tagName: String): Element? {
-        val list = parent.childNodes
-        for (i in 0 until list.length) {
-            val n = list.item(i)
-            if (n.nodeType == Node.ELEMENT_NODE && (n as Element).tagName == tagName) return n
-        }
-        return null
-    }
-
-    private fun findLastChild(parent: Element, tagName: String): Element? {
-        var found: Element? = null
-        val list = parent.childNodes
-        for (i in 0 until list.length) {
-            val n = list.item(i)
-            if (n.nodeType == Node.ELEMENT_NODE && (n as Element).tagName == tagName) found = n
-        }
-        return found
-    }
-
-    private fun findDirectChildren(parent: Element, tagName: String): List<Element> {
-        val out = mutableListOf<Element>()
-        val list = parent.childNodes
-        for (i in 0 until list.length) {
-            val n = list.item(i)
-            if (n.nodeType == Node.ELEMENT_NODE && (n as Element).tagName == tagName) out.add(n)
-        }
-        return out
-    }
-
-    private fun findFirstDescendant(parent: Element, tagName: String): Element? {
-        val list = parent.childNodes
-        for (i in 0 until list.length) {
-            val n = list.item(i)
-            if (n.nodeType == Node.ELEMENT_NODE) {
-                val el = n as Element
-                if (el.tagName == tagName) return el
-                val deeper = findFirstDescendant(el, tagName)
-                if (deeper != null) return deeper
-            }
-        }
-        return null
-    }
-
-    private fun normalizeHexColor(raw: String?): String? {
-        val v = raw?.trim().orEmpty()
-        if (v.isBlank() || v.equals("auto", true) || v.equals("none", true) || v.equals("transparent", true)) return null
-        val clean = v.removePrefix("#")
-        return if (clean.length == 6 && clean.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) "#$clean" else null
-    }
-
-    private fun highlightNameToHex(name: String?): String? = when (name?.lowercase()) {
-        "yellow" -> "#FFF59D"
-        "green" -> "#B9F6CA"
-        "cyan" -> "#B2EBF2"
-        "magenta" -> "#F8BBD0"
-        "blue" -> "#BBDEFB"
-        "red" -> "#FFCDD2"
-        "lightgray", "lightGray" -> "#E0E0E0"
-        "darkgray", "darkGray" -> "#BDBDBD"
-        else -> null
-    }
-
-    private fun borderToCss(borderEl: Element): String? {
-        val valAttr = borderEl.getAttribute("w:val")
-        if (valAttr.equals("none", true) || valAttr.equals("nil", true) || valAttr.isBlank()) return "none"
-        val szEighthPt = borderEl.getAttribute("w:sz").toFloatOrNull() ?: 4f
-        val px = (szEighthPt / 8f * 1.33f).coerceIn(1f, 6f)
-        val col = normalizeHexColor(borderEl.getAttribute("w:color")) ?: "#333333"
-        val lineStyle = when (valAttr.lowercase()) {
-            "dashed" -> "dashed"
-            "dotted" -> "dotted"
-            "double" -> "double"
-            else -> "solid"
-        }
-        return "${"%.1f".format(java.util.Locale.US, px)}px $lineStyle $col"
-    }
-
-    private fun marPt(marEl: Element?, attr: String, fallbackPt: Float): Float {
-        val child = marEl?.let { findFirstChild(it, attr) } ?: return fallbackPt
-        return (child.getAttribute("w:w").toFloatOrNull()?.div(20f) ?: fallbackPt).coerceIn(0f, 72f)
-    }
-
-    private fun mapAlignment(jc: String?): String = when (jc?.lowercase()) {
-        "center" -> "center"
-        "right", "end" -> "right"
-        "both", "distribute" -> "justify"
-        else -> "left"
+    private fun parseEvenAndOddHeaders(settingsBytes: ByteArray?): Boolean {
+        if (settingsBytes == null) return false
+        return runCatching {
+            val root = parseDom(settingsBytes).documentElement ?: return@runCatching false
+            val flagEl = findFirstChild(root, "w:evenAndOddHeaders") ?: return@runCatching false
+            val v = flagEl.getAttribute("w:val")
+            v != "0" && !v.equals("false", true)
+        }.getOrDefault(false)
     }
 
     private data class PreparedImage(
@@ -2871,15 +1255,6 @@ class DocxService {
 
     private fun mapCssFontToFamilyName(css: String?): String = mapWordFontToFamilyName(css)
 
-    private fun wordFontToCssFallback(rawFont: String?): String? {
-        val f = rawFont?.trim().orEmpty()
-        if (f.isBlank()) return null
-        val fam = mapWordFontToFamilyName(f)
-        val baseCss = familyNameToCssFont(fam)
-        val safeName = f.replace("'", "")
-        return "'$safeName',$baseCss"
-    }
-
     private fun familyNameToWordFont(family: String): String = when (family) {
         "Serif" -> "Georgia"
         "Classic" -> "Times New Roman"
@@ -2890,12 +1265,12 @@ class DocxService {
     }
 
     private fun familyNameToCssFont(family: String): String = when (family) {
-        "Serif" -> "Georgia,'Times New Roman',serif"
-        "Classic" -> "'Times New Roman',Times,serif"
-        "Mono" -> "'JetBrains Mono','Courier New',Consolas,monospace"
-        "Clean" -> "Arial,Helvetica,sans-serif"
+        "Serif" -> "Georgia,'Caladea','Times New Roman',serif"
+        "Classic" -> "'Times New Roman','Tinos',Times,serif"
+        "Mono" -> "'JetBrains Mono','Cousine','Courier New',Consolas,monospace"
+        "Clean" -> "Arial,'Arimo',Helvetica,sans-serif"
         "Script" -> "cursive,serif"
-        else -> "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif"
+        else -> "'Carlito','Arimo',-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif"
     }
 
     private fun familyNameToTypeface(family: String): Typeface = when (family) {
@@ -2904,13 +1279,8 @@ class DocxService {
         else -> Typeface.SANS_SERIF
     }
 
-    private fun escapeXml(s: String): String = s
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-
-    private fun escapeHtml(s: String): String = escapeXml(s)
+    private fun escapeXml(s: String): String = DocxDomUtils.escapeXml(s)
+    private fun escapeHtml(s: String): String = DocxDomUtils.escapeHtml(s)
 
     private fun buildWysiwygEditorScript(defaultFontPt: Float, defaultColorHex: String): String = """
 <script>
@@ -2944,21 +1314,21 @@ class DocxService {
   function mapCssFont(ff) {
     var f = (ff || '').toLowerCase();
     if (!f) return 'Sans';
-    if (f.indexOf('mono') >= 0 || f.indexOf('courier') >= 0 || f.indexOf('jetbrains') >= 0) return 'Mono';
-    if (f.indexOf('times') >= 0) return 'Classic';
-    if (f.indexOf('georgia') >= 0 || f.indexOf('serif') >= 0 && f.indexOf('sans') < 0) return 'Serif';
-    if (f.indexOf('arial') >= 0 || f.indexOf('helvetica') >= 0) return 'Clean';
+    if (f.indexOf('mono') >= 0 || f.indexOf('courier') >= 0 || f.indexOf('cousine') >= 0 || f.indexOf('jetbrains') >= 0) return 'Mono';
+    if (f.indexOf('times') >= 0 || f.indexOf('tinos') >= 0) return 'Classic';
+    if (f.indexOf('georgia') >= 0 || f.indexOf('caladea') >= 0 || (f.indexOf('serif') >= 0 && f.indexOf('sans') < 0)) return 'Serif';
+    if (f.indexOf('arial') >= 0 || f.indexOf('arimo') >= 0 || f.indexOf('helvetica') >= 0) return 'Clean';
     if (f.indexOf('cursive') >= 0 || f.indexOf('comic') >= 0 || f.indexOf('script') >= 0) return 'Script';
     return 'Sans';
   }
 
   function fontToCss(name) {
-    if (name === 'Serif') return "Georgia,'Times New Roman',serif";
-    if (name === 'Classic') return "'Times New Roman',Times,serif";
-    if (name === 'Mono') return "'JetBrains Mono','Courier New',Consolas,monospace";
-    if (name === 'Clean') return "Arial,Helvetica,sans-serif";
+    if (name === 'Serif') return "Georgia,'Caladea','Times New Roman',serif";
+    if (name === 'Classic') return "'Times New Roman','Tinos',Times,serif";
+    if (name === 'Mono') return "'JetBrains Mono','Cousine','Courier New',Consolas,monospace";
+    if (name === 'Clean') return "Arial,'Arimo',Helvetica,sans-serif";
     if (name === 'Script') return "cursive,serif";
-    return "-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif";
+    return "'Carlito','Arimo',-apple-system,'Plus Jakarta Sans','Segoe UI',Roboto,Calibri,sans-serif";
   }
 
   function getActiveParaEl() {
@@ -3038,7 +1408,7 @@ class DocxService {
       }
       if (node.nodeType !== 1) return;
       var tag = node.tagName.toLowerCase();
-      if (tag === 'img' || node.classList.contains('li-marker') || node.classList.contains('omml-math')) return;
+      if (tag === 'img' || tag === 'svg' || node.classList.contains('li-marker') || node.classList.contains('omml-math')) return;
       if (tag === 'br') {
         var isTrailingPlaceholder = !node.nextSibling && node.parentNode === root && runs.length === 0;
         if (!isTrailingPlaceholder && runs.length > 0) {
@@ -3462,4 +1832,3 @@ class DocxService {
 </script>
 """.trimIndent()
 }
-

@@ -160,4 +160,47 @@ class DocxOoxmlEditorTest {
         assertTrue(xmlText.contains("999"))
         assertTrue(xmlText.contains("Quarterly Report"))
     }
+
+    @Test
+    fun editingParagraphPreservesEmbeddedOmmlMathAndOleObject() {
+        val input = tempFolder.newFile("math_edit.docx")
+        val output = tempFolder.newFile("math_edited.docx")
+        val docXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+              <w:body>
+                <w:p>
+                  <w:r><w:t>Find Laplace transform of </w:t></w:r>
+                  <m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>t</m:t></m:r></m:den></m:f></m:oMath>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
+              </w:body>
+            </w:document>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        ZipOutputStream(FileOutputStream(input)).use { zos ->
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write(docXml)
+            zos.closeEntry()
+        }
+
+        val res = DocxOoxmlEditor.applyBatchPatch(
+            sourceFile = input,
+            outputFile = output,
+            patch = EditableBatchPatch(
+                updates = listOf(
+                    EditableParagraphUpdate(
+                        pId = "p_0",
+                        runs = listOf(EditableRunSpec(text = "Compute Laplace transform of "))
+                    )
+                )
+            )
+        )
+        assertTrue(res.changed)
+        val updatedXml = DocxOoxmlEditor.loadZipEntries(output)["word/document.xml"]!!.toString(Charsets.UTF_8)
+        assertTrue(updatedXml.contains("Compute Laplace transform of"))
+        assertTrue(updatedXml.contains("<m:oMath>"))
+        assertTrue(updatedXml.contains("<m:f>"))
+    }
 }
