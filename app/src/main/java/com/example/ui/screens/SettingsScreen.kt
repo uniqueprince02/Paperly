@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -712,6 +713,67 @@ fun SettingsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                    )
+
+                    // d) ⭐ Rate on GitHub
+                    val starTint = if (isDark) {
+                        Color(0xFFFACC15).copy(alpha = 0.14f)
+                    } else {
+                        Color(0xFFFEF08A).copy(alpha = 0.35f)
+                    }
+                    val starBorder = if (isDark) {
+                        Color(0xFFFACC15).copy(alpha = 0.38f)
+                    } else {
+                        Color(0xFFD97706).copy(alpha = 0.42f)
+                    }
+                    val starIconColor = if (isDark) Color(0xFFFDE047) else Color(0xFFD97706)
+                    val githubRepoUrl = if (effectiveGithubRepo.isNotBlank() && effectiveGithubRepo.contains('/')) {
+                        "https://github.com/${effectiveGithubRepo.trim().trim('/')}"
+                    } else {
+                        SupportConstants.GITHUB_REPO_URL
+                    }
+
+                    GlassRow(
+                        title = "\u2B50 Rate on GitHub",
+                        subtitle = "Give Paperly a star on GitHub",
+                        accessibilityLabel = "Rate on GitHub, opens Paperly repository in browser",
+                        isDark = isDark,
+                        reduceMotion = a11y.reduceMotion,
+                        reduceTransparency = a11y.reduceTransparency,
+                        highlightTint = starTint,
+                        highlightBorder = starBorder,
+                        onClick = {
+                            openExternalUrl(context, githubRepoUrl) {
+                                mainVm.showToast("Unable to open GitHub link.", com.example.ui.components.MessageType.ERROR)
+                            }
+                        },
+                        leadingContent = {
+                            GlassIconBadge(
+                                isDark = isDark,
+                                tint = starIconColor,
+                                containerColor = if (isDark) {
+                                    Color(0xFFFACC15).copy(alpha = 0.20f)
+                                } else {
+                                    Color(0xFFFEF3C7).copy(alpha = 0.90f)
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = null,
+                                    tint = starIconColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        },
+                        trailingChevron = {
+                            Icon(
+                                Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = starIconColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_rate_github_row")
                     )
                 }
 

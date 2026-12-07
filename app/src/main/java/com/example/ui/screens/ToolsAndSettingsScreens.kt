@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.GridView
@@ -126,7 +127,8 @@ fun ToolsHubScreen(
     onOpenPdfToolPicker: (String) -> Unit,
     onOpenScannerFromImages: () -> Unit,
     onOpenPageComposer: () -> Unit,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val tabs = listOf("Quick Tools", "Merge PDF", "Images to PDF", "Batch Queue", "Compare Text", "Convert")
     var selectedTab by remember(initialTool) {
@@ -165,6 +167,13 @@ fun ToolsHubScreen(
                     navigationIcon = {
                         IconButton(onClick = onNavigateBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        if (onOpenPaperlyHome != null) {
+                            IconButton(onClick = onOpenPaperlyHome) {
+                                Icon(Icons.Default.Home, contentDescription = "Open Paperly Home")
+                            }
                         }
                     }
                 )

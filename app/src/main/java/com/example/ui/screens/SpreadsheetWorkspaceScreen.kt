@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
@@ -181,7 +182,8 @@ private enum class SheetModalDialog {
 @Composable
 fun SpreadsheetWorkspaceScreen(
     mainVm: MainViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
@@ -1082,6 +1084,13 @@ fun SpreadsheetWorkspaceScreen(
                                     text = { Text(if (darkGrid) "Light Grid Surround" else "Dark Grid Mode") },
                                     onClick = { showOverflowMenu = false; darkGrid = !darkGrid }
                                 )
+                                if (onOpenPaperlyHome != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open Paperly Home") },
+                                        leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                        onClick = { showOverflowMenu = false; onOpenPaperlyHome() }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1573,7 +1582,8 @@ fun SpreadsheetWorkspaceScreen(
                         out.writeText(mainVm.spreadsheetService.exportToJson(activeSheet))
                         mainVm.requestSaveAs(out, mainVm.reservePaperlyName("json").fullFileName, "application/json")
                     }
-                )
+                ),
+                onOpenPaperlyHome = onOpenPaperlyHome
             )
         }
 

@@ -145,7 +145,8 @@ import kotlin.math.roundToInt
 @Composable
 fun TextCodeWorkspaceScreen(
     mainVm: MainViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
@@ -340,7 +341,8 @@ fun TextCodeWorkspaceScreen(
                         mainVm.requestSaveAs(out, mainVm.reservePaperlyName("docx").fullFileName, FileHelperService.mimeForExtension("docx"))
                     }
                 }
-            )
+            ),
+            onOpenPaperlyHome = onOpenPaperlyHome
         )
     }
 
@@ -454,7 +456,7 @@ fun TextCodeWorkspaceScreen(
                             isCasting = tvCastStatus.isRunning,
                             isDark = isDark,
                             reduceTransparency = a11y.reduceTransparency,
-                            onBack = onNavigateBack,
+                            onBack = handleBack,
                             onRenameClick = { showRenameDialog = true },
                             onCastClick = openOrStartTvCast,
                             onPdfExport = exportAsPdf,

@@ -248,4 +248,198 @@ class DocxServiceTest {
         assertTrue(!htmlOut.html.contains("initial-scale=1.0"))
         assertTrue(htmlOut.viewportCssWidthPx > 700)
     }
+
+    @Test
+    fun renderDocxToHtmlDocument_resolvesTableGridStyleAndSplitsTableOnLastRenderedPageBreak() = runBlocking {
+        val docxFile = tempFolder.newFile("question_bank.docx")
+        val mediaOutDir = tempFolder.newFolder("media_qbank")
+
+        val stylesXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:style w:type="table" w:styleId="TableGrid">
+                <w:name w:val="Table Grid"/>
+                <w:tblPr>
+                  <w:tblBorders>
+                    <w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+                    <w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+                    <w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+                    <w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+                    <w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+                    <w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+                  </w:tblBorders>
+                </w:tblPr>
+              </w:style>
+            </w:styles>
+        """.trimIndent()
+
+        val footerXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:p>
+                <w:pPr><w:jc w:val="center"/></w:pPr>
+                <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+              </w:p>
+            </w:ftr>
+        """.trimIndent()
+
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                        xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+                        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                        xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+                        xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+              <w:body>
+                <w:p>
+                  <w:pPr><w:jc w:val="center"/></w:pPr>
+                  <w:r>
+                    <w:drawing>
+                      <wp:anchor behindDoc="0">
+                        <wp:positionH relativeFrom="margin"><wp:align>left</wp:align></wp:positionH>
+                        <wp:extent cx="600000" cy="600000"/>
+                        <a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdLogoL"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>
+                      </wp:anchor>
+                    </w:drawing>
+                  </w:r>
+                  <w:r>
+                    <w:drawing>
+                      <wp:anchor behindDoc="0">
+                        <wp:positionH relativeFrom="margin"><wp:align>right</wp:align></wp:positionH>
+                        <wp:extent cx="600000" cy="600000"/>
+                        <a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdLogoR"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>
+                      </wp:anchor>
+                    </w:drawing>
+                  </w:r>
+                  <w:r><w:rPr><w:b/></w:rPr><w:t>Global Academy of Technology</w:t></w:r>
+                </w:p>
+                <w:tbl>
+                  <w:tblPr>
+                    <w:tblStyle w:val="TableGrid"/>
+                    <w:tblW w:w="0" w:type="auto"/>
+                  </w:tblPr>
+                  <w:tblGrid>
+                    <w:gridCol w:w="900"/>
+                    <w:gridCol w:w="6200"/>
+                    <w:gridCol w:w="1000"/>
+                  </w:tblGrid>
+                  <w:tr>
+                    <w:tc><w:p><w:r><w:t>Q. No.</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>Questions</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>Marks</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                  <w:tr>
+                    <w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc>
+                    <w:tc>
+                      <w:p>
+                        <w:r><w:t xml:space="preserve">Find the Laplace transform of </w:t></w:r>
+                        <m:oMath>
+                          <m:f>
+                            <m:num><m:r><m:t>1-cos3t</m:t></m:r></m:num>
+                            <m:den><m:r><m:t>t</m:t></m:r></m:den>
+                          </m:f>
+                        </m:oMath>
+                      </w:p>
+                    </w:tc>
+                    <w:tc><w:p><w:r><w:t>6</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                  <w:tr>
+                    <w:tc><w:p><w:r><w:lastRenderedPageBreak/><w:t>2</w:t></w:r></w:p></w:tc>
+                    <w:tc>
+                      <w:p>
+                        <w:r><w:t xml:space="preserve">Express </w:t></w:r>
+                        <m:oMath>
+                          <m:rad><m:e><m:r><m:t>s</m:t></m:r></m:e></m:rad>
+                        </m:oMath>
+                      </w:p>
+                    </w:tc>
+                    <w:tc><w:p><w:r><w:t>7</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                </w:tbl>
+                <w:sectPr>
+                  <w:footerReference w:type="default" r:id="rIdFtr1"/>
+                  <w:pgSz w:w="11906" w:h="16838"/>
+                  <w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/>
+                </w:sectPr>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        val relsXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rIdLogoL" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo_l.png"/>
+              <Relationship Id="rIdLogoR" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo_r.png"/>
+              <Relationship Id="rIdFtr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+            </Relationships>
+        """.trimIndent()
+
+        ZipOutputStream(FileOutputStream(docxFile)).use { zos ->
+            fun put(name: String, bytes: ByteArray) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+            put("word/document.xml", documentXml.toByteArray(Charsets.UTF_8))
+            put("word/styles.xml", stylesXml.toByteArray(Charsets.UTF_8))
+            put("word/footer1.xml", footerXml.toByteArray(Charsets.UTF_8))
+            put("word/_rels/document.xml.rels", relsXml.toByteArray(Charsets.UTF_8))
+            put("word/media/logo_l.png", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+            put("word/media/logo_r.png", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+        }
+
+        val service = DocxService()
+        val rendered = service.renderDocxToHtmlDocument(docxFile, mediaOutDir, fitLandscape = false)
+
+        // Page 1 holds row 0 & 1; Page 2 holds row 2 after <w:lastRenderedPageBreak/> inside <w:tr>
+        assertEquals(2, rendered.pageCount)
+        assertTrue(rendered.html.contains("data-page-index=\"0\""))
+        assertTrue(rendered.html.contains("data-page-index=\"1\""))
+        // TableGrid borders resolved and word-break:normal applied
+        assertTrue(rendered.html.contains("border-top:1.0px solid #333333"))
+        assertTrue(rendered.html.contains("border-left:1.0px solid #333333"))
+        assertTrue(rendered.html.contains("word-break:normal"))
+        // OMML math equations rendered cleanly
+        assertTrue(rendered.html.contains("omml-frac"))
+        assertTrue(rendered.html.contains("1-cos3t"))
+        assertTrue(rendered.html.contains("omml-rad"))
+        // Floating header logos positioned left and right
+        assertTrue(rendered.html.contains("float:left"))
+        assertTrue(rendered.html.contains("float:right"))
+        // Footer rendered with page numbers 1 and 2
+        assertTrue(rendered.html.contains("docx-footer"))
+
+        // readDocx also captures OMML math text inside table cells
+        val blocks = service.readDocx(docxFile, mediaOutDir)
+        val tableBlock = blocks.first { it.type == RichBlockType.TABLE }
+        assertTrue(tableBlock.tableRows.flatten().any { it.contains("1-cos3t") && it.contains("t") })
+    }
+
+    @Test
+    fun renderDocxToHtmlDocument_splitsLongUnmarkedDocumentAcrossMultiplePages() = runBlocking {
+        val docxFile = tempFolder.newFile("unmarked_long.docx")
+        val mediaOutDir = tempFolder.newFolder("media_long")
+        val paras = (1..95).joinToString("") { idx ->
+            "<w:p><w:r><w:t>Question $idx: Evaluate the line integral along the given closed curve cleanly with full working steps and final proof.</w:t></w:r></w:p>"
+        }
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                $paras
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/></w:sectPr>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        ZipOutputStream(FileOutputStream(docxFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write(documentXml.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val rendered = DocxService().renderDocxToHtmlDocument(docxFile, mediaOutDir, fitLandscape = false)
+        assertTrue("Expected multi-page split for long document, got ${rendered.pageCount}", rendered.pageCount >= 3)
+    }
 }

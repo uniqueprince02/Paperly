@@ -175,7 +175,8 @@ import kotlin.math.roundToInt
 fun PdfWorkspaceScreen(
     mainVm: MainViewModel,
     onNavigateBack: () -> Unit,
-    onOpenFileOptions: ((FileOptionsTarget, (PdfWorkspaceTab) -> Unit) -> Unit)? = null
+    onOpenFileOptions: ((FileOptionsTarget, (PdfWorkspaceTab) -> Unit) -> Unit)? = null,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
@@ -435,7 +436,8 @@ fun PdfWorkspaceScreen(
                         mimeType = "application/pdf"
                     )
                 },
-                onShare = { performSharePdf() }
+                onShare = { performSharePdf() },
+                onOpenPaperlyHome = onOpenPaperlyHome
             )
         }
     }

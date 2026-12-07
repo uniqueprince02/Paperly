@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -142,7 +143,8 @@ private val PptReaderDividerColor = Color(0xFF2B2E33)
 fun PptxWorkspaceScreen(
     mainVm: MainViewModel,
     onNavigateBack: () -> Unit,
-    onOpenFileOptions: ((FileOptionsTarget) -> Unit)? = null
+    onOpenFileOptions: ((FileOptionsTarget) -> Unit)? = null,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
@@ -426,7 +428,8 @@ fun PptxWorkspaceScreen(
                     txt.writeText(mainVm.pptxService.exportText(slides, asMarkdown = false))
                     mainVm.requestSaveAs(txt, mainVm.reservePaperlyName("txt").fullFileName, "text/plain")
                 }
-            )
+            ),
+            onOpenPaperlyHome = onOpenPaperlyHome
         )
     }
 
@@ -646,6 +649,16 @@ fun PptxWorkspaceScreen(
                                             }
                                         }
                                     )
+                                    if (onOpenPaperlyHome != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open Paperly Home") },
+                                            leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                            onClick = {
+                                                showCompactOverflow = false
+                                                onOpenPaperlyHome()
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

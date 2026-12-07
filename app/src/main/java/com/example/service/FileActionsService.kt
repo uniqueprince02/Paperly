@@ -60,7 +60,8 @@ enum class FileOptionAction {
     PRINT,
     ADD_TO_HOME_SCREEN,
     INFO,
-    DELETE
+    DELETE,
+    OPEN_PAPERLY_HOME
 }
 
 data class FileOptionRowSpec(
@@ -89,9 +90,17 @@ object FileOptionsConfig {
         canDelete: Boolean,
         canRename: Boolean = true,
         supportsPrint: Boolean = true,
-        supportsPinShortcut: Boolean = true
+        supportsPinShortcut: Boolean = true,
+        showOpenPaperlyHome: Boolean = false
     ): FileOptionsMenuSpec {
         val group1 = mutableListOf<FileOptionRowSpec>()
+
+        if (showOpenPaperlyHome) {
+            group1 += FileOptionRowSpec(
+                action = FileOptionAction.OPEN_PAPERLY_HOME,
+                label = "Open Paperly Home"
+            )
+        }
 
         when (docType) {
             DocType.PDF -> {

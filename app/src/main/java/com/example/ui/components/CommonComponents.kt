@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -409,7 +410,8 @@ fun ExportBottomSheet(
     onDismiss: () -> Unit,
     onSaveCopyAs: () -> Unit,
     onShare: () -> Unit,
-    extraActions: List<Pair<String, () -> Unit>> = emptyList()
+    extraActions: List<Pair<String, () -> Unit>> = emptyList(),
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val a11y = rememberGlassAccessibilityPrefs()
@@ -455,6 +457,17 @@ fun ExportBottomSheet(
                     modifier = Modifier
                         .liquidGlassSurface(isDark = isDark, reduceTransparency = a11y.reduceTransparency, cornerRadius = 16.dp, elevation = 2.dp)
                         .clickable { onDismiss(); action() }
+                )
+            }
+            if (onOpenPaperlyHome != null) {
+                ListItem(
+                    headlineContent = { Text("Open Paperly Home") },
+                    supportingContent = { Text("Browse all documents and tools in Paperly") },
+                    leadingContent = { Icon(Icons.Default.Home, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    modifier = Modifier
+                        .liquidGlassSurface(isDark = isDark, reduceTransparency = a11y.reduceTransparency, cornerRadius = 16.dp, elevation = 2.dp)
+                        .testTag("export_sheet_open_home")
+                        .clickable { onDismiss(); onOpenPaperlyHome() }
                 )
             }
             Spacer(Modifier.height(16.dp))

@@ -32,6 +32,12 @@ class FileHelperService(private val context: Context) {
         return dir
     }
 
+    fun externalWorkspaceDir(): File {
+        val dir = File(workspaceDir(), EXTERNAL_WORKSPACE_SUBDIR)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
     fun exportsDir(): File {
         val dir = File(context.cacheDir, "exports")
         if (!dir.exists()) dir.mkdirs()
@@ -55,23 +61,65 @@ class FileHelperService(private val context: Context) {
         }
     }
 
+    fun cleanupWorkspaceCache(maxAgeMs: Long = DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS) {
+        val root = File(context.cacheDir, "workspace")
+        if (!root.exists()) return
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        root.listFiles()?.forEach { child ->
+            if (child.name == EXTERNAL_WORKSPACE_SUBDIR && child.isDirectory) {
+                child.listFiles()?.forEach { extChild ->
+                    if (maxAgeMs <= 0L || extChild.lastModified() < cutoff) {
+                        extChild.deleteRecursively()
+                    }
+                }
+            } else if (maxAgeMs <= 0L || child.lastModified() < cutoff) {
+                child.deleteRecursively()
+            }
+        }
+    }
+
+    fun cleanupExternalWorkspaceFile(file: File?) {
+        if (file == null) return
+        runCatching {
+            val extRoot = externalWorkspaceDir().canonicalFile
+            val targetCanonical = file.canonicalFile
+            if (!targetCanonical.path.startsWith(extRoot.path + File.separator)) return
+            val parent = targetCanonical.parentFile
+            if (parent != null && parent.canonicalFile != extRoot) {
+                parent.deleteRecursively()
+            } else {
+                targetCanonical.delete()
+            }
+        }
+    }
+
     fun createTempFile(prefix: String, ext: String): File {
         val cleanExt = ext.trimStart('.')
         return File(exportsDir(), "${prefix}_${UUID.randomUUID().toString().take(8)}.$cleanExt")
     }
 
     fun inspectUri(uri: Uri): InspectedFile {
-        var displayName = "document"
+        if (!IncomingIntentParser.isAllowedScheme(uri.scheme)) {
+            return InspectedFile(
+                name = "document",
+                sizeBytes = 0L,
+                mimeType = "",
+                docType = DocType.UNSUPPORTED,
+                unsupportedReason = "Unsupported URI scheme (${uri.scheme ?: "unknown"}). Only local files and content providers are supported."
+            )
+        }
+
+        var rawDisplayName: String? = null
         var sizeBytes = 0L
-        val mimeType = context.contentResolver.getType(uri).orEmpty()
+        val mimeType = runCatching { context.contentResolver.getType(uri).orEmpty() }.getOrDefault("")
 
         runCatching {
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) {
-                        displayName = cursor.getString(nameIdx) ?: displayName
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        rawDisplayName = cursor.getString(nameIdx)
                     }
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
                         sizeBytes = cursor.getLong(sizeIdx)
@@ -80,10 +128,29 @@ class FileHelperService(private val context: Context) {
             }
         }
 
-        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.US)
+        if (sizeBytes <= 0L && uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            sizeBytes = runCatching { File(uri.path!!).length() }.getOrDefault(0L)
+        }
+
+        val sanitizedName = IncomingIntentParser.sanitizeIncomingFileName(
+            rawName = rawDisplayName,
+            fallbackSegment = uri.lastPathSegment,
+            mimeType = mimeType
+        )
+        val ext = sanitizedName.substringAfterLast('.', "").lowercase(Locale.US)
+        if (IncomingIntentParser.isDangerousFile(ext, mimeType)) {
+            return InspectedFile(
+                name = sanitizedName,
+                sizeBytes = sizeBytes,
+                mimeType = mimeType,
+                docType = DocType.UNSUPPORTED,
+                unsupportedReason = "Executable or installer files cannot be opened in Paperly for security reasons."
+            )
+        }
+
         val (docType, reason) = classifyFile(ext, mimeType)
         return InspectedFile(
-            name = displayName,
+            name = sanitizedName,
             sizeBytes = sizeBytes,
             mimeType = mimeType,
             docType = docType,
@@ -96,7 +163,7 @@ class FileHelperService(private val context: Context) {
             ext == "doc" || mimeType == "application/msword" -> DocType.UNSUPPORTED to
                 "Legacy binary .doc files are not supported on-device. Please convert or save the file as .docx or .pdf first."
             ext == "xls" || mimeType == "application/vnd.ms-excel" -> DocType.XLSX to null
-            ext == "pdf" || mimeType == "application/pdf" -> DocType.PDF to null
+            ext == "pdf" || mimeType == "application/pdf" || mimeType == "application/x-pdf" -> DocType.PDF to null
             ext == "docx" || mimeType.contains("wordprocessingml") -> DocType.DOCX to null
             ext == "xlsx" || mimeType.contains("spreadsheetml") -> DocType.XLSX to null
             ext == "csv" || mimeType == "text/csv" || mimeType == "text/comma-separated-values" -> DocType.CSV to null
@@ -107,6 +174,26 @@ class FileHelperService(private val context: Context) {
             ext == "txt" || ext == "log" || ext == "xml" || ext == "kt" || mimeType.startsWith("text/") -> DocType.TXT to null
             ext in listOf("jpg", "jpeg", "png", "webp", "bmp") || mimeType.startsWith("image/") -> DocType.IMAGE to null
             else -> DocType.UNSUPPORTED to "Unsupported format (${if (ext.isNotBlank()) ".$ext" else mimeType.ifBlank { "unknown" }}). Supported: PDF, DOCX, XLSX, XLS, CSV, PPT, PPTX, TXT, MD, JSON, HTML, JPG, PNG, WebP."
+        }
+    }
+
+    suspend fun copyUriToExternalCacheFile(uri: Uri, preferredName: String): File = withContext(Dispatchers.IO) {
+        val safeName = IncomingIntentParser.sanitizeIncomingFileName(preferredName)
+        val batchDir = File(externalWorkspaceDir(), UUID.randomUUID().toString().take(8)).apply { mkdirs() }
+        val dest = File(batchDir, safeName)
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            } ?: throw IllegalStateException("Unable to read selected file.")
+            if (dest.length() == 0L) {
+                throw IllegalStateException("The selected file appears to be empty.")
+            }
+            dest
+        } catch (t: Throwable) {
+            runCatching { batchDir.deleteRecursively() }
+            throw t
         }
     }
 
@@ -332,7 +419,9 @@ class FileHelperService(private val context: Context) {
 
     companion object {
         private const val SHARE_STAGING_DIR = "share_staging"
+        private const val EXTERNAL_WORKSPACE_SUBDIR = "external"
         private const val DEFAULT_STAGING_MAX_AGE_MS = 15L * 60L * 1000L
+        const val DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
         fun formatBytes(bytes: Long): String {
             if (bytes < 1024) return "$bytes B"

@@ -164,7 +164,8 @@ import kotlin.math.roundToInt
 @Composable
 fun DocxWorkspaceScreen(
     mainVm: MainViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
@@ -883,7 +884,8 @@ fun DocxWorkspaceScreen(
                         }
                     }
                 }
-            )
+            ),
+            onOpenPaperlyHome = onOpenPaperlyHome
         )
     }
 
@@ -1163,7 +1165,9 @@ fun DocxWorkspaceScreen(
                                 webViewHeightPx.coerceAtLeast(1)
                             }
                             val declaredPageCount = (doc?.pageCount ?: 1).coerceAtLeast(1)
-                            val webTotalPages = if (!fitLandscape && declaredPageCount == 1 &&
+                            val webTotalPages = if (!fitLandscape && declaredPageCount > 1) {
+                                declaredPageCount
+                            } else if (!fitLandscape && declaredPageCount == 1 &&
                                 webContentHeightPx <= (aspectPageHeightPx * 1.12f).roundToInt()
                             ) {
                                 1
@@ -1173,15 +1177,20 @@ fun DocxWorkspaceScreen(
                                     ((webContentHeightPx - 16).coerceAtLeast(1) + aspectPageHeightPx - 1) / aspectPageHeightPx
                                 ).coerceAtLeast(1)
                             }
+                            val effectivePageStepPx = if (!fitLandscape && declaredPageCount > 1 && webContentHeightPx > aspectPageHeightPx) {
+                                (webContentHeightPx.toFloat() / webTotalPages.toFloat()).roundToInt().coerceAtLeast(aspectPageHeightPx)
+                            } else {
+                                aspectPageHeightPx
+                            }
                             val webCurrentPage = if (webTotalPages <= 1) {
                                 1
                             } else {
-                                ((webScrollY + aspectPageHeightPx / 3) / aspectPageHeightPx + 1).coerceIn(1, webTotalPages)
+                                ((webScrollY + effectivePageStepPx / 3) / effectivePageStepPx + 1).coerceIn(1, webTotalPages)
                             }
                             val jumpWebPageZeroBased: (Int) -> Unit = { idx ->
                                 val clamped = idx.coerceIn(0, (webTotalPages - 1).coerceAtLeast(0))
                                 val maxScroll = (webContentHeightPx - webViewHeightPx.coerceAtLeast(1)).coerceAtLeast(0)
-                                val targetY = (clamped * aspectPageHeightPx).coerceIn(0, maxScroll)
+                                val targetY = (clamped * effectivePageStepPx).coerceIn(0, maxScroll)
                                 webViewRef?.scrollTo(0, targetY)
                                 webScrollY = targetY
                             }

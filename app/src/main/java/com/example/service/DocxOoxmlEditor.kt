@@ -705,7 +705,10 @@ object DocxOoxmlEditor {
             if (node.tagName == "w:pPr" || node.tagName == "w:bookmarkStart" || node.tagName == "w:bookmarkEnd") {
                 continue
             }
-            if (node.tagName == "w:r" && runContainsPreservedObject(node)) {
+            if ((node.tagName == "w:r" && runContainsPreservedObject(node)) ||
+                node.tagName == "m:oMath" ||
+                node.tagName == "m:oMathPara"
+            ) {
                 preserved.add(node)
             }
             toRemove.add(node)

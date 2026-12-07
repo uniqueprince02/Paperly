@@ -40,10 +40,12 @@ import com.example.service.FileActionsService
 import com.example.service.FileHelperService
 import com.example.service.FileNamingEngine
 import com.example.service.ImageService
+import com.example.service.IncomingIntentParser
 import com.example.service.InstallStatusEvent
 import com.example.service.InsufficientStorageException
 import com.example.service.MediaStoreSaveHelper
 import com.example.service.OcrService
+import com.example.service.ParsedExternalIntent
 import com.example.service.PdfService
 import com.example.service.PendingUpdateDownload
 import com.example.service.PptxService
@@ -56,6 +58,14 @@ import com.example.service.UpdateCheckResult
 import com.example.service.UpdateCheckerService
 import com.example.service.UpdateErrorKind
 import com.example.ui.components.MessageType
+import com.example.ui.navigation.DocxWorkspaceRoute
+import com.example.ui.navigation.HomeRoute
+import com.example.ui.navigation.ImageWorkspaceRoute
+import com.example.ui.navigation.PdfWorkspaceRoute
+import com.example.ui.navigation.PptxWorkspaceRoute
+import com.example.ui.navigation.SpreadsheetWorkspaceRoute
+import com.example.ui.navigation.TextCodeWorkspaceRoute
+import com.example.ui.navigation.ToolsHubRoute
 import com.example.util.SupportConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -267,6 +277,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeSession = MutableStateFlow<ActiveDocumentSession?>(null)
     val activeSession: StateFlow<ActiveDocumentSession?> = _activeSession.asStateFlow()
 
+    private val _openedExternally = MutableStateFlow(false)
+    val openedExternally: StateFlow<Boolean> = _openedExternally.asStateFlow()
+
+    private val _isResolvingColdIntent = MutableStateFlow(false)
+    val isResolvingColdIntent: StateFlow<Boolean> = _isResolvingColdIntent.asStateFlow()
+
+    private val _coldStartRoute = MutableStateFlow<Any?>(null)
+    val coldStartRoute: StateFlow<Any?> = _coldStartRoute.asStateFlow()
+
+    private val sessionHistory = ArrayDeque<ActiveDocumentSession>()
+    private var handledColdCreateIntentSignature: String? = null
+
     private val _progress = MutableStateFlow<OperationProgress?>(null)
     val progress: StateFlow<OperationProgress?> = _progress.asStateFlow()
 
@@ -362,6 +384,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var hasRestoredInitialFilter: Boolean = false
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                fileHelper.cleanupWorkspaceCache(FileHelperService.DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS)
+            }
+        }
         if (_storagePermissionGranted.value) {
             refreshStorageAndScan()
         }
@@ -984,9 +1011,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openDeviceDocument(item: DeviceDocumentItem, initialPdfTab: String? = null) {
+    fun routeForDocType(docType: DocType): Any = when (docType) {
+        DocType.PDF -> PdfWorkspaceRoute
+        DocType.DOCX -> DocxWorkspaceRoute
+        DocType.XLSX, DocType.CSV -> SpreadsheetWorkspaceRoute
+        DocType.PPTX -> PptxWorkspaceRoute
+        DocType.TXT, DocType.MD, DocType.JSON, DocType.HTML -> TextCodeWorkspaceRoute
+        DocType.IMAGE -> ImageWorkspaceRoute
+        DocType.UNSUPPORTED -> HomeRoute
+    }
+
+    fun popOrClearSessionOnBack() {
+        val closing = _activeSession.value
+        val previous = sessionHistory.removeLastOrNull()
+        _activeSession.value = previous
+        if (closing != null && closing.isExternalTempCopy) {
+            val stillUsed = (previous?.workingFile?.absolutePath == closing.workingFile.absolutePath) ||
+                sessionHistory.any { it.workingFile.absolutePath == closing.workingFile.absolutePath }
+            if (!stillUsed) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    fileHelper.cleanupExternalWorkspaceFile(closing.workingFile)
+                }
+            }
+        }
+    }
+
+    fun switchFromExternalToHome() {
+        val closing = _activeSession.value
+        val historyCopy = sessionHistory.toList()
+        sessionHistory.clear()
+        _openedExternally.value = false
+        _coldStartRoute.value = null
+        _isResolvingColdIntent.value = false
+        _activeSession.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            if (closing != null && closing.isExternalTempCopy) {
+                fileHelper.cleanupExternalWorkspaceFile(closing.workingFile)
+            }
+            historyCopy.filter { it.isExternalTempCopy }.forEach {
+                fileHelper.cleanupExternalWorkspaceFile(it.workingFile)
+            }
+        }
+    }
+
+    private fun pushOrReplaceSession(newSession: ActiveDocumentSession, pushPrevious: Boolean) {
+        val current = _activeSession.value
+        if (pushPrevious && current != null) {
+            sessionHistory.addLast(current)
+        } else if (!pushPrevious) {
+            val oldHistory = sessionHistory.toList()
+            sessionHistory.clear()
+            viewModelScope.launch(Dispatchers.IO) {
+                if (current != null && current.isExternalTempCopy &&
+                    current.workingFile.absolutePath != newSession.workingFile.absolutePath
+                ) {
+                    fileHelper.cleanupExternalWorkspaceFile(current.workingFile)
+                }
+                oldHistory.filter {
+                    it.isExternalTempCopy && it.workingFile.absolutePath != newSession.workingFile.absolutePath
+                }.forEach { fileHelper.cleanupExternalWorkspaceFile(it.workingFile) }
+            }
+        }
+        _activeSession.value = newSession
+    }
+
+    fun openDeviceDocument(
+        item: DeviceDocumentItem,
+        initialPdfTab: String? = null,
+        isColdExternalLaunch: Boolean = false,
+        pushPreviousSession: Boolean = false
+    ) {
+        if (isColdExternalLaunch) {
+            _isResolvingColdIntent.value = true
+        }
         viewModelScope.launch {
-            _progress.value = OperationProgress("Opening document", item.name, null, false)
+            val progressJob = launch {
+                delay(250L)
+                _progress.value = OperationProgress("Opening document", item.name, null, false)
+            }
             try {
                 val src = File(item.path)
                 val localFile = fileHelper.copyLocalFileToTempFile(src, item.name)
@@ -996,12 +1098,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     docType = item.docType,
                     sizeBytes = item.sizeBytes,
                     sourceUri = Uri.fromFile(src),
-                    isDirty = false
+                    isDirty = false,
+                    isExternalTempCopy = false
                 )
                 if (item.docType == DocType.PDF && !initialPdfTab.isNullOrBlank()) {
                     _pendingPdfInitialTab.value = initialPdfTab
                 }
-                _activeSession.value = session
+                pushOrReplaceSession(session, pushPrevious = pushPreviousSession)
                 prefsRepo.addRecentFile(
                     RecentFileItem(
                         name = item.name,
@@ -1010,65 +1113,145 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         uriString = Uri.fromFile(src).toString()
                     )
                 )
-                _navEvents.trySend(MainNavEvent.OpenWorkspace(item.docType))
+                if (isColdExternalLaunch) {
+                    _openedExternally.value = true
+                    _coldStartRoute.value = routeForDocType(item.docType)
+                } else {
+                    _navEvents.trySend(MainNavEvent.OpenWorkspace(item.docType))
+                }
             } catch (e: Exception) {
                 showToast(e.message ?: "Unable to open ${item.name}.", MessageType.ERROR)
+                if (isColdExternalLaunch) {
+                    _openedExternally.value = false
+                    _coldStartRoute.value = HomeRoute
+                }
             } finally {
+                progressJob.cancel()
                 _progress.value = null
+                if (isColdExternalLaunch) {
+                    _isResolvingColdIntent.value = false
+                }
             }
         }
     }
 
-    fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
-        val pinnedPath = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_PATH)
-        val pinnedUri = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_URI)
-        val pinnedName = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_NAME)
-        if (!pinnedPath.isNullOrBlank()) {
-            val f = File(pinnedPath)
-            if (f.exists() && f.canRead()) {
-                val ext = f.extension.lowercase()
-                val docType = fileHelper.classifyFile(ext, FileHelperService.mimeForExtension(ext)).first
-                if (docType != DocType.UNSUPPORTED) {
-                    openDeviceDocument(
-                        DeviceDocumentItem(
-                            id = f.absolutePath,
-                            name = pinnedName ?: f.name,
-                            path = f.absolutePath,
-                            folderName = f.parentFile?.name.orEmpty(),
-                            sizeBytes = f.length(),
-                            lastModifiedMs = f.lastModified(),
-                            docType = docType
-                        )
-                    )
-                } else {
-                    showToast("Unsupported file format.", MessageType.ERROR)
-                }
-            } else {
-                showToast("${pinnedName ?: "Pinned file"} is no longer on this device.", MessageType.ERROR)
-            }
+    fun handleIncomingIntent(
+        intent: Intent?,
+        isWarmNewIntent: Boolean = false,
+        isCurrentlyOnHome: Boolean = true
+    ) {
+        if (intent == null) {
+            if (!isWarmNewIntent) _isResolvingColdIntent.value = false
             return
         }
-        if (!pinnedUri.isNullOrBlank()) {
-            runCatching { Uri.parse(pinnedUri) }.getOrNull()?.let { u ->
-                openSingleUri(u)
+
+        if (!isWarmNewIntent) {
+            val extractedUris = IncomingIntentParser.extractUris(intent).map { it.toString() }
+            val sig = IncomingIntentParser.computeColdIntentSignature(
+                action = intent.action,
+                uriStrings = extractedUris,
+                pinnedPath = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_PATH),
+                pinnedUri = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_URI)
+            )
+            if (sig == handledColdCreateIntentSignature) {
+                _isResolvingColdIntent.value = false
                 return
             }
+            handledColdCreateIntentSignature = sig
         }
 
-        when (intent.action) {
-            Intent.ACTION_VIEW -> {
-                val uri = intent.data ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-                if (uri != null) openSingleUri(uri)
+        when (val parsed = IncomingIntentParser.parse(intent)) {
+            ParsedExternalIntent.Ignore -> {
+                if (!isWarmNewIntent) _isResolvingColdIntent.value = false
             }
-            Intent.ACTION_SEND -> {
-                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-                if (uri != null) openSingleUri(uri)
+            is ParsedExternalIntent.Invalid -> {
+                showToast(parsed.reason, MessageType.ERROR)
+                if (!isWarmNewIntent) {
+                    _openedExternally.value = false
+                    _coldStartRoute.value = HomeRoute
+                    _isResolvingColdIntent.value = false
+                }
             }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                if (!uris.isNullOrEmpty()) openMultipleUris(uris)
+            is ParsedExternalIntent.PinnedShortcut -> {
+                val pushPrev = isWarmNewIntent && _activeSession.value != null && !isCurrentlyOnHome
+                if (!isWarmNewIntent) {
+                    _openedExternally.value = true
+                }
+                val pinnedPath = parsed.filePath
+                val pinnedUri = parsed.uriString
+                val pinnedName = parsed.displayName
+                if (!pinnedPath.isNullOrBlank()) {
+                    val f = File(pinnedPath)
+                    if (f.exists() && f.canRead()) {
+                        val ext = f.extension.lowercase()
+                        val docType = fileHelper.classifyFile(ext, FileHelperService.mimeForExtension(ext)).first
+                        if (docType != DocType.UNSUPPORTED) {
+                            openDeviceDocument(
+                                item = DeviceDocumentItem(
+                                    id = f.absolutePath,
+                                    name = pinnedName ?: f.name,
+                                    path = f.absolutePath,
+                                    folderName = f.parentFile?.name.orEmpty(),
+                                    sizeBytes = f.length(),
+                                    lastModifiedMs = f.lastModified(),
+                                    docType = docType
+                                ),
+                                isColdExternalLaunch = !isWarmNewIntent,
+                                pushPreviousSession = pushPrev
+                            )
+                            return
+                        }
+                    }
+                    showToast("${pinnedName ?: "Pinned file"} is no longer on this device.", MessageType.ERROR)
+                    if (!isWarmNewIntent) {
+                        _openedExternally.value = false
+                        _coldStartRoute.value = HomeRoute
+                        _isResolvingColdIntent.value = false
+                    }
+                    return
+                }
+                val parsedUri = pinnedUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                if (parsedUri != null) {
+                    openSingleUri(
+                        uri = parsedUri,
+                        isExternalOpen = true,
+                        isColdExternalLaunch = !isWarmNewIntent,
+                        pushPreviousSession = pushPrev
+                    )
+                } else {
+                    showToast("${pinnedName ?: "Pinned file"} could not be opened.", MessageType.ERROR)
+                    if (!isWarmNewIntent) {
+                        _openedExternally.value = false
+                        _coldStartRoute.value = HomeRoute
+                        _isResolvingColdIntent.value = false
+                    }
+                }
+            }
+            is ParsedExternalIntent.OpenUris -> {
+                parsed.uris.forEach { uri ->
+                    IncomingIntentParser.tryTakePersistableReadPermission(
+                        context = getApplication(),
+                        uri = uri,
+                        intentFlags = parsed.intentFlags
+                    )
+                }
+                val pushPrev = isWarmNewIntent && _activeSession.value != null && !isCurrentlyOnHome
+                if (!isWarmNewIntent) {
+                    _openedExternally.value = true
+                }
+                if (parsed.uris.size == 1) {
+                    openSingleUri(
+                        uri = parsed.uris.first(),
+                        isExternalOpen = true,
+                        isColdExternalLaunch = !isWarmNewIntent,
+                        pushPreviousSession = pushPrev
+                    )
+                } else {
+                    openMultipleUris(
+                        uris = parsed.uris,
+                        isColdExternalLaunch = !isWarmNewIntent
+                    )
+                }
             }
         }
     }
@@ -1121,16 +1304,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openSingleUri(uri: Uri, initialPdfTab: String? = null) {
+    fun openSingleUri(
+        uri: Uri,
+        initialPdfTab: String? = null,
+        isExternalOpen: Boolean = false,
+        isColdExternalLaunch: Boolean = false,
+        pushPreviousSession: Boolean = false
+    ) {
+        if (isColdExternalLaunch) {
+            _isResolvingColdIntent.value = true
+        }
         viewModelScope.launch {
-            val inspected = fileHelper.inspectUri(uri)
+            val inspected = withContext(Dispatchers.IO) { fileHelper.inspectUri(uri) }
             if (inspected.docType == DocType.UNSUPPORTED) {
                 showToast(inspected.unsupportedReason ?: "Unsupported file format.", MessageType.ERROR)
+                if (isColdExternalLaunch) {
+                    _openedExternally.value = false
+                    _coldStartRoute.value = HomeRoute
+                    _isResolvingColdIntent.value = false
+                }
                 return@launch
             }
-            _progress.value = OperationProgress("Opening file", inspected.name, null, false)
+            val progressJob = launch {
+                delay(250L)
+                _progress.value = OperationProgress("Opening file", inspected.name, null, false)
+            }
             try {
-                val localFile = fileHelper.copyUriToTempFile(uri, inspected.name)
+                val localFile = if (isExternalOpen) {
+                    fileHelper.copyUriToExternalCacheFile(uri, inspected.name)
+                } else {
+                    fileHelper.copyUriToTempFile(uri, inspected.name)
+                }
                 val size = if (inspected.sizeBytes > 0) inspected.sizeBytes else localFile.length()
                 val session = ActiveDocumentSession(
                     fileName = inspected.name,
@@ -1138,12 +1342,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     docType = inspected.docType,
                     sizeBytes = size,
                     sourceUri = uri,
-                    isDirty = false
+                    isDirty = false,
+                    isExternalTempCopy = isExternalOpen
                 )
                 if (inspected.docType == DocType.PDF && !initialPdfTab.isNullOrBlank()) {
                     _pendingPdfInitialTab.value = initialPdfTab
                 }
-                _activeSession.value = session
+                pushOrReplaceSession(session, pushPrevious = pushPreviousSession)
                 prefsRepo.addRecentFile(
                     RecentFileItem(
                         name = inspected.name,
@@ -1152,47 +1357,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         uriString = uri.toString()
                     )
                 )
-                _navEvents.trySend(MainNavEvent.OpenWorkspace(inspected.docType))
+                if (isColdExternalLaunch) {
+                    _openedExternally.value = true
+                    _coldStartRoute.value = routeForDocType(inspected.docType)
+                } else {
+                    _navEvents.trySend(MainNavEvent.OpenWorkspace(inspected.docType))
+                }
             } catch (e: Exception) {
                 showToast(e.message ?: "Could not open ${inspected.name}.", MessageType.ERROR)
+                if (isColdExternalLaunch) {
+                    _openedExternally.value = false
+                    _coldStartRoute.value = HomeRoute
+                }
             } finally {
+                progressJob.cancel()
                 _progress.value = null
+                if (isColdExternalLaunch) {
+                    _isResolvingColdIntent.value = false
+                }
             }
         }
     }
 
-    fun openMultipleUris(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        if (uris.size == 1) {
-            openSingleUri(uris.first())
+    fun openMultipleUris(
+        uris: List<Uri>,
+        isColdExternalLaunch: Boolean = false
+    ) {
+        if (uris.isEmpty()) {
+            if (isColdExternalLaunch) {
+                _openedExternally.value = false
+                _coldStartRoute.value = HomeRoute
+                _isResolvingColdIntent.value = false
+            }
             return
         }
+        if (uris.size == 1) {
+            openSingleUri(
+                uri = uris.first(),
+                isExternalOpen = isColdExternalLaunch,
+                isColdExternalLaunch = isColdExternalLaunch
+            )
+            return
+        }
+        if (isColdExternalLaunch) {
+            _isResolvingColdIntent.value = true
+        }
         viewModelScope.launch {
-            val inspected = uris.map { it to fileHelper.inspectUri(it) }
-            val pdfs = inspected.filter { it.second.docType == DocType.PDF }
-            val images = inspected.filter { it.second.docType == DocType.IMAGE }
-            when {
-                pdfs.size == inspected.size -> {
-                    val copied = pdfs.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
-                    _mergeList.value = copied
-                    _navEvents.trySend(MainNavEvent.OpenTools("MERGE"))
-                }
-                images.size == inspected.size -> {
-                    val copied = images.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
-                    _imagesForPdf.value = copied
-                    _navEvents.trySend(MainNavEvent.OpenTools("IMAGES_TO_PDF"))
-                }
-                else -> {
-                    _batchItems.value = inspected
-                        .filter { it.second.docType != DocType.UNSUPPORTED }
-                        .map { (uri, info) ->
-                            BatchQueueItem(name = info.name, sizeBytes = info.sizeBytes, uri = uri)
-                        }
-                    if (_batchItems.value.isEmpty()) {
-                        showToast("None of the selected files are in a supported format.", MessageType.ERROR)
-                    } else {
-                        _navEvents.trySend(MainNavEvent.OpenTools("BATCH"))
+            val progressJob = launch {
+                delay(250L)
+                _progress.value = OperationProgress("Opening files", "Preparing ${uris.size} items...", null, false)
+            }
+            try {
+                val inspected = withContext(Dispatchers.IO) { uris.map { it to fileHelper.inspectUri(it) } }
+                val pdfs = inspected.filter { it.second.docType == DocType.PDF }
+                val images = inspected.filter { it.second.docType == DocType.IMAGE }
+                val targetTool = when {
+                    pdfs.size == inspected.size -> {
+                        val copied = pdfs.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
+                        _mergeList.value = copied
+                        "MERGE"
                     }
+                    images.size == inspected.size -> {
+                        val copied = images.map { (uri, info) -> info.name to fileHelper.copyUriToTempFile(uri, info.name) }
+                        _imagesForPdf.value = copied
+                        "IMAGES_TO_PDF"
+                    }
+                    else -> {
+                        _batchItems.value = inspected
+                            .filter { it.second.docType != DocType.UNSUPPORTED }
+                            .map { (uri, info) ->
+                                BatchQueueItem(name = info.name, sizeBytes = info.sizeBytes, uri = uri)
+                            }
+                        if (_batchItems.value.isEmpty()) {
+                            showToast("None of the selected files are in a supported format.", MessageType.ERROR)
+                            null
+                        } else {
+                            "BATCH"
+                        }
+                    }
+                }
+                if (targetTool == null) {
+                    if (isColdExternalLaunch) {
+                        _openedExternally.value = false
+                        _coldStartRoute.value = HomeRoute
+                    }
+                } else if (isColdExternalLaunch) {
+                    _openedExternally.value = true
+                    _coldStartRoute.value = ToolsHubRoute(targetTool)
+                } else {
+                    _navEvents.trySend(MainNavEvent.OpenTools(targetTool))
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Could not open selected files.", MessageType.ERROR)
+                if (isColdExternalLaunch) {
+                    _openedExternally.value = false
+                    _coldStartRoute.value = HomeRoute
+                }
+            } finally {
+                progressJob.cancel()
+                _progress.value = null
+                if (isColdExternalLaunch) {
+                    _isResolvingColdIntent.value = false
                 }
             }
         }

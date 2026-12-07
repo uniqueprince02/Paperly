@@ -110,7 +110,8 @@ import kotlin.math.roundToInt
 @Composable
 fun ImageWorkspaceScreen(
     mainVm: MainViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
     val settings by mainVm.settings.collectAsStateWithLifecycle()
@@ -272,7 +273,8 @@ fun ImageWorkspaceScreen(
                         )
                     }
                 }
-            )
+            ),
+            onOpenPaperlyHome = onOpenPaperlyHome
         )
     }
 

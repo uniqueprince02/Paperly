@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -107,6 +108,7 @@ fun FileOptionsSheet(
     canRename: Boolean = true,
     supportsPrint: Boolean = true,
     supportsPinShortcut: Boolean = true,
+    showOpenPaperlyHome: Boolean = false,
     isDark: Boolean,
     reduceTransparency: Boolean,
     reduceMotion: Boolean,
@@ -124,7 +126,8 @@ fun FileOptionsSheet(
         canDelete,
         canRename,
         supportsPrint,
-        supportsPinShortcut
+        supportsPinShortcut,
+        showOpenPaperlyHome
     ) {
         FileOptionsConfig.buildMenuSpec(
             docType = docType,
@@ -133,7 +136,8 @@ fun FileOptionsSheet(
             canDelete = canDelete,
             canRename = canRename,
             supportsPrint = supportsPrint,
-            supportsPinShortcut = supportsPinShortcut
+            supportsPinShortcut = supportsPinShortcut,
+            showOpenPaperlyHome = showOpenPaperlyHome
         )
     }
 
@@ -376,6 +380,7 @@ private fun iconForOptionAction(action: FileOptionAction, isStarred: Boolean): I
     FileOptionAction.ADD_TO_HOME_SCREEN -> Icons.Outlined.AddToHomeScreen
     FileOptionAction.INFO -> Icons.Outlined.Info
     FileOptionAction.DELETE -> Icons.Outlined.DeleteOutline
+    FileOptionAction.OPEN_PAPERLY_HOME -> Icons.Outlined.Home
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

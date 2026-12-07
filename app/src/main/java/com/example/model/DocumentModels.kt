@@ -120,7 +120,8 @@ data class ActiveDocumentSession(
     val sizeBytes: Long,
     val sourceUri: Uri? = null,
     val isDirty: Boolean = false,
-    val originalFile: File = workingFile
+    val originalFile: File = workingFile,
+    val isExternalTempCopy: Boolean = false
 )
 
 // --- PDF Models ---

@@ -66,7 +66,9 @@ fun FileOptionsHost(
     onDismissSheet: () -> Unit,
     onRequestRename: (RenameTargetInfo) -> Unit,
     onActivePdfTabRequest: ((PdfWorkspaceTab) -> Unit)? = null,
-    onDeletedActiveFile: (() -> Unit)? = null
+    onDeletedActiveFile: (() -> Unit)? = null,
+    showOpenPaperlyHome: Boolean = false,
+    onOpenPaperlyHome: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -168,6 +170,7 @@ fun FileOptionsHost(
             canRename = canRename,
             supportsPrint = supportsPrint,
             supportsPinShortcut = supportsPin,
+            showOpenPaperlyHome = showOpenPaperlyHome && target.isActiveSession,
             isDark = isDark,
             reduceTransparency = reduceTransparency,
             reduceMotion = reduceMotion,
@@ -364,6 +367,9 @@ fun FileOptionsHost(
                     }
                     FileOptionAction.DELETE -> {
                         pendingDeleteTarget = target
+                    }
+                    FileOptionAction.OPEN_PAPERLY_HOME -> {
+                        onOpenPaperlyHome?.invoke()
                     }
                 }
             }

@@ -1,7 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.app.ActivityManager
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -49,6 +52,8 @@ import com.example.model.DocType
 import com.example.composer.ui.PageComposerScreen
 import com.example.scanner.ui.DocumentScannerScreen
 import com.example.service.AppUpdaterInstaller
+import com.example.service.ExternalBackAction
+import com.example.service.IncomingIntentParser
 import com.example.service.InstallStatusEvent
 import com.example.ui.components.AppMessage
 import com.example.ui.components.AppMessageHost
@@ -90,39 +95,107 @@ import com.example.ui.theme.PaperlyTheme
 class MainActivity : ComponentActivity() {
 
     private val mainVm: MainViewModel by viewModels()
+    private var isCurrentlyOnHome: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val launchedFromExternalIntent = intent?.action in listOf(
-            Intent.ACTION_VIEW,
-            Intent.ACTION_SEND,
-            Intent.ACTION_SEND_MULTIPLE
-        )
-        if (launchedFromExternalIntent) {
-            mainVm.handleIncomingIntent(intent)
+        applyPaperlyTaskDescription()
+
+        val initialExternalLaunch = IncomingIntentParser.isExternalDocumentIntent(intent)
+        if (savedInstanceState == null) {
+            if (initialExternalLaunch) {
+                mainVm.handleIncomingIntent(intent, isWarmNewIntent = false)
+            }
+        } else {
+            val wasInExternalRoot = savedInstanceState.getBoolean(KEY_WAS_IN_EXTERNAL_ROOT, false)
+            val coldIntentConsumed = savedInstanceState.getBoolean(KEY_COLD_INTENT_CONSUMED, false)
+            if (wasInExternalRoot || coldIntentConsumed) {
+                mainVm.markLaunchSplashCompleted()
+            }
+            if (wasInExternalRoot && initialExternalLaunch && mainVm.activeSession.value == null) {
+                mainVm.handleIncomingIntent(intent, isWarmNewIntent = false)
+            }
         }
+
         setContent {
             PaperlyRootApp(
                 mainVm = mainVm,
-                launchedFromExternalIntent = launchedFromExternalIntent
+                launchedFromExternalIntent = initialExternalLaunch,
+                onHomeVisibilityChanged = { isHome -> isCurrentlyOnHome = isHome }
             )
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val isExternalRoot = mainVm.openedExternally.value && !isCurrentlyOnHome
+        val coldConsumed = IncomingIntentParser.isExternalDocumentIntent(intent) ||
+            mainVm.openedExternally.value
+        outState.putBoolean(KEY_WAS_IN_EXTERNAL_ROOT, isExternalRoot)
+        outState.putBoolean(KEY_COLD_INTENT_CONSUMED, coldConsumed)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (IncomingIntentParser.shouldIgnoreHistoryLaunch(intent.flags)) return
         setIntent(intent)
-        mainVm.handleIncomingIntent(intent)
+        mainVm.markLaunchSplashCompleted()
+        mainVm.handleIncomingIntent(
+            intent = intent,
+            isWarmNewIntent = true,
+            isCurrentlyOnHome = isCurrentlyOnHome
+        )
+    }
+
+    private fun applyPaperlyTaskDescription() {
+        runCatching {
+            val label = getString(R.string.app_name)
+            val description = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    ActivityManager.TaskDescription.Builder()
+                        .setLabel(label)
+                        .setIcon(R.mipmap.ic_launcher)
+                        .setPrimaryColor(BRAND_ACCENT_COLOR)
+                        .build()
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    @Suppress("DEPRECATION")
+                    ActivityManager.TaskDescription(
+                        label,
+                        R.mipmap.ic_launcher,
+                        BRAND_ACCENT_COLOR
+                    )
+                }
+                else -> {
+                    val iconBitmap = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
+                    @Suppress("DEPRECATION")
+                    ActivityManager.TaskDescription(
+                        label,
+                        iconBitmap,
+                        BRAND_ACCENT_COLOR
+                    )
+                }
+            }
+            setTaskDescription(description)
+        }
+    }
+
+    companion object {
+        private const val KEY_WAS_IN_EXTERNAL_ROOT = "paperly_was_in_external_root"
+        private const val KEY_COLD_INTENT_CONSUMED = "paperly_cold_intent_consumed"
+        private const val BRAND_ACCENT_COLOR = 0xFFC4501B.toInt()
     }
 }
 
 @Composable
 fun PaperlyRootApp(
     mainVm: MainViewModel,
-    launchedFromExternalIntent: Boolean = false
+    launchedFromExternalIntent: Boolean = false,
+    onHomeVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val recentFiles by mainVm.recentFiles.collectAsStateWithLifecycle()
@@ -140,12 +213,22 @@ fun PaperlyRootApp(
     val showSettingsUpdateDot by mainVm.showSettingsUpdateDot.collectAsStateWithLifecycle()
     val pinnedQuickToolIds by mainVm.pinnedQuickToolIds.collectAsStateWithLifecycle()
     val hasSeenTour by mainVm.hasSeenOnboardingTour.collectAsStateWithLifecycle()
+    val openedExternally by mainVm.openedExternally.collectAsStateWithLifecycle()
+    val isResolvingColdIntent by mainVm.isResolvingColdIntent.collectAsStateWithLifecycle()
+    val coldStartRoute by mainVm.coldStartRoute.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     var activeRenameTarget by remember { mutableStateOf<RenameTargetInfo?>(null) }
     var activeOptionsTarget by remember { mutableStateOf<FileOptionsTarget?>(null) }
     var activePdfTabCallback by remember { mutableStateOf<((com.example.model.PdfWorkspaceTab) -> Unit)?>(null) }
+    var switchedToHomeFromExternal by rememberSaveable { mutableStateOf(false) }
+
+    val dest = currentBackStackEntry?.destination
+    val isOnHomeRoute = dest?.hasRoute<HomeRoute>() == true
+    LaunchedEffect(isOnHomeRoute) {
+        onHomeVisibilityChanged(isOnHomeRoute)
+    }
 
     val legacyStorageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -183,9 +266,10 @@ fun PaperlyRootApp(
     var showSplashOverlay by remember { mutableStateOf(!mainVm.splashCompletedThisProcess) }
     var askedInitialPermission by rememberSaveable { mutableStateOf(false) }
     var showStoragePromptDialog by rememberSaveable { mutableStateOf(false) }
+    val suppressExternalOnboarding = openedExternally || (launchedFromExternalIntent && !switchedToHomeFromExternal)
 
-    LaunchedEffect(storageGranted, launchedFromExternalIntent, hasSeenTour, showSplashOverlay) {
-        if (!showSplashOverlay && !launchedFromExternalIntent && hasSeenTour == true && !storageGranted && !askedInitialPermission) {
+    LaunchedEffect(storageGranted, suppressExternalOnboarding, hasSeenTour, showSplashOverlay) {
+        if (!showSplashOverlay && !suppressExternalOnboarding && hasSeenTour == true && !storageGranted && !askedInitialPermission) {
             askedInitialPermission = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 showStoragePromptDialog = true
@@ -327,12 +411,12 @@ fun PaperlyRootApp(
         }
     }
 
-    LaunchedEffect(mountAppUi) {
-        if (!mountAppUi) return@LaunchedEffect
+    LaunchedEffect(mountAppUi, isResolvingColdIntent) {
+        if (!mountAppUi || isResolvingColdIntent) return@LaunchedEffect
         mainVm.navEvents.collect { event ->
             when (event) {
                 is MainNavEvent.OpenWorkspace -> {
-                    val dest = when (event.docType) {
+                    val destRoute = when (event.docType) {
                         DocType.PDF -> PdfWorkspaceRoute
                         DocType.DOCX -> DocxWorkspaceRoute
                         DocType.XLSX, DocType.CSV -> SpreadsheetWorkspaceRoute
@@ -341,7 +425,7 @@ fun PaperlyRootApp(
                         DocType.IMAGE -> ImageWorkspaceRoute
                         DocType.UNSUPPORTED -> HomeRoute
                     }
-                    navController.navigate(dest)
+                    navController.navigate(destRoute)
                 }
                 is MainNavEvent.OpenTools -> {
                     navController.navigate(ToolsHubRoute(event.tool))
@@ -353,6 +437,32 @@ fun PaperlyRootApp(
         }
     }
 
+    val onWorkspaceNavigateBack: () -> Unit = {
+        val hasPrev = navController.previousBackStackEntry != null
+        mainVm.popOrClearSessionOnBack()
+        when (IncomingIntentParser.resolveExternalBackAction(hasPrev, openedExternally)) {
+            ExternalBackAction.POP_BACK_STACK -> {
+                navController.popBackStack()
+            }
+            ExternalBackAction.FINISH_EXTERNAL_TASK -> {
+                activity?.finish()
+            }
+            ExternalBackAction.NAVIGATE_HOME -> {
+                navController.navigate(HomeRoute) {
+                    popUpTo(navController.graph.id) { inclusive = true }
+                }
+            }
+        }
+    }
+
+    val onOpenPaperlyHome: () -> Unit = {
+        switchedToHomeFromExternal = true
+        mainVm.switchFromExternalToHome()
+        navController.navigate(HomeRoute) {
+            popUpTo(navController.graph.id) { inclusive = true }
+        }
+    }
+
     PaperlyTheme(
         themeMode = settings.themeMode,
         dynamicColor = settings.useDynamicColor
@@ -360,7 +470,7 @@ fun PaperlyRootApp(
         val isDark = isPaperlyDarkTheme(settings.themeMode)
         val a11y = rememberGlassAccessibilityPrefs()
 
-        val showTourModal = !showSplashOverlay && !launchedFromExternalIntent && hasSeenTour == false
+        val showTourModal = !showSplashOverlay && !suppressExternalOnboarding && hasSeenTour == false
         if (showTourModal) {
             OnboardingTourDialog(
                 isDark = isDark,
@@ -398,10 +508,11 @@ fun PaperlyRootApp(
                 .fillMaxSize()
                 .then(if (showTourModal) Modifier.blur(24.dp) else Modifier)
         ) {
-            if (mountAppUi) {
+            if (mountAppUi && !isResolvingColdIntent) {
+                val initialStartDestination = remember { coldStartRoute ?: HomeRoute }
                 NavHost(
                     navController = navController,
-                    startDestination = HomeRoute
+                    startDestination = initialStartDestination
                 ) {
                 composable<HomeRoute> {
                     HomeScreen(
@@ -528,49 +639,55 @@ fun PaperlyRootApp(
                 composable<PdfWorkspaceRoute> {
                     PdfWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateBack = onWorkspaceNavigateBack,
                         onOpenFileOptions = { target, tabSelect ->
                             activePdfTabCallback = tabSelect
                             activeOptionsTarget = target
-                        }
+                        },
+                        onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
                     )
                 }
 
                 composable<DocxWorkspaceRoute> {
                     DocxWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = onWorkspaceNavigateBack,
+                        onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
                     )
                 }
 
                 composable<SpreadsheetWorkspaceRoute> {
                     SpreadsheetWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = onWorkspaceNavigateBack,
+                        onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
                     )
                 }
 
                 composable<PptxWorkspaceRoute> {
                     PptxWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateBack = onWorkspaceNavigateBack,
                         onOpenFileOptions = { target ->
                             activeOptionsTarget = target
-                        }
+                        },
+                        onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
                     )
                 }
 
                 composable<TextCodeWorkspaceRoute> {
                     TextCodeWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = onWorkspaceNavigateBack,
+                        onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
                     )
                 }
 
                 composable<ImageWorkspaceRoute> {
                     ImageWorkspaceScreen(
                         mainVm = mainVm,
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = onWorkspaceNavigateBack,
+                        onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
                     )
                 }
 
@@ -585,7 +702,8 @@ fun PaperlyRootApp(
                         },
                         onOpenScannerFromImages = { navController.navigate(ScannerRoute(returnToImagesToPdf = true)) },
                         onOpenPageComposer = { navController.navigate(PageComposerRoute) },
-                        onNavigateBack = { navController.popBackStack() }
+                        onNavigateBack = onWorkspaceNavigateBack,
+                        onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
                     )
                 }
 
@@ -634,7 +752,6 @@ fun PaperlyRootApp(
                 }
             }
 
-            val dest = currentBackStackEntry?.destination
             val messageBottomClearance = when {
                 dest?.hasRoute<HomeRoute>() == true -> 98.dp
                 dest?.hasRoute<PdfWorkspaceRoute>() == true ||
@@ -681,10 +798,12 @@ fun PaperlyRootApp(
                 isDark = isDark,
                 reduceTransparency = a11y.reduceTransparency,
                 reduceMotion = a11y.reduceMotion,
+                showOpenPaperlyHome = openedExternally && !isOnHomeRoute,
+                onOpenPaperlyHome = onOpenPaperlyHome,
                 onDismissSheet = { activeOptionsTarget = null },
                 onRequestRename = { activeRenameTarget = it },
                 onActivePdfTabRequest = activePdfTabCallback,
-                onDeletedActiveFile = { navController.popBackStack() }
+                onDeletedActiveFile = onWorkspaceNavigateBack
             )
 
             activeRenameTarget?.let { renameTarget ->
@@ -704,7 +823,7 @@ fun PaperlyRootApp(
             }
 
             if (showSplashOverlay) {
-                val isAppReady = (hasSeenTour != null)
+                val isAppReady = (hasSeenTour != null && !isResolvingColdIntent)
                 PaperlySplashScreen(
                     isAppReady = isAppReady,
                     isDark = isDark,
