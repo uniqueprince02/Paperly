@@ -278,12 +278,17 @@ object UpdateCheckerService {
         val releasesFallbackUrl = "https://github.com/$owner/$repo/releases"
         val latestUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
 
+        val cleanLocalVersion = currentVersionName.trim().removePrefix("v").removePrefix("V")
         val fetchResult = try {
             fetchReleaseJsonWithEtag(latestUrl, cachedEtag)
-        } catch (err: RateLimitedException) {
-            return@withContext UpdateCheckResult.Error(
-                message = err.message ?: "GitHub API rate limit reached. Try again later.",
-                kind = UpdateErrorKind.RATE_LIMITED
+        } catch (_: RateLimitedException) {
+            return@withContext checkViaGithubWebFallback(
+                context = context,
+                owner = owner,
+                repo = repo,
+                cleanLocalVersion = cleanLocalVersion,
+                currentVersionCode = currentVersionCode,
+                androidApiLevel = androidApiLevel
             )
         } catch (err: IOException) {
             return@withContext UpdateCheckResult.Error(
@@ -295,13 +300,25 @@ object UpdateCheckerService {
                 kind = UpdateErrorKind.OFFLINE
             )
         } catch (err: Exception) {
+            val webResult = runCatching {
+                checkViaGithubWebFallback(
+                    context = context,
+                    owner = owner,
+                    repo = repo,
+                    cleanLocalVersion = cleanLocalVersion,
+                    currentVersionCode = currentVersionCode,
+                    androidApiLevel = androidApiLevel
+                )
+            }.getOrNull()
+            if (webResult != null && webResult !is UpdateCheckResult.Error) {
+                return@withContext webResult
+            }
             return@withContext UpdateCheckResult.Error(
                 message = err.message ?: "Unable to check for updates right now.",
                 kind = UpdateErrorKind.SERVER_ERROR
             )
         }
 
-        val cleanLocalVersion = currentVersionName.trim().removePrefix("v").removePrefix("V")
         var responseEtag = fetchResult.etag
         var usedCache = false
         val releaseJson: JSONObject? = when {
@@ -1166,6 +1183,152 @@ object UpdateCheckerService {
         }
     }
 
+    internal fun extractTagFromReleaseUrl(releaseUrl: String): String? {
+        if (releaseUrl.isBlank()) return null
+        val marker = "/releases/tag/"
+        val idx = releaseUrl.indexOf(marker, ignoreCase = true)
+        if (idx < 0) return null
+        val tag = releaseUrl.substring(idx + marker.length)
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim('/')
+            .trim()
+        return tag.takeIf { it.isNotBlank() }
+    }
+
+    private fun resolveLatestReleaseWebTag(owner: String, repo: String): Pair<String, String>? {
+        val url = "https://github.com/$owner/$repo/releases/latest"
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = 9000
+                readTimeout = 9000
+                setRequestProperty("User-Agent", "Paperly-Android")
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location").orEmpty()
+                val resolvedUrl = runCatching { URL(URL(url), location).toString() }.getOrDefault(location)
+                val tag = extractTagFromReleaseUrl(resolvedUrl) ?: return null
+                tag to "https://github.com/$owner/$repo/releases/tag/$tag"
+            } else if (code in 200..299) {
+                val finalUrl = conn.url?.toString().orEmpty()
+                val tag = extractTagFromReleaseUrl(finalUrl) ?: return null
+                tag to "https://github.com/$owner/$repo/releases/tag/$tag"
+            } else {
+                null
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun checkViaGithubWebFallback(
+        context: Context?,
+        owner: String,
+        repo: String,
+        cleanLocalVersion: String,
+        currentVersionCode: Int,
+        androidApiLevel: Int
+    ): UpdateCheckResult {
+        val fallbackHtmlUrl = "https://github.com/$owner/$repo/releases"
+        val resolvedWebTag = try {
+            resolveLatestReleaseWebTag(owner, repo)
+        } catch (_: IOException) {
+            return UpdateCheckResult.Error(
+                message = if (context != null && !isOnline(context)) {
+                    "You're offline. Updates need internet once."
+                } else {
+                    "Could not reach update server. Check your connection and retry."
+                },
+                kind = UpdateErrorKind.OFFLINE
+            )
+        } catch (err: Exception) {
+            return UpdateCheckResult.Error(
+                message = err.message ?: "Unable to check for updates right now.",
+                kind = UpdateErrorKind.SERVER_ERROR
+            )
+        }
+
+        if (resolvedWebTag == null) {
+            return UpdateCheckResult.NotAvailable("You have the latest version (v$cleanLocalVersion)")
+        }
+
+        val (tag, htmlUrl) = resolvedWebTag
+        val directManifestText = try {
+            fetchTextFromUrl("https://github.com/$owner/$repo/releases/latest/download/update.json")
+                ?: fetchTextFromUrl("https://github.com/$owner/$repo/releases/download/$tag/update.json")
+        } catch (_: IOException) {
+            return UpdateCheckResult.Error(
+                message = if (context != null && !isOnline(context)) {
+                    "You're offline. Updates need internet once."
+                } else {
+                    "Could not reach update server. Check your connection and retry."
+                },
+                kind = UpdateErrorKind.OFFLINE
+            )
+        }
+
+        val manifest = directManifestText?.let { parseUpdateManifestJson(it) }
+            ?: return UpdateCheckResult.NotAvailable("You have the latest version (v$cleanLocalVersion)")
+
+        if (androidApiLevel < manifest.minAndroid) {
+            return UpdateCheckResult.NotAvailable("Newest release requires Android API ${manifest.minAndroid}+")
+        }
+
+        if (!isRemoteVersionHigher(remoteVersionCode = manifest.versionCode, currentVersionCode = currentVersionCode)) {
+            return UpdateCheckResult.NotAvailable("You have the latest version (v$cleanLocalVersion)")
+        }
+
+        val cleanRemoteVersion = manifest.versionName.trim().removePrefix("v").removePrefix("V")
+        val effectiveApkFileName = manifest.apkUrl
+            .substringAfterLast('/')
+            .substringBefore('?')
+            .takeIf { it.endsWith(".apk", true) }
+        val resolvedSha = manifest.sha256.trim().lowercase().takeIf { isValidSha256Hex(it) }
+            ?: runCatching {
+                fetchTextFromUrl("${manifest.apkUrl}.sha256")
+                    ?.let { parseSha256Text(it, effectiveApkFileName) }
+            }.getOrNull()
+
+        var releaseDate = ""
+        var effectiveNotes = manifest.notes
+        if (effectiveNotes.isBlank() || releaseDate.isBlank()) {
+            val atomXml = runCatching { fetchTextFromUrl("https://github.com/$owner/$repo/releases.atom") }.getOrNull()
+            if (!atomXml.isNullOrBlank()) {
+                val atomEntries = ReleaseChangelogCatalog.parseGithubReleasesAtomXml(atomXml)
+                val match = atomEntries.firstOrNull {
+                    ReleaseChangelogCatalog.normalizeVersion(it.versionName)
+                        .equals(ReleaseChangelogCatalog.normalizeVersion(cleanRemoteVersion), ignoreCase = true) ||
+                        it.releaseUrl.endsWith("/$tag", ignoreCase = true)
+                }
+                if (match != null) {
+                    if (releaseDate.isBlank()) releaseDate = match.releaseDate
+                    if (effectiveNotes.isBlank() && match.highlights.isNotEmpty()) {
+                        effectiveNotes = match.highlights.joinToString("\n") { "- $it" }
+                    }
+                }
+            }
+        }
+
+        return UpdateCheckResult.Available(
+            latestVersion = cleanRemoteVersion,
+            releaseUrl = htmlUrl.ifBlank { fallbackHtmlUrl },
+            apkDownloadUrl = manifest.apkUrl,
+            apkFileName = effectiveApkFileName,
+            apkSizeBytes = manifest.sizeBytes.takeIf { it > 0L },
+            releaseNotes = effectiveNotes,
+            versionCode = manifest.versionCode,
+            sha256 = resolvedSha,
+            minAndroid = manifest.minAndroid,
+            releaseDate = releaseDate,
+            mandatory = manifest.mandatory,
+            fromCache = false
+        )
+    }
+
     suspend fun fetchReleaseChangelogs(
         context: Context?,
         repoInput: String,
@@ -1178,35 +1341,40 @@ object UpdateCheckerService {
             val parsed = parseGithubOwnerRepo(repoInput) ?: error("Invalid GitHub repository")
             val (owner, repo) = parsed
             val url = "https://api.github.com/repos/$owner/$repo/releases?per_page=25"
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 9000
-                readTimeout = 9000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "Paperly-Android")
-            }
-            val rawArrayText = try {
-                val code = conn.responseCode
-                when {
-                    code in 200..299 -> conn.inputStream.bufferedReader().use { it.readText() }
-                    code == 403 || code == 429 -> throw RateLimitedException("GitHub API rate limit reached.")
-                    else -> throw IllegalStateException("GitHub returned HTTP $code")
+            val parsedEntries = try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 9000
+                    readTimeout = 9000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "Paperly-Android")
                 }
-            } finally {
-                conn.disconnect()
+                val rawArrayText = try {
+                    val code = conn.responseCode
+                    when {
+                        code in 200..299 -> conn.inputStream.bufferedReader().use { it.readText() }
+                        code == 403 || code == 429 -> throw RateLimitedException("GitHub API rate limit reached.")
+                        else -> throw IllegalStateException("GitHub returned HTTP $code")
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                ReleaseChangelogCatalog.parseGithubReleasesArrayJson(rawArrayText)
+            } catch (_: RateLimitedException) {
+                val atomXml = fetchTextFromUrl("https://github.com/$owner/$repo/releases.atom")
+                    ?: error("GitHub releases feed unavailable")
+                ReleaseChangelogCatalog.parseGithubReleasesAtomXml(atomXml)
+            } catch (apiErr: Exception) {
+                val atomXml = runCatching { fetchTextFromUrl("https://github.com/$owner/$repo/releases.atom") }.getOrNull()
+                if (!atomXml.isNullOrBlank()) {
+                    ReleaseChangelogCatalog.parseGithubReleasesAtomXml(atomXml)
+                } else {
+                    throw apiErr
+                }
             }
 
-            // Enrich top releases with update.json `notes` if release body is empty
-            val parsedEntries = ReleaseChangelogCatalog.parseGithubReleasesArrayJson(rawArrayText)
-            val enriched = parsedEntries.mapIndexed { idx, entry ->
-                if (idx < 3 && entry.highlights.isEmpty()) {
-                    entry
-                } else {
-                    entry
-                }
-            }
             ReleaseChangelogCatalog.mergeWithBuiltIn(
-                remoteEntries = enriched,
+                remoteEntries = parsedEntries,
                 installedVersionName = installedVersionName
             )
         }
@@ -1327,6 +1495,63 @@ object ReleaseChangelogCatalog {
             )
         }
         return out
+    }
+
+    fun parseGithubReleasesAtomXml(rawAtomXml: String): List<ReleaseChangelogEntry> {
+        if (rawAtomXml.isBlank()) return emptyList()
+        val entryRegex = Regex("""<entry>([\s\S]*?)</entry>""", RegexOption.IGNORE_CASE)
+        val idRegex = Regex("""<id>([\s\S]*?)</id>""", RegexOption.IGNORE_CASE)
+        val titleRegex = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+        val updatedRegex = Regex("""<updated>([\s\S]*?)</updated>""", RegexOption.IGNORE_CASE)
+        val linkRegex = Regex("""<link[^>]*href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val contentRegex = Regex("""<content[^>]*>([\s\S]*?)</content>""", RegexOption.IGNORE_CASE)
+
+        val out = mutableListOf<ReleaseChangelogEntry>()
+        for (match in entryRegex.findAll(rawAtomXml)) {
+            val block = match.groupValues[1]
+            val idText = decodeXmlEntities(idRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty())
+            val titleText = decodeXmlEntities(titleRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty())
+            val updatedText = updatedRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            val linkUrl = decodeXmlEntities(linkRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty())
+            val tagFromId = idText.substringAfterLast('/', "").trim()
+            val tagFromLink = UpdateCheckerService.extractTagFromReleaseUrl(linkUrl).orEmpty()
+            val version = normalizeVersion(tagFromLink.ifBlank { tagFromId.ifBlank { titleText } })
+            if (version.isBlank() || !isAtLeastMinVersion(version, MIN_TRACKED_VERSION)) continue
+
+            val rawContent = contentRegex.find(block)?.groupValues?.get(1).orEmpty()
+            val plainNotes = htmlNotesToPlainText(decodeXmlEntities(rawContent))
+            val bullets = parseReleaseNotesToBullets(plainNotes)
+
+            out += ReleaseChangelogEntry(
+                versionName = version,
+                title = titleText.ifBlank { "Paperly v$version" },
+                releaseDate = updatedText.substringBefore('T'),
+                releaseUrl = linkUrl,
+                highlights = bullets.ifEmpty { listOf("Release v$version published on GitHub.") }
+            )
+        }
+        return out
+    }
+
+    private fun decodeXmlEntities(text: String): String {
+        if (text.isBlank()) return ""
+        return text
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+    }
+
+    private fun htmlNotesToPlainText(html: String): String {
+        if (html.isBlank()) return ""
+        return html
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</(?:p|li|h1|h2|h3|h4|div)>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<li[^>]*>""", RegexOption.IGNORE_CASE), "- ")
+            .replace(Regex("""<[^>]+>"""), "")
+            .trim()
     }
 
     fun mergeWithBuiltIn(

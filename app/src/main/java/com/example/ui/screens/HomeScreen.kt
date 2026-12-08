@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,15 +22,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -302,7 +300,6 @@ fun HomeScreen(
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
-        contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             if (isSelectionMode) {
                 val allSelectedStarred = selectedDocs.isNotEmpty() && selectedDocs.all { it.id in favoriteDocIds }
@@ -354,9 +351,19 @@ fun HomeScreen(
     ) { innerPadding ->
         val density = LocalDensity.current
         var overlayLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        var gearRectInOverlay by remember { mutableStateOf<Rect?>(null) }
+        var gearLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var bubbleRectInOverlay by remember { mutableStateOf<Rect?>(null) }
-        var bubbleMeasuredHeightDp by remember { mutableStateOf(28.dp) }
+
+        val gearRectInOverlay: Rect? = remember(overlayLayoutCoords, gearLayoutCoords) {
+            val root = overlayLayoutCoords
+            val gear = gearLayoutCoords
+            if (root != null && gear != null && root.isAttached && gear.isAttached) {
+                val topLeft = root.localPositionOf(gear, Offset.Zero)
+                Rect(topLeft, Size(gear.size.width.toFloat(), gear.size.height.toFloat()))
+            } else {
+                null
+            }
+        }
 
         val headerScrollThresholdPx = with(density) { 16.dp.toPx() }
         val isHeaderVisibleAtTop by remember(headerScrollThresholdPx) {
@@ -370,17 +377,6 @@ fun HomeScreen(
             gearRectInOverlay != null &&
             isHeaderVisibleAtTop
 
-        val targetLazyTopPadding = if (canDisplayBubbleNow) {
-            (bubbleMeasuredHeightDp + 3.dp + 2.dp - 10.dp).coerceAtLeast(16.dp)
-        } else {
-            16.dp
-        }
-        val animatedLazyTopPadding by animateDpAsState(
-            targetValue = targetLazyTopPadding,
-            animationSpec = if (a11y.reduceMotion) snap() else tween(180),
-            label = "homeHeaderTopPadding"
-        )
-
         LaunchedEffect(canDisplayBubbleNow, updateBubbleVersionCode) {
             if (canDisplayBubbleNow) {
                 delay(8_000L)
@@ -392,6 +388,8 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .statusBarsPadding()
+                .displayCutoutPadding()
                 .onGloballyPositioned { coords ->
                     overlayLayoutCoords = coords
                 }
@@ -438,7 +436,7 @@ fun HomeScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = animatedLazyTopPadding, bottom = 16.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 // Header
@@ -486,14 +484,7 @@ fun HomeScreen(
                                     .size(48.dp)
                                     .minimumInteractiveComponentSize()
                                     .onGloballyPositioned { gearCoords ->
-                                        val root = overlayLayoutCoords
-                                        if (root != null && root.isAttached && gearCoords.isAttached) {
-                                            val topLeft = root.localPositionOf(gearCoords, Offset.Zero)
-                                            gearRectInOverlay = Rect(
-                                                topLeft,
-                                                Size(gearCoords.size.width.toFloat(), gearCoords.size.height.toFloat())
-                                            )
-                                        }
+                                        gearLayoutCoords = gearCoords
                                     }
                                     .testTag("home_settings_button")
                             ) {
@@ -933,16 +924,16 @@ fun HomeScreen(
                 if (rect != null) {
                     val containerW = constraints.maxWidth.toFloat()
                     val edgeMarginPx = with(density) { 12.dp.toPx() }
-                    val safeTopPx = with(density) { 2.dp.toPx() }
-                    val iconVisualTopInsetPx = with(density) { 10.dp.toPx() }
+                    val safeTopPx = with(density) { 4.dp.toPx() }
+                    val iconVisualTopInsetPx = with(density) { 12.dp.toPx() }
                     val gapAboveIconPx = with(density) { 3.dp.toPx() }
-                    val cornerRadiusPx = with(density) { 14.dp.toPx() }
-                    val tailWidthPx = with(density) { 11.dp.toPx() }
+                    val cornerRadiusPx = with(density) { 16.dp.toPx() }
+                    val tailWidthPx = with(density) { 12.dp.toPx() }
                     val gearCenterX = (rect.left + rect.right) / 2f
                     val gearVisualTop = rect.top + iconVisualTopInsetPx
 
                     var tailCenterXInBubble by remember {
-                        mutableFloatStateOf(with(density) { 80.dp.toPx() })
+                        mutableFloatStateOf(with(density) { 82.dp.toPx() })
                     }
 
                     Layout(
@@ -960,10 +951,6 @@ fun HomeScreen(
                                         val bWidth = bCoords.size.width.toFloat()
                                         val bHeight = bCoords.size.height.toFloat()
                                         bubbleRectInOverlay = Rect(tl, Size(bWidth, bHeight))
-                                        val measuredHeightDp = with(density) { bCoords.size.height.toDp() }
-                                        if (abs(bubbleMeasuredHeightDp.value - measuredHeightDp.value) > 0.5f) {
-                                            bubbleMeasuredHeightDp = measuredHeightDp
-                                        }
                                         val placement = UpdateBubbleLayoutCalculator.computePlacement(
                                             containerWidthPx = containerW,
                                             gearCenterXPx = gearCenterX,
@@ -1333,10 +1320,15 @@ internal fun OpenFilesHeroCard(
     onOpenMultiple: () -> Unit
 ) {
     val cardShape = RoundedCornerShape(28.dp)
-    val badgeBg = if (isDark) Color(0xFFC5D8FF) else MaterialTheme.colorScheme.primaryContainer
-    val badgeIconTint = if (isDark) Color(0xFF0A2C75) else MaterialTheme.colorScheme.primary
-    val titleColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (isDark) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val scheme = MaterialTheme.colorScheme
+    val primary = scheme.primary
+    val onPrimary = scheme.onPrimary
+    val primaryContainer = scheme.primaryContainer
+    val surfaceContainerHigh = scheme.surfaceContainerHigh
+    val surfaceContainer = scheme.surfaceContainer
+    val surface = scheme.surface
+    val titleColor = scheme.onSurface
+    val subtitleColor = scheme.onSurfaceVariant
 
     Box(
         modifier = Modifier
@@ -1344,14 +1336,14 @@ internal fun OpenFilesHeroCard(
             .drawBehind {
                 val r = 28.dp.toPx()
                 val cr = CornerRadius(r, r)
-                // Subtle outer luminous halo around card perimeter
+                // Dynamic wallpaper-tinted ambient outer glow
                 drawRoundRect(
-                    color = if (isDark) Color(0xFF6FA3FF).copy(alpha = 0.22f) else Color(0xFF4D80DB).copy(alpha = 0.14f),
+                    color = primary.copy(alpha = if (isDark) 0.20f else 0.12f),
                     cornerRadius = cr,
                     style = Stroke(width = 8.dp.toPx())
                 )
                 drawRoundRect(
-                    color = if (isDark) Color(0xFF8FB8FF).copy(alpha = 0.14f) else Color(0xFF6B99EA).copy(alpha = 0.09f),
+                    color = primaryContainer.copy(alpha = if (isDark) 0.16f else 0.10f),
                     cornerRadius = cr,
                     style = Stroke(width = 16.dp.toPx())
                 )
@@ -1362,25 +1354,30 @@ internal fun OpenFilesHeroCard(
                 val cr = CornerRadius(r, r)
                 if (reduceTransparency) {
                     drawRoundRect(
-                        color = if (isDark) Color(0xFF1D3A77) else Color(0xFFE7EFFD),
+                        color = if (isDark) surfaceContainerHigh else surface,
+                        cornerRadius = cr
+                    )
+                    drawRoundRect(
+                        color = primaryContainer.copy(alpha = if (isDark) 0.45f else 0.38f),
                         cornerRadius = cr
                     )
                 } else {
-                    // Rich luminous glass fill matching Reference Image 2
+                    // Luminous frosted glass fill tinted dynamically by device wallpaper colorScheme
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             colors = if (isDark) {
                                 listOf(
-                                    Color(0xFF3E6AC4).copy(alpha = 0.90f),
-                                    Color(0xFF203D7D).copy(alpha = 0.88f),
-                                    Color(0xFF172D61).copy(alpha = 0.92f),
-                                    Color(0xFF264C99).copy(alpha = 0.90f)
+                                    primaryContainer.copy(alpha = 0.72f),
+                                    surfaceContainerHigh.copy(alpha = 0.84f),
+                                    surfaceContainer.copy(alpha = 0.90f),
+                                    primaryContainer.copy(alpha = 0.64f)
                                 )
                             } else {
                                 listOf(
-                                    Color(0xFFF3F7FF).copy(alpha = 0.96f),
-                                    Color(0xFFE1ECFF).copy(alpha = 0.90f),
-                                    Color(0xFFD6E4FF).copy(alpha = 0.92f)
+                                    Color.White.copy(alpha = 0.94f),
+                                    primaryContainer.copy(alpha = 0.46f),
+                                    surface.copy(alpha = 0.86f),
+                                    primaryContainer.copy(alpha = 0.56f)
                                 )
                             }
                         ),
@@ -1391,14 +1388,14 @@ internal fun OpenFilesHeroCard(
                         brush = Brush.radialGradient(
                             colors = if (isDark) {
                                 listOf(
-                                    Color(0xFF8AB5FF).copy(alpha = 0.42f),
-                                    Color(0xFF5C8BE6).copy(alpha = 0.16f),
+                                    primary.copy(alpha = 0.28f),
+                                    primaryContainer.copy(alpha = 0.14f),
                                     Color.Transparent
                                 )
                             } else {
                                 listOf(
-                                    Color.White.copy(alpha = 0.85f),
-                                    Color(0xFFAAC7FF).copy(alpha = 0.18f),
+                                    Color.White.copy(alpha = 0.88f),
+                                    primaryContainer.copy(alpha = 0.22f),
                                     Color.Transparent
                                 )
                             },
@@ -1409,7 +1406,7 @@ internal fun OpenFilesHeroCard(
                     )
                     // Soft inner edge bloom
                     drawRoundRect(
-                        color = if (isDark) Color(0xFF9AC1FF).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.60f),
+                        color = if (isDark) primary.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.60f),
                         cornerRadius = cr,
                         style = Stroke(width = 6.dp.toPx())
                     )
@@ -1419,15 +1416,15 @@ internal fun OpenFilesHeroCard(
                     brush = Brush.verticalGradient(
                         colors = if (isDark) {
                             listOf(
-                                Color.White.copy(alpha = 0.88f),
-                                Color(0xFF8CB6FF).copy(alpha = 0.56f),
-                                Color(0xFFC5DCFF).copy(alpha = 0.78f)
+                                Color.White.copy(alpha = 0.62f),
+                                primary.copy(alpha = 0.46f),
+                                primaryContainer.copy(alpha = 0.65f)
                             )
                         } else {
                             listOf(
-                                Color.White.copy(alpha = 0.98f),
-                                Color(0xFF8FB4F5).copy(alpha = 0.55f),
-                                Color.White.copy(alpha = 0.88f)
+                                Color.White.copy(alpha = 0.96f),
+                                primary.copy(alpha = 0.36f),
+                                Color.White.copy(alpha = 0.86f)
                             )
                         }
                     ),
@@ -1449,26 +1446,24 @@ internal fun OpenFilesHeroCard(
                     .drawBehind {
                         val cr = CornerRadius(18.dp.toPx(), 18.dp.toPx())
                         drawRoundRect(
-                            color = if (isDark) Color(0xFF9DC0FF).copy(alpha = 0.30f) else Color(0xFF5D8EE8).copy(alpha = 0.16f),
+                            color = primary.copy(alpha = if (isDark) 0.28f else 0.16f),
                             cornerRadius = cr,
                             style = Stroke(width = 6.dp.toPx())
                         )
                     }
                     .clip(RoundedCornerShape(18.dp))
+                    .background(primary)
                     .background(
-                        brush = if (isDark) {
-                            Brush.verticalGradient(
-                                colors = listOf(Color(0xFFD5E4FF), Color(0xFFB7CEFF))
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isDark) 0.22f else 0.16f),
+                                Color.Transparent
                             )
-                        } else {
-                            Brush.verticalGradient(
-                                colors = listOf(badgeBg, badgeBg)
-                            )
-                        }
+                        )
                     )
                     .border(
                         width = 1.dp,
-                        color = Color.White.copy(alpha = if (isDark) 0.72f else 0.90f),
+                        color = Color.White.copy(alpha = if (isDark) 0.56f else 0.45f),
                         shape = RoundedCornerShape(18.dp)
                     ),
                 contentAlignment = Alignment.Center
@@ -1476,7 +1471,7 @@ internal fun OpenFilesHeroCard(
                 Icon(
                     Icons.Default.FileOpen,
                     contentDescription = null,
-                    tint = badgeIconTint,
+                    tint = onPrimary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -1582,39 +1577,37 @@ private fun HeroGlassPrimaryPillButton(
     modifier: Modifier = Modifier
 ) {
     val pillShape = CircleShape
-    val bgBrush = when {
-        isDark && reduceTransparency -> Brush.verticalGradient(
-            listOf(Color(0xFFB9CEFF), Color(0xFFB9CEFF))
-        )
-        isDark -> Brush.verticalGradient(
-            listOf(Color(0xFFCCDFFF), Color(0xFFADC7FF))
-        )
-        else -> Brush.verticalGradient(
-            listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)
-        )
-    }
-    val textColor = if (isDark) Color(0xFF0A2E7A) else MaterialTheme.colorScheme.onPrimary
-    val borderStroke = if (isDark) {
-        BorderStroke(1.dp, Color.White.copy(alpha = 0.72f))
-    } else {
-        BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
-    }
+    val scheme = MaterialTheme.colorScheme
+    val bgColor = scheme.primary
+    val textColor = scheme.onPrimary
+    val borderStroke = BorderStroke(
+        width = 1.dp,
+        color = Color.White.copy(alpha = if (isDark) 0.50f else 0.34f)
+    )
 
     Box(
         modifier = modifier
             .heightIn(min = 50.dp)
             .drawBehind {
-                if (isDark && !reduceTransparency) {
+                if (!reduceTransparency) {
                     val cr = CornerRadius(size.height / 2f, size.height / 2f)
                     drawRoundRect(
-                        color = Color(0xFFA2C2FF).copy(alpha = 0.28f),
+                        color = bgColor.copy(alpha = if (isDark) 0.26f else 0.14f),
                         cornerRadius = cr,
                         style = Stroke(width = 7.dp.toPx())
                     )
                 }
             }
             .clip(pillShape)
-            .background(brush = bgBrush)
+            .background(color = bgColor)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (isDark && !reduceTransparency) 0.22f else 0.12f),
+                        Color.Transparent
+                    )
+                )
+            )
             .border(border = borderStroke, shape = pillShape)
             .clickable(onClick = onClick)
             .minimumInteractiveComponentSize()
@@ -1642,18 +1635,18 @@ private fun HeroGlassSecondaryPillButton(
     modifier: Modifier = Modifier
 ) {
     val pillShape = CircleShape
+    val scheme = MaterialTheme.colorScheme
     val bgColor = when {
-        isDark && reduceTransparency -> Color(0xFF213C76)
-        isDark -> Color.White.copy(alpha = 0.06f)
-        reduceTransparency -> MaterialTheme.colorScheme.surface
+        reduceTransparency -> scheme.surfaceContainer
+        isDark -> scheme.onSurface.copy(alpha = 0.06f)
         else -> Color.White.copy(alpha = 0.56f)
     }
     val borderColor = if (isDark) {
-        Color.White.copy(alpha = 0.44f)
+        scheme.outline.copy(alpha = 0.72f)
     } else {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+        scheme.primary.copy(alpha = 0.42f)
     }
-    val textColor = if (isDark) Color(0xFFE4EEFF) else MaterialTheme.colorScheme.onSurface
+    val textColor = scheme.onSurface
 
     Box(
         modifier = modifier

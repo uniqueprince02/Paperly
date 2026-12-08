@@ -267,4 +267,36 @@ class UpdateCheckerServiceTest {
             )
         }
     }
+
+    @Test
+    fun parseGithubReleasesAtomXml_andExtractTagFromReleaseUrl_workWithoutApiRateLimits() {
+        assertEquals(
+            "v1.18.8",
+            UpdateCheckerService.extractTagFromReleaseUrl("https://github.com/uniqueprince02/Paperly/releases/tag/v1.18.8")
+        )
+        assertNull(
+            UpdateCheckerService.extractTagFromReleaseUrl("https://github.com/uniqueprince02/Paperly/releases")
+        )
+
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/999/v1.18.8</id>
+                <updated>2026-12-08T05:10:00Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/uniqueprince02/Paperly/releases/tag/v1.18.8"/>
+                <title>Paperly v1.18.8</title>
+                <content type="html">&lt;ul&gt;&lt;li&gt;Dynamic wallpaper theme hero card&lt;/li&gt;&lt;li&gt;Rate-limit-free updater&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val entries = com.example.service.ReleaseChangelogCatalog.parseGithubReleasesAtomXml(atomXml)
+        assertEquals(1, entries.size)
+        assertEquals("1.18.8", entries[0].versionName)
+        assertEquals("2026-12-08", entries[0].releaseDate)
+        assertEquals(
+            listOf("Dynamic wallpaper theme hero card", "Rate-limit-free updater"),
+            entries[0].highlights
+        )
+    }
 }
