@@ -11,8 +11,6 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,20 +18,28 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,7 +76,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,8 +92,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -102,7 +113,10 @@ import com.example.service.AppUpdaterInstaller
 import com.example.ui.components.AppUpdatesGlassCard
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
+import com.example.ui.components.GlassFadeEdgeDirection
+import com.example.ui.components.GlassHeaderMetrics
 import com.example.ui.components.GlassRow
+import com.example.ui.components.GradientGlassOverlayBackdrop
 import com.example.ui.components.IndiaFlagBadge
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.PaperlyLogo
@@ -139,7 +153,10 @@ fun SettingsScreen(
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
     val scrollState = rememberScrollState()
-    val isScrolled = scrollState.value > 10
+    val hairlineThresholdPx = with(density) { GlassHeaderMetrics.SCROLL_HAIRLINE_THRESHOLD_DP.dp.toPx().toInt() }
+    val isScrolled by remember(scrollState, hairlineThresholdPx) {
+        derivedStateOf { scrollState.value > hairlineThresholdPx }
+    }
 
     var showClearRecentsConfirm by remember { mutableStateOf(false) }
     var showResetSettingsConfirm by remember { mutableStateOf(false) }
@@ -149,6 +166,7 @@ fun SettingsScreen(
     var showInstallPermissionDialog by remember { mutableStateOf(false) }
     var compatibilityWarningDialog by remember { mutableStateOf<Pair<File, String>?>(null) }
     var appUpdatesCardTopPx by remember { mutableStateOf<Int?>(null) }
+    var headerBodyHeightPx by remember { mutableIntStateOf(0) }
     var didScrollToUpdates by rememberSaveable(scrollToUpdates) { mutableStateOf(false) }
     val effectiveGithubRepo = savedGithubRepo.ifBlank { SupportConstants.GITHUB_REPO }
 
@@ -171,11 +189,11 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(scrollToUpdates, appUpdatesCardTopPx) {
+    LaunchedEffect(scrollToUpdates, appUpdatesCardTopPx, headerBodyHeightPx) {
         val targetY = appUpdatesCardTopPx ?: return@LaunchedEffect
-        if (scrollToUpdates && !didScrollToUpdates && targetY > 0) {
+        if (scrollToUpdates && !didScrollToUpdates && targetY > 0 && headerBodyHeightPx > 0) {
             didScrollToUpdates = true
-            val topPaddingPx = with(density) { 12.dp.roundToPx() }
+            val topPaddingPx = headerBodyHeightPx + with(density) { 12.dp.roundToPx() }
             val scrollTarget = (targetY - topPaddingPx).coerceAtLeast(0)
             if (a11y.reduceMotion) {
                 scrollState.scrollTo(scrollTarget)
@@ -197,73 +215,62 @@ fun SettingsScreen(
     val versionName = installedVersion.versionName.trim().removePrefix("v").removePrefix("V").ifBlank { "1.0" }
     val versionCode = installedVersion.versionCode
 
-    val headerBg by animateColorAsState(
-        targetValue = when {
-            a11y.reduceTransparency -> MaterialTheme.colorScheme.surfaceContainer
-            isScrolled && isDark -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f)
-            isScrolled && !isDark -> MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
-            isDark -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.44f)
-            else -> MaterialTheme.colorScheme.background.copy(alpha = 0.48f)
-        },
-        animationSpec = if (a11y.reduceMotion) tween(0) else tween(220),
-        label = "stickyHeaderBg"
-    )
+    val backdropLayer = if (!a11y.disableBackdropBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        rememberGraphicsLayer()
+    } else {
+        null
+    }
 
     LiquidGlassBackground(
         isDark = isDark,
         reduceMotion = a11y.reduceMotion
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Sticky Liquid Glass Header
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBg)
-                    .statusBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 58.dp)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("settings_back_button")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (isScrolled) {
-                    HorizontalDivider(
-                        color = if (isDark) Color.White.copy(alpha = 0.12f) else accent.copy(alpha = 0.14f)
-                    )
-                }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isTablet = maxWidth >= 600.dp
+            val isLandscapeCompact = maxHeight < 480.dp && maxWidth > maxHeight
+            val topSafeInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+            val topSafeInsetDp = topSafeInsets.asPaddingValues().calculateTopPadding()
+            val topGapDp = GlassHeaderMetrics.compactTopGapDp(
+                isTablet = isTablet,
+                isLandscapeCompact = isLandscapeCompact
+            )
+            val fadeEdgeHeightDp = GlassHeaderMetrics.FADE_EDGE_HEIGHT_DP.dp
+            val bodyTopPaddingDp = if (headerBodyHeightPx > 0) {
+                with(density) { headerBodyHeightPx.toDp() } + 10.dp
+            } else {
+                topSafeInsetDp + topGapDp + 62.dp + 10.dp
             }
 
-            // Scrollable Settings Body
-            Column(
+            // Scrollable Settings Body (edge-to-edge behind pinned glass header)
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .then(
+                        if (backdropLayer != null) {
+                            Modifier.drawWithContent {
+                                backdropLayer.record {
+                                    this@drawWithContent.drawContent()
+                                }
+                                drawLayer(backdropLayer)
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .navigationBarsPadding()
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = bodyTopPaddingDp,
+                            bottom = 16.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
                 // 1. Theme
                 GlassCard(
                     isDark = isDark,
@@ -1091,6 +1098,65 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(8.dp))
+                }
+            }
+
+            // Pinned Compact Liquid Glass Settings Header with Blur + Gradient Bottom Fade
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+            ) {
+                GradientGlassOverlayBackdrop(
+                    isDark = isDark,
+                    a11y = a11y,
+                    backdropLayer = backdropLayer,
+                    fadeDirection = GlassFadeEdgeDirection.BOTTOM,
+                    fadeHeight = fadeEdgeHeightDp,
+                    backdropOffsetYPx = 0f,
+                    showHairline = isScrolled,
+                    modifier = Modifier.matchParentSize()
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { headerBodyHeightPx = it.height }
+                            .windowInsetsPadding(
+                                topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            )
+                            .padding(top = topGapDp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_back_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Text(
+                                text = "Settings",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.fillMaxWidth().height(fadeEdgeHeightDp))
+                }
             }
         }
     }

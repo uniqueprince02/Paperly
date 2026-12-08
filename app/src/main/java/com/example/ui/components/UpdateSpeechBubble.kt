@@ -41,13 +41,17 @@ import androidx.compose.ui.unit.sp
 data class UpdateBubblePlacement(
     val bubbleLeftPx: Float,
     val bubbleTopPx: Float,
-    val tailCenterXInBubblePx: Float
+    val tailCenterXInBubblePx: Float,
+    val pointsUp: Boolean = false
 )
 
 /**
  * Pure-Kotlin placement calculator for the "New update" speech bubble.
- * Anchors the downward tail over the Settings gear center while clamping
+ * Anchors the tail over the Settings gear center while clamping
  * the pill horizontally inside screen edges and vertically below the safe top inset.
+ * When [allowBelowFallback] is true and top headroom above [gearIconVisualTopPx] is smaller than
+ * [bubbleHeightPx], flips below [gearIconVisualBottomPx] with an upward tail so it never overlaps
+ * the status bar or the Settings gear.
  */
 object UpdateBubbleLayoutCalculator {
 
@@ -61,7 +65,9 @@ object UpdateBubbleLayoutCalculator {
         safeTopMarginPx: Float,
         gapAboveIconPx: Float,
         cornerRadiusPx: Float,
-        tailWidthPx: Float
+        tailWidthPx: Float,
+        gearIconVisualBottomPx: Float? = null,
+        allowBelowFallback: Boolean = false
     ): UpdateBubblePlacement {
         val safeBubbleW = bubbleWidthPx.coerceAtLeast(1f)
         val idealLeft = gearCenterXPx - (safeBubbleW / 2f)
@@ -69,7 +75,16 @@ object UpdateBubbleLayoutCalculator {
         val bubbleLeft = idealLeft.coerceIn(edgeMarginPx, maxLeft)
 
         val desiredBottomY = gearIconVisualTopPx - gapAboveIconPx
-        val bubbleTop = (desiredBottomY - bubbleHeightPx).coerceAtLeast(safeTopMarginPx)
+        val availableAbove = desiredBottomY - safeTopMarginPx
+        val shouldFlipBelow = allowBelowFallback &&
+            gearIconVisualBottomPx != null &&
+            availableAbove < bubbleHeightPx
+
+        val bubbleTop = if (shouldFlipBelow) {
+            gearIconVisualBottomPx + gapAboveIconPx
+        } else {
+            (desiredBottomY - bubbleHeightPx).coerceAtLeast(safeTopMarginPx)
+        }
 
         val tailHalf = tailWidthPx / 2f
         val minTailX = (cornerRadiusPx + tailHalf).coerceAtMost(safeBubbleW / 2f)
@@ -79,7 +94,8 @@ object UpdateBubbleLayoutCalculator {
         return UpdateBubblePlacement(
             bubbleLeftPx = bubbleLeft,
             bubbleTopPx = bubbleTop,
-            tailCenterXInBubblePx = tailCenterX
+            tailCenterXInBubblePx = tailCenterX,
+            pointsUp = shouldFlipBelow
         )
     }
 
@@ -89,7 +105,8 @@ object UpdateBubbleLayoutCalculator {
         cornerRadiusPx: Float,
         tailWidthPx: Float,
         tailHeightPx: Float,
-        tailCenterXPx: Float
+        tailCenterXPx: Float,
+        pointUp: Boolean = false
     ): Path {
         val path = Path()
         if (widthPx <= 0f || heightPx <= 0f) return path
@@ -102,24 +119,44 @@ object UpdateBubbleLayoutCalculator {
         val maxCx = (widthPx - r - halfTail).coerceAtLeast(minCx)
         val cx = tailCenterXPx.coerceIn(minCx, maxCx)
 
-        path.moveTo(r, 0f)
-        path.lineTo(widthPx - r, 0f)
-        path.quadraticTo(widthPx, 0f, widthPx, r)
-        path.lineTo(widthPx, bodyH - r)
-        path.quadraticTo(widthPx, bodyH, widthPx - r, bodyH)
+        if (pointUp) {
+            val topY = effectiveTailH
+            path.moveTo(r, topY)
+            if (effectiveTailH > 0.5f) {
+                path.lineTo(cx - halfTail, topY)
+                path.lineTo(cx - 1.4f, 1.2f)
+                path.quadraticTo(cx, 0f, cx + 1.4f, 1.2f)
+                path.lineTo(cx + halfTail, topY)
+            }
+            path.lineTo(widthPx - r, topY)
+            path.quadraticTo(widthPx, topY, widthPx, topY + r)
+            path.lineTo(widthPx, heightPx - r)
+            path.quadraticTo(widthPx, heightPx, widthPx - r, heightPx)
+            path.lineTo(r, heightPx)
+            path.quadraticTo(0f, heightPx, 0f, heightPx - r)
+            path.lineTo(0f, topY + r)
+            path.quadraticTo(0f, topY, r, topY)
+            path.close()
+        } else {
+            path.moveTo(r, 0f)
+            path.lineTo(widthPx - r, 0f)
+            path.quadraticTo(widthPx, 0f, widthPx, r)
+            path.lineTo(widthPx, bodyH - r)
+            path.quadraticTo(widthPx, bodyH, widthPx - r, bodyH)
 
-        if (effectiveTailH > 0.5f) {
-            path.lineTo(cx + halfTail, bodyH)
-            path.lineTo(cx + 1.4f, heightPx - 1.2f)
-            path.quadraticTo(cx, heightPx, cx - 1.4f, heightPx - 1.2f)
-            path.lineTo(cx - halfTail, bodyH)
+            if (effectiveTailH > 0.5f) {
+                path.lineTo(cx + halfTail, bodyH)
+                path.lineTo(cx + 1.4f, heightPx - 1.2f)
+                path.quadraticTo(cx, heightPx, cx - 1.4f, heightPx - 1.2f)
+                path.lineTo(cx - halfTail, bodyH)
+            }
+
+            path.lineTo(r, bodyH)
+            path.quadraticTo(0f, bodyH, 0f, bodyH - r)
+            path.lineTo(0f, r)
+            path.quadraticTo(0f, 0f, r, 0f)
+            path.close()
         }
-
-        path.lineTo(r, bodyH)
-        path.quadraticTo(0f, bodyH, 0f, bodyH - r)
-        path.lineTo(0f, r)
-        path.quadraticTo(0f, 0f, r, 0f)
-        path.close()
         return path
     }
 }
@@ -128,7 +165,8 @@ private class SpeechBubbleOutlineShape(
     private val cornerRadiusPx: Float,
     private val tailWidthPx: Float,
     private val tailHeightPx: Float,
-    private val tailCenterXPx: Float
+    private val tailCenterXPx: Float,
+    private val pointUp: Boolean
 ) : Shape {
     override fun createOutline(
         size: Size,
@@ -141,7 +179,8 @@ private class SpeechBubbleOutlineShape(
             cornerRadiusPx = cornerRadiusPx,
             tailWidthPx = tailWidthPx,
             tailHeightPx = tailHeightPx,
-            tailCenterXPx = tailCenterXPx
+            tailCenterXPx = tailCenterXPx,
+            pointUp = pointUp
         )
         return Outline.Generic(path)
     }
@@ -153,7 +192,8 @@ fun NewUpdateSpeechBubble(
     isDark: Boolean,
     reduceTransparency: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pointUp: Boolean = false
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val cornerRadiusDp = 16.dp
@@ -167,12 +207,13 @@ fun NewUpdateSpeechBubble(
     val glowStrokePx = with(density) { 4.dp.toPx() }
     val shadowOffsetYPx = with(density) { 2.dp.toPx() }
 
-    val bubbleShape = remember(cornerRadiusPx, tailWidthPx, tailHeightPx, tailCenterXPx) {
+    val bubbleShape = remember(cornerRadiusPx, tailWidthPx, tailHeightPx, tailCenterXPx, pointUp) {
         SpeechBubbleOutlineShape(
             cornerRadiusPx = cornerRadiusPx,
             tailWidthPx = tailWidthPx,
             tailHeightPx = tailHeightPx,
-            tailCenterXPx = tailCenterXPx
+            tailCenterXPx = tailCenterXPx,
+            pointUp = pointUp
         )
     }
 
@@ -190,7 +231,8 @@ fun NewUpdateSpeechBubble(
                     cornerRadiusPx = cornerRadiusPx,
                     tailWidthPx = tailWidthPx,
                     tailHeightPx = tailHeightPx,
-                    tailCenterXPx = tailCenterXPx
+                    tailCenterXPx = tailCenterXPx,
+                    pointUp = pointUp
                 )
 
                 val shadowPath = Path().apply {
@@ -267,8 +309,8 @@ fun NewUpdateSpeechBubble(
             modifier = Modifier.padding(
                 start = 13.dp,
                 end = 9.dp,
-                top = 6.dp,
-                bottom = 6.dp + tailHeightDp
+                top = if (pointUp) 6.dp + tailHeightDp else 6.dp,
+                bottom = if (pointUp) 6.dp else 6.dp + tailHeightDp
             ),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(3.dp)

@@ -18,13 +18,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -67,13 +75,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -98,6 +103,7 @@ import com.example.model.DiffKind
 import com.example.model.DocType
 import com.example.model.PdfPageSize
 import com.example.service.FileHelperService
+import com.example.ui.components.GlassHeaderMetrics
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.QuickToolItem
@@ -155,46 +161,68 @@ fun ToolsHubScreen(
         reduceMotion = a11y.reduceMotion,
         subtle = true
     ) {
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onBackground,
-            topBar = {
-                TopAppBar(
-                    title = { Text("Paperly Tools") },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = glassBarContainerColor(isDark, a11y.reduceTransparency)
-                    ),
-                    navigationIcon = {
-                        IconButton(onClick = onNavigateBack) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isTablet = maxWidth >= 600.dp
+            val isLandscapeCompact = maxHeight < 480.dp && maxWidth > maxHeight
+            val topGapDp = GlassHeaderMetrics.compactTopGapDp(
+                isTablet = isTablet,
+                isLandscapeCompact = isLandscapeCompact
+            )
+            val topSafeInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+
+            Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(glassBarContainerColor(isDark, a11y.reduceTransparency))
+                        .windowInsetsPadding(
+                            topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                        )
+                        .padding(top = topGapDp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
-                    },
-                    actions = {
+                        Text(
+                            text = "Paperly Tools",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                         if (onOpenPaperlyHome != null) {
-                            IconButton(onClick = onOpenPaperlyHome) {
+                            IconButton(
+                                onClick = onOpenPaperlyHome,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
                                 Icon(Icons.Default.Home, contentDescription = "Open Paperly Home")
                             }
                         }
                     }
-                )
-            }
-        ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .navigationBarsPadding()
-            ) {
-                ScrollableTabRow(
-                    selectedTabIndex = selectedTab,
-                    edgePadding = 8.dp,
-                    containerColor = glassBarContainerColor(isDark, a11y.reduceTransparency)
-                ) {
-                    tabs.forEachIndexed { idx, title ->
-                        Tab(selected = selectedTab == idx, onClick = { selectedTab = idx }, text = { Text(title) })
+                    ScrollableTabRow(
+                        selectedTabIndex = selectedTab,
+                        edgePadding = 8.dp,
+                        containerColor = Color.Transparent
+                    ) {
+                        tabs.forEachIndexed { idx, title ->
+                            Tab(selected = selectedTab == idx, onClick = { selectedTab = idx }, text = { Text(title) })
+                        }
                     }
+                    HorizontalDivider(color = glassBarHairlineColor(isDark))
                 }
-                HorizontalDivider(color = glassBarHairlineColor(isDark))
 
                 var lastConverted by remember { mutableStateOf<ConvertedArtifact?>(null) }
 

@@ -1,9 +1,17 @@
 package com.example.ui.components
 
 import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -42,24 +50,39 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -68,44 +91,273 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.ThemeMode
 import kotlin.math.cos
 import kotlin.math.sin
 
+object GlassHeaderMetrics {
+    const val PHONE_TOP_GAP_DP = 4f
+    const val TABLET_TOP_GAP_DP = 8f
+    const val LANDSCAPE_COMPACT_TOP_GAP_DP = 2f
+    const val HEADER_VERTICAL_PADDING_DP = 6f
+    const val HEADER_HORIZONTAL_PADDING_DP = 20f
+    const val FADE_EDGE_HEIGHT_DP = 18f
+    const val BACKDROP_BLUR_RADIUS_DP = 20f
+    const val SCROLL_HAIRLINE_THRESHOLD_DP = 4f
+    const val HAIRLINE_MAX_ALPHA = 0.12f
+
+    fun compactTopGapDpValue(isTablet: Boolean, isLandscapeCompact: Boolean): Float = when {
+        isTablet -> TABLET_TOP_GAP_DP
+        isLandscapeCompact -> LANDSCAPE_COMPACT_TOP_GAP_DP
+        else -> PHONE_TOP_GAP_DP
+    }
+
+    fun compactTopGapDp(isTablet: Boolean, isLandscapeCompact: Boolean): Dp =
+        compactTopGapDpValue(isTablet, isLandscapeCompact).dp
+
+    fun shouldEnableBackdropBlur(
+        apiLevel: Int,
+        reduceTransparency: Boolean,
+        isPowerSaveMode: Boolean
+    ): Boolean = apiLevel >= Build.VERSION_CODES.S && !reduceTransparency && !isPowerSaveMode
+
+    fun hairlineTargetAlpha(scrollOffsetPx: Float, thresholdPx: Float): Float =
+        if (scrollOffsetPx > thresholdPx) HAIRLINE_MAX_ALPHA else 0f
+}
+
+enum class GlassFadeEdgeDirection {
+    BOTTOM,
+    TOP
+}
+
 @Immutable
 data class GlassAccessibilityPrefs(
     val reduceMotion: Boolean,
-    val reduceTransparency: Boolean
-)
+    val reduceTransparency: Boolean,
+    val isPowerSaveMode: Boolean = false
+) {
+    val disableBackdropBlur: Boolean
+        get() = !GlassHeaderMetrics.shouldEnableBackdropBlur(
+            apiLevel = Build.VERSION.SDK_INT,
+            reduceTransparency = reduceTransparency,
+            isPowerSaveMode = isPowerSaveMode
+        )
+}
+
+private fun readAccessibilityFlags(context: Context): GlassAccessibilityPrefs {
+    val animScale = runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        )
+    }.getOrDefault(1f)
+    val animatorsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        ValueAnimator.areAnimatorsEnabled()
+    } else {
+        true
+    }
+    val reduceMotion = !animatorsEnabled || animScale == 0f
+
+    val a11yManager = context.getSystemService(AccessibilityManager::class.java)
+    val highTextContrast = runCatching {
+        Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1
+    }.getOrDefault(false)
+    val reduceTransparency = highTextContrast ||
+        (a11yManager?.isTouchExplorationEnabled == true && highTextContrast)
+
+    val powerManager = context.getSystemService(PowerManager::class.java)
+    val isPowerSaveMode = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
+
+    return GlassAccessibilityPrefs(
+        reduceMotion = reduceMotion,
+        reduceTransparency = reduceTransparency,
+        isPowerSaveMode = isPowerSaveMode
+    )
+}
 
 @Composable
 fun rememberGlassAccessibilityPrefs(): GlassAccessibilityPrefs {
     val context = LocalContext.current
-    return remember(context) {
-        val animScale = runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            )
-        }.getOrDefault(1f)
-        val animatorsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ValueAnimator.areAnimatorsEnabled()
-        } else {
-            true
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var prefs by remember(context) { mutableStateOf(readAccessibilityFlags(context)) }
+
+    DisposableEffect(context, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                prefs = readAccessibilityFlags(context)
+            }
         }
-        val reduceMotion = !animatorsEnabled || animScale == 0f
+        lifecycleOwner.lifecycle.addObserver(observer)
 
-        val a11yManager = context.getSystemService(AccessibilityManager::class.java)
-        val highTextContrast = runCatching {
-            Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1
-        }.getOrDefault(false)
-        val reduceTransparency = highTextContrast || (a11yManager?.isTouchExplorationEnabled == true && highTextContrast)
+        val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) {
+                    prefs = readAccessibilityFlags(context)
+                }
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                powerReceiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
 
-        GlassAccessibilityPrefs(
-            reduceMotion = reduceMotion,
-            reduceTransparency = reduceTransparency
-        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(powerReceiver) }
+        }
+    }
+
+    return prefs
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun createPlatformBlurEffect(radiusPx: Float): RenderEffect {
+    return AndroidRenderEffect
+        .createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+        .asComposeRenderEffect()
+}
+
+/**
+ * Renders the translucent gradient glass surface behind a pinned header or bottom bar.
+ * On Android 12+ (when Reduce Transparency & Power Saving are off), blurs the sibling
+ * [backdropLayer] behind the bar (~20dp radius) and fades both blur and glass tint to 0%
+ * alpha over [fadeHeight] with zero hard divider cut.
+ */
+@Composable
+fun GradientGlassOverlayBackdrop(
+    isDark: Boolean,
+    a11y: GlassAccessibilityPrefs,
+    backdropLayer: GraphicsLayer?,
+    fadeDirection: GlassFadeEdgeDirection,
+    modifier: Modifier = Modifier,
+    fadeHeight: Dp = GlassHeaderMetrics.FADE_EDGE_HEIGHT_DP.dp,
+    blurRadius: Dp = GlassHeaderMetrics.BACKDROP_BLUR_RADIUS_DP.dp,
+    backdropOffsetYPx: Float = 0f,
+    showHairline: Boolean = false
+) {
+    val density = LocalDensity.current
+    val blurRadiusPx = with(density) { blurRadius.toPx() }
+    val fadeHeightPx = with(density) { fadeHeight.toPx() }
+    val hairlineStrokePx = with(density) { 1.dp.toPx() }
+
+    val canUseBackdropBlur = !a11y.disableBackdropBlur &&
+        backdropLayer != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        blurRadiusPx > 0.5f
+
+    val glassTint = when {
+        canUseBackdropBlur && isDark -> {
+            lerp(MaterialTheme.colorScheme.surfaceContainerLowest, Color(0xFF0D1422), 0.45f)
+                .copy(alpha = 0.68f)
+        }
+        canUseBackdropBlur && !isDark -> {
+            lerp(MaterialTheme.colorScheme.surface, Color(0xFFFDFCF9), 0.55f)
+                .copy(alpha = 0.72f)
+        }
+        a11y.reduceTransparency -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)
+        isDark -> {
+            lerp(MaterialTheme.colorScheme.surfaceContainerLowest, Color(0xFF0D1422), 0.45f)
+                .copy(alpha = 0.88f)
+        }
+        else -> {
+            lerp(MaterialTheme.colorScheme.surface, Color(0xFFFDFCF9), 0.55f)
+                .copy(alpha = 0.88f)
+        }
+    }
+
+    val hairlineAlpha by animateFloatAsState(
+        targetValue = if (showHairline) GlassHeaderMetrics.HAIRLINE_MAX_ALPHA else 0f,
+        animationSpec = if (a11y.reduceMotion) tween(0) else tween(180),
+        label = "glassEdgeHairlineAlpha"
+    )
+    val hairlineBaseColor = if (isDark) Color.White else Color(0xFF14181F)
+
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    val h = size.height.coerceAtLeast(1f)
+                    val fadePx = fadeHeightPx.coerceIn(1f, h * 0.65f)
+                    val maskBrush = when (fadeDirection) {
+                        GlassFadeEdgeDirection.BOTTOM -> {
+                            val solidStop = ((h - fadePx) / h).coerceIn(0f, 1f)
+                            val midStop = (solidStop + (1f - solidStop) * 0.48f).coerceIn(0f, 1f)
+                            Brush.verticalGradient(
+                                0f to Color.Black,
+                                solidStop to Color.Black,
+                                midStop to Color.Black.copy(alpha = 0.42f),
+                                1f to Color.Transparent
+                            )
+                        }
+                        GlassFadeEdgeDirection.TOP -> {
+                            val fadeEndStop = (fadePx / h).coerceIn(0f, 1f)
+                            val midStop = (fadeEndStop * 0.52f).coerceIn(0f, 1f)
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                midStop to Color.Black.copy(alpha = 0.42f),
+                                fadeEndStop to Color.Black,
+                                1f to Color.Black
+                            )
+                        }
+                    }
+                    drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                }
+        ) {
+            if (canUseBackdropBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .graphicsLayer {
+                            renderEffect = createPlatformBlurEffect(blurRadiusPx)
+                        }
+                ) {
+                    clipRect {
+                        translate(left = 0f, top = -backdropOffsetYPx) {
+                            drawLayer(backdropLayer)
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(glassTint)
+            )
+        }
+
+        if (hairlineAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val h = size.height
+                        val fadePx = fadeHeightPx.coerceIn(0f, h * 0.65f)
+                        val lineY = when (fadeDirection) {
+                            GlassFadeEdgeDirection.BOTTOM -> (h - fadePx).coerceIn(0f, h)
+                            GlassFadeEdgeDirection.TOP -> fadePx.coerceIn(0f, h)
+                        }
+                        drawLine(
+                            color = hairlineBaseColor.copy(alpha = hairlineAlpha),
+                            start = Offset(0f, lineY),
+                            end = Offset(size.width, lineY),
+                            strokeWidth = hairlineStrokePx
+                        )
+                    }
+            )
+        }
     }
 }
 

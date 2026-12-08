@@ -22,16 +22,23 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -88,7 +95,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -98,6 +104,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -120,6 +127,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
@@ -127,6 +136,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -154,6 +164,9 @@ import com.example.service.FilterChipSpec
 import com.example.ui.components.DocumentTypeIcon
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FileDeleteConfirmDialog
+import com.example.ui.components.GlassFadeEdgeDirection
+import com.example.ui.components.GlassHeaderMetrics
+import com.example.ui.components.GradientGlassOverlayBackdrop
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.NewUpdateSpeechBubble
 import com.example.ui.components.PaperlyLogo
@@ -162,8 +175,6 @@ import com.example.ui.components.QuickToolItem
 import com.example.ui.components.QuickToolsCatalog
 import com.example.ui.components.UpdateBubbleLayoutCalculator
 import com.example.ui.components.UpdateNotificationDot
-import com.example.ui.components.glassBarContainerColor
-import com.example.ui.components.glassBarHairlineColor
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
 import com.example.ui.components.rememberGlassAccessibilityPrefs
@@ -297,62 +308,13 @@ fun HomeScreen(
         reduceMotion = a11y.reduceMotion,
         subtle = true
     ) {
-    Scaffold(
-        containerColor = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-        bottomBar = {
-            if (isSelectionMode) {
-                val allSelectedStarred = selectedDocs.isNotEmpty() && selectedDocs.all { it.id in favoriteDocIds }
-                SelectionActionBottomBar(
-                    selectedCount = selectedDocs.size,
-                    allFilteredSelected = filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds },
-                    canMergePdfs = selectedDocs.count { it.docType == DocType.PDF } >= 2,
-                    canCompress = selectedDocs.any { it.docType == DocType.PDF || it.docType == DocType.IMAGE },
-                    allSelectedStarred = allSelectedStarred,
-                    isDark = isDark,
-                    reduceTransparency = a11y.reduceTransparency,
-                    onToggleSelectAll = {
-                        selectedDocIds = if (filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds }) {
-                            emptySet()
-                        } else {
-                            filteredDocs.map { it.id }.toSet()
-                        }
-                    },
-                    onClearSelection = {
-                        selectedDocIds = emptySet()
-                    },
-                    onShareSelected = {
-                        onShareSelectedDocuments(selectedDocs)
-                        selectedDocIds = emptySet()
-                    },
-                    onMergeSelected = {
-                        onMergeSelectedDocuments(selectedDocs)
-                        selectedDocIds = emptySet()
-                    },
-                    onCompressSelected = {
-                        onCompressSelectedDocuments(selectedDocs)
-                        selectedDocIds = emptySet()
-                    },
-                    onStarSelected = {
-                        onStarSelectedDocuments(selectedDocs, !allSelectedStarred)
-                    },
-                    onDeleteSelected = { showPermanentDeleteDialog = true }
-                )
-            } else {
-                HomeBottomScanBar(
-                    isDark = isDark,
-                    reduceTransparency = a11y.reduceTransparency,
-                    onOpenFiles = onOpenSingleFile,
-                    onOpenScanner = onOpenScanner,
-                    onOpenTools = onOpenToolsHub
-                )
-            }
-        }
-    ) { innerPadding ->
         val density = LocalDensity.current
         var overlayLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var gearLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var bubbleRectInOverlay by remember { mutableStateOf<Rect?>(null) }
+        var headerBodyHeightPx by remember { mutableIntStateOf(0) }
+        var bottomBarBodyHeightPx by remember { mutableIntStateOf(0) }
+        var bottomOverlayTopYPx by remember { mutableFloatStateOf(0f) }
 
         val gearRectInOverlay: Rect? = remember(overlayLayoutCoords, gearLayoutCoords) {
             val root = overlayLayoutCoords
@@ -365,11 +327,21 @@ fun HomeScreen(
             }
         }
 
-        val headerScrollThresholdPx = with(density) { 16.dp.toPx() }
-        val isHeaderVisibleAtTop by remember(headerScrollThresholdPx) {
+        val hairlineThresholdPx = with(density) { GlassHeaderMetrics.SCROLL_HAIRLINE_THRESHOLD_DP.dp.toPx() }
+        val bubbleScrollHideThresholdPx = with(density) { 48.dp.toPx() }
+        val isScrolledPastHeaderThreshold by remember(listState, hairlineThresholdPx) {
+            derivedStateOf {
+                listState.firstVisibleItemIndex > 0 ||
+                    listState.firstVisibleItemScrollOffset > hairlineThresholdPx
+            }
+        }
+        val canShowBottomHairline by remember(listState) {
+            derivedStateOf { listState.canScrollForward }
+        }
+        val isHeaderVisibleAtTop by remember(listState, bubbleScrollHideThresholdPx) {
             derivedStateOf {
                 listState.firstVisibleItemIndex == 0 &&
-                    listState.firstVisibleItemScrollOffset < headerScrollThresholdPx
+                    listState.firstVisibleItemScrollOffset < bubbleScrollHideThresholdPx
             }
         }
         val canDisplayBubbleNow = showUpdateBubble &&
@@ -384,12 +356,15 @@ fun HomeScreen(
             }
         }
 
+        val backdropLayer = if (!a11y.disableBackdropBlur && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            rememberGraphicsLayer()
+        } else {
+            null
+        }
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding()
-                .displayCutoutPadding()
                 .onGloballyPositioned { coords ->
                     overlayLayoutCoords = coords
                 }
@@ -402,7 +377,7 @@ fun HomeScreen(
                             if (downChange != null) {
                                 val pos = downChange.position
                                 val insideBubble = bubbleRectInOverlay?.contains(pos) == true
-                                val insideGear = gearRectInOverlay?.contains(pos) == true
+                                val insideGear = gearRectInOverlay.contains(pos)
                                 if (!insideBubble && !insideGear) {
                                     onUpdateBubbleDismissed(updateBubbleVersionCode)
                                 }
@@ -412,11 +387,33 @@ fun HomeScreen(
                 }
         ) {
             val isWide = maxWidth >= 720.dp
+            val isTablet = maxWidth >= 600.dp
+            val isLandscapeCompact = maxHeight < 480.dp && maxWidth > maxHeight
             val gridCols = if (isWide) 3 else 2
+
+            val topSafeInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+            val topSafeInsetDp = topSafeInsets.asPaddingValues().calculateTopPadding()
+            val topSafeInsetPx = topSafeInsets.getTop(density).toFloat()
+            val topGapDp = GlassHeaderMetrics.compactTopGapDp(
+                isTablet = isTablet,
+                isLandscapeCompact = isLandscapeCompact
+            )
+            val fadeEdgeHeightDp = GlassHeaderMetrics.FADE_EDGE_HEIGHT_DP.dp
+            val headerContentTopPaddingDp = if (headerBodyHeightPx > 0) {
+                with(density) { headerBodyHeightPx.toDp() } + 14.dp
+            } else {
+                topSafeInsetDp + topGapDp + 62.dp + 14.dp
+            }
+            val bottomBarContentPaddingDp = if (bottomBarBodyHeightPx > 0) {
+                with(density) { bottomBarBodyHeightPx.toDp() } + 14.dp
+            } else {
+                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 84.dp
+            }
+
             val pinnedTools = remember(pinnedQuickToolIds) {
                 pinnedQuickToolIds.mapNotNull { QuickToolsCatalog.findById(it) }
             }
-            val docItemsStartIndex = if (pinnedTools.isNotEmpty()) 5 else 4
+            val docItemsStartIndex = if (pinnedTools.isNotEmpty()) 4 else 3
             val docsPerItem = if (settings.homeDocViewMode == HomeDocViewMode.GRID) gridCols else 1
             val showScrollToTop by remember(filteredDocs.size, docItemsStartIndex, docsPerItem) {
                 derivedStateOf {
@@ -433,83 +430,33 @@ fun HomeScreen(
                 }
             }
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
-            ) {
-                // Header
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            PaperlyLogo(size = 44.dp)
-                            Column(modifier = Modifier.weight(1f)) {
-                                PaperlyWordmark(fontSize = 24.sp)
-                                Text(
-                                    text = "Every document, made simple.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(
-                                onClick = onCycleTheme,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("home_theme_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = if (settings.themeMode == ThemeMode.DARK) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                    contentDescription = "Toggle theme (${settings.themeMode.label})",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                            IconButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .minimumInteractiveComponentSize()
-                                    .onGloballyPositioned { gearCoords ->
-                                        gearLayoutCoords = gearCoords
-                                    }
-                                    .testTag("home_settings_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Default.Settings,
-                                        contentDescription = if (showSettingsUpdateDot) {
-                                            "Settings, new update available"
-                                        } else {
-                                            "Settings"
-                                        },
-                                        tint = MaterialTheme.colorScheme.onBackground
-                                    )
-                                    if (showSettingsUpdateDot) {
-                                        UpdateNotificationDot(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .testTag("settings_update_notification_dot")
-                                        )
-                                    }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (backdropLayer != null) {
+                            Modifier.drawWithContent {
+                                backdropLayer.record {
+                                    this@drawWithContent.drawContent()
                                 }
+                                drawLayer(backdropLayer)
                             }
+                        } else {
+                            Modifier
                         }
-                    }
-                }
+                    )
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = headerContentTopPaddingDp,
+                        bottom = bottomBarContentPaddingDp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
 
                 // Hero + Quick Actions (Two-pane on wide screens)
                 item {
@@ -862,6 +809,7 @@ fun HomeScreen(
                     }
                 }
             }
+            }
 
             // Circle Liquid Glass Scroll-to-Top Floating Up Arrow Button (visible once 5+ docs scrolled)
             AnimatedVisibility(
@@ -870,7 +818,7 @@ fun HomeScreen(
                 exit = fadeOut() + scaleOut(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = 18.dp)
+                    .padding(end = 18.dp, bottom = bottomBarContentPaddingDp + 4.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -900,10 +848,202 @@ fun HomeScreen(
                 }
             }
 
+            // Pinned Compact Header Overlay with Real Backdrop Blur + Gradient Bottom Fade
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+            ) {
+                GradientGlassOverlayBackdrop(
+                    isDark = isDark,
+                    a11y = a11y,
+                    backdropLayer = backdropLayer,
+                    fadeDirection = GlassFadeEdgeDirection.BOTTOM,
+                    fadeHeight = fadeEdgeHeightDp,
+                    backdropOffsetYPx = 0f,
+                    showHairline = isScrolledPastHeaderThreshold,
+                    modifier = Modifier.matchParentSize()
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { headerBodyHeightPx = it.height }
+                            .windowInsetsPadding(
+                                topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            )
+                            .padding(
+                                top = topGapDp,
+                                start = GlassHeaderMetrics.HEADER_HORIZONTAL_PADDING_DP.dp,
+                                end = GlassHeaderMetrics.HEADER_HORIZONTAL_PADDING_DP.dp,
+                                bottom = GlassHeaderMetrics.HEADER_VERTICAL_PADDING_DP.dp
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = GlassHeaderMetrics.HEADER_VERTICAL_PADDING_DP.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PaperlyLogo(size = 48.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    PaperlyWordmark(fontSize = 24.sp)
+                                    Text(
+                                        text = "Every document, made simple.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                IconButton(
+                                    onClick = onCycleTheme,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("home_theme_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (settings.themeMode == ThemeMode.DARK) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                        contentDescription = "Toggle theme (${settings.themeMode.label})",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onOpenSettings,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .onGloballyPositioned { gearCoords ->
+                                            gearLayoutCoords = gearCoords
+                                        }
+                                        .testTag("home_settings_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.Settings,
+                                            contentDescription = if (showSettingsUpdateDot) {
+                                                "Settings, new update available"
+                                            } else {
+                                                "Settings"
+                                            },
+                                            tint = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        if (showSettingsUpdateDot) {
+                                            UpdateNotificationDot(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .testTag("settings_update_notification_dot")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.fillMaxWidth().height(fadeEdgeHeightDp))
+                }
+            }
+
+            // Pinned Bottom Bar Overlay with matching Translucent Fade-Glass Top Edge
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val root = overlayLayoutCoords
+                        if (root != null && root.isAttached && coords.isAttached) {
+                            bottomOverlayTopYPx = root.localPositionOf(coords, Offset.Zero).y
+                        }
+                    }
+            ) {
+                GradientGlassOverlayBackdrop(
+                    isDark = isDark,
+                    a11y = a11y,
+                    backdropLayer = backdropLayer,
+                    fadeDirection = GlassFadeEdgeDirection.TOP,
+                    fadeHeight = fadeEdgeHeightDp,
+                    backdropOffsetYPx = bottomOverlayTopYPx,
+                    showHairline = canShowBottomHairline,
+                    modifier = Modifier.matchParentSize()
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.fillMaxWidth().height(fadeEdgeHeightDp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { bottomBarBodyHeightPx = it.height }
+                    ) {
+                        if (isSelectionMode) {
+                            val allSelectedStarred = selectedDocs.isNotEmpty() && selectedDocs.all { it.id in favoriteDocIds }
+                            SelectionActionBottomBar(
+                                selectedCount = selectedDocs.size,
+                                allFilteredSelected = filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds },
+                                canMergePdfs = selectedDocs.count { it.docType == DocType.PDF } >= 2,
+                                canCompress = selectedDocs.any { it.docType == DocType.PDF || it.docType == DocType.IMAGE },
+                                allSelectedStarred = allSelectedStarred,
+                                onToggleSelectAll = {
+                                    selectedDocIds = if (filteredDocs.isNotEmpty() && filteredDocs.all { it.id in activeSelectedIds }) {
+                                        emptySet()
+                                    } else {
+                                        filteredDocs.map { it.id }.toSet()
+                                    }
+                                },
+                                onClearSelection = {
+                                    selectedDocIds = emptySet()
+                                },
+                                onShareSelected = {
+                                    onShareSelectedDocuments(selectedDocs)
+                                    selectedDocIds = emptySet()
+                                },
+                                onMergeSelected = {
+                                    onMergeSelectedDocuments(selectedDocs)
+                                    selectedDocIds = emptySet()
+                                },
+                                onCompressSelected = {
+                                    onCompressSelectedDocuments(selectedDocs)
+                                    selectedDocIds = emptySet()
+                                },
+                                onStarSelected = {
+                                    onStarSelectedDocuments(selectedDocs, !allSelectedStarred)
+                                },
+                                onDeleteSelected = { showPermanentDeleteDialog = true }
+                            )
+                        } else {
+                            HomeBottomScanBar(
+                                onOpenFiles = onOpenSingleFile,
+                                onOpenScanner = onOpenScanner,
+                                onOpenTools = onOpenToolsHub
+                            )
+                        }
+                    }
+                }
+            }
+
             LaunchedEffect(canDisplayBubbleNow) {
                 if (!canDisplayBubbleNow) {
                     bubbleRectInOverlay = null
                 }
+            }
+
+            val rectForBubble = gearRectInOverlay
+            val bubbleSafeTopPx = topSafeInsetPx + with(density) { 4.dp.toPx() }
+            val bubbleIconVisualInsetPx = with(density) { 12.dp.toPx() }
+            val bubbleGapPx = with(density) { 4.dp.toPx() }
+            val estimatedBubbleHeightPx = with(density) { 36.dp.toPx() }
+            val bubblePointsUpEstimate = if (rectForBubble != null) {
+                ((rectForBubble.top + bubbleIconVisualInsetPx) - bubbleGapPx - bubbleSafeTopPx) < estimatedBubbleHeightPx
+            } else {
+                false
             }
 
             AnimatedVisibility(
@@ -914,7 +1054,7 @@ fun HomeScreen(
                     fadeIn(tween(200)) + scaleIn(
                         animationSpec = tween(200),
                         initialScale = 0.88f,
-                        transformOrigin = TransformOrigin(0.85f, 1f)
+                        transformOrigin = TransformOrigin(0.85f, if (bubblePointsUpEstimate) 0f else 1f)
                     )
                 },
                 exit = fadeOut(tween(150)),
@@ -922,18 +1062,19 @@ fun HomeScreen(
             ) {
                 val rect = gearRectInOverlay
                 if (rect != null) {
-                    val containerW = constraints.maxWidth.toFloat()
+                    val containerW = this@BoxWithConstraints.constraints.maxWidth.toFloat()
                     val edgeMarginPx = with(density) { 12.dp.toPx() }
-                    val safeTopPx = with(density) { 4.dp.toPx() }
-                    val iconVisualTopInsetPx = with(density) { 12.dp.toPx() }
-                    val gapAboveIconPx = with(density) { 3.dp.toPx() }
                     val cornerRadiusPx = with(density) { 16.dp.toPx() }
                     val tailWidthPx = with(density) { 12.dp.toPx() }
                     val gearCenterX = (rect.left + rect.right) / 2f
-                    val gearVisualTop = rect.top + iconVisualTopInsetPx
+                    val gearVisualTop = rect.top + bubbleIconVisualInsetPx
+                    val gearVisualBottom = rect.bottom - bubbleIconVisualInsetPx
 
                     var tailCenterXInBubble by remember {
                         mutableFloatStateOf(with(density) { 82.dp.toPx() })
+                    }
+                    var bubblePointsUp by remember(bubblePointsUpEstimate) {
+                        mutableStateOf(bubblePointsUpEstimate)
                     }
 
                     Layout(
@@ -943,6 +1084,7 @@ fun HomeScreen(
                                 tailCenterXPx = tailCenterXInBubble,
                                 isDark = isDark,
                                 reduceTransparency = a11y.reduceTransparency,
+                                pointUp = bubblePointsUp,
                                 onClick = onOpenSettingsFromBubble,
                                 modifier = Modifier.onGloballyPositioned { bCoords ->
                                     val root = overlayLayoutCoords
@@ -958,13 +1100,18 @@ fun HomeScreen(
                                             bubbleWidthPx = bWidth,
                                             bubbleHeightPx = bHeight,
                                             edgeMarginPx = edgeMarginPx,
-                                            safeTopMarginPx = safeTopPx,
-                                            gapAboveIconPx = gapAboveIconPx,
+                                            safeTopMarginPx = bubbleSafeTopPx,
+                                            gapAboveIconPx = bubbleGapPx,
                                             cornerRadiusPx = cornerRadiusPx,
-                                            tailWidthPx = tailWidthPx
+                                            tailWidthPx = tailWidthPx,
+                                            gearIconVisualBottomPx = gearVisualBottom,
+                                            allowBelowFallback = true
                                         )
                                         if (abs(tailCenterXInBubble - placement.tailCenterXInBubblePx) > 0.5f) {
                                             tailCenterXInBubble = placement.tailCenterXInBubblePx
+                                        }
+                                        if (bubblePointsUp != placement.pointsUp) {
+                                            bubblePointsUp = placement.pointsUp
                                         }
                                     }
                                 }
@@ -980,10 +1127,12 @@ fun HomeScreen(
                             bubbleWidthPx = placeable.width.toFloat(),
                             bubbleHeightPx = placeable.height.toFloat(),
                             edgeMarginPx = edgeMarginPx,
-                            safeTopMarginPx = safeTopPx,
-                            gapAboveIconPx = gapAboveIconPx,
+                            safeTopMarginPx = bubbleSafeTopPx,
+                            gapAboveIconPx = bubbleGapPx,
                             cornerRadiusPx = cornerRadiusPx,
-                            tailWidthPx = tailWidthPx
+                            tailWidthPx = tailWidthPx,
+                            gearIconVisualBottomPx = gearVisualBottom,
+                            allowBelowFallback = true
                         )
                         layout(layoutConstraints.maxWidth, layoutConstraints.maxHeight) {
                             placeable.place(
@@ -995,7 +1144,6 @@ fun HomeScreen(
                 }
             }
         }
-    }
     }
 
     if (showPermanentDeleteDialog && selectedDocs.isNotEmpty()) {
@@ -1020,8 +1168,6 @@ private fun SelectionActionBottomBar(
     canMergePdfs: Boolean,
     canCompress: Boolean,
     allSelectedStarred: Boolean,
-    isDark: Boolean,
-    reduceTransparency: Boolean,
     onToggleSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onShareSelected: () -> Unit,
@@ -1031,12 +1177,11 @@ private fun SelectionActionBottomBar(
     onDeleteSelected: () -> Unit
 ) {
     Surface(
-        color = glassBarContainerColor(isDark, reduceTransparency),
-        shadowElevation = 10.dp,
+        color = Color.Transparent,
+        shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-            HorizontalDivider(color = glassBarHairlineColor(isDark))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1187,19 +1332,16 @@ private fun SelectionActionBottomBar(
 
 @Composable
 private fun HomeBottomScanBar(
-    isDark: Boolean,
-    reduceTransparency: Boolean,
     onOpenFiles: () -> Unit,
     onOpenScanner: () -> Unit,
     onOpenTools: () -> Unit
 ) {
     Surface(
-        color = glassBarContainerColor(isDark, reduceTransparency),
-        shadowElevation = 8.dp,
+        color = Color.Transparent,
+        shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-            HorizontalDivider(color = glassBarHairlineColor(isDark))
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val tightWidth = maxWidth < 330.dp
                 Row(
