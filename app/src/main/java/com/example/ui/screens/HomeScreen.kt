@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,15 +24,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -135,6 +137,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -299,6 +302,7 @@ fun HomeScreen(
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
+        contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             if (isSelectionMode) {
                 val allSelectedStarred = selectedDocs.isNotEmpty() && selectedDocs.all { it.id in favoriteDocIds }
@@ -352,6 +356,7 @@ fun HomeScreen(
         var overlayLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var gearRectInOverlay by remember { mutableStateOf<Rect?>(null) }
         var bubbleRectInOverlay by remember { mutableStateOf<Rect?>(null) }
+        var bubbleMeasuredHeightDp by remember { mutableStateOf(28.dp) }
 
         val headerScrollThresholdPx = with(density) { 16.dp.toPx() }
         val isHeaderVisibleAtTop by remember(headerScrollThresholdPx) {
@@ -365,6 +370,17 @@ fun HomeScreen(
             gearRectInOverlay != null &&
             isHeaderVisibleAtTop
 
+        val targetLazyTopPadding = if (canDisplayBubbleNow) {
+            (bubbleMeasuredHeightDp + 3.dp + 2.dp - 10.dp).coerceAtLeast(16.dp)
+        } else {
+            16.dp
+        }
+        val animatedLazyTopPadding by animateDpAsState(
+            targetValue = targetLazyTopPadding,
+            animationSpec = if (a11y.reduceMotion) snap() else tween(180),
+            label = "homeHeaderTopPadding"
+        )
+
         LaunchedEffect(canDisplayBubbleNow, updateBubbleVersionCode) {
             if (canDisplayBubbleNow) {
                 delay(8_000L)
@@ -376,8 +392,6 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .statusBarsPadding()
-                .displayCutoutPadding()
                 .onGloballyPositioned { coords ->
                     overlayLayoutCoords = coords
                 }
@@ -424,7 +438,7 @@ fun HomeScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 32.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = animatedLazyTopPadding, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 // Header
@@ -919,16 +933,16 @@ fun HomeScreen(
                 if (rect != null) {
                     val containerW = constraints.maxWidth.toFloat()
                     val edgeMarginPx = with(density) { 12.dp.toPx() }
-                    val safeTopPx = with(density) { 4.dp.toPx() }
-                    val iconVisualTopInsetPx = with(density) { 12.dp.toPx() }
+                    val safeTopPx = with(density) { 2.dp.toPx() }
+                    val iconVisualTopInsetPx = with(density) { 10.dp.toPx() }
                     val gapAboveIconPx = with(density) { 3.dp.toPx() }
-                    val cornerRadiusPx = with(density) { 16.dp.toPx() }
-                    val tailWidthPx = with(density) { 12.dp.toPx() }
+                    val cornerRadiusPx = with(density) { 14.dp.toPx() }
+                    val tailWidthPx = with(density) { 11.dp.toPx() }
                     val gearCenterX = (rect.left + rect.right) / 2f
                     val gearVisualTop = rect.top + iconVisualTopInsetPx
 
                     var tailCenterXInBubble by remember {
-                        mutableFloatStateOf(with(density) { 64.dp.toPx() })
+                        mutableFloatStateOf(with(density) { 80.dp.toPx() })
                     }
 
                     Layout(
@@ -946,6 +960,10 @@ fun HomeScreen(
                                         val bWidth = bCoords.size.width.toFloat()
                                         val bHeight = bCoords.size.height.toFloat()
                                         bubbleRectInOverlay = Rect(tl, Size(bWidth, bHeight))
+                                        val measuredHeightDp = with(density) { bCoords.size.height.toDp() }
+                                        if (abs(bubbleMeasuredHeightDp.value - measuredHeightDp.value) > 0.5f) {
+                                            bubbleMeasuredHeightDp = measuredHeightDp
+                                        }
                                         val placement = UpdateBubbleLayoutCalculator.computePlacement(
                                             containerWidthPx = containerW,
                                             gearCenterXPx = gearCenterX,
@@ -1314,65 +1332,173 @@ internal fun OpenFilesHeroCard(
     onOpenSingle: () -> Unit,
     onOpenMultiple: () -> Unit
 ) {
-    val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-    val gradStart = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-    val gradEnd = Color.Transparent
+    val cardShape = RoundedCornerShape(28.dp)
+    val badgeBg = if (isDark) Color(0xFFC5D8FF) else MaterialTheme.colorScheme.primaryContainer
+    val badgeIconTint = if (isDark) Color(0xFF0A2C75) else MaterialTheme.colorScheme.primary
+    val titleColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface
+    val subtitleColor = if (isDark) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
-                isDark = isDark,
-                reduceTransparency = reduceTransparency,
-                cornerRadius = 28.dp,
-                elevation = 8.dp
-            )
             .drawBehind {
+                val r = 28.dp.toPx()
+                val cr = CornerRadius(r, r)
+                // Subtle outer luminous halo around card perimeter
                 drawRoundRect(
-                    color = borderColor,
-                    cornerRadius = CornerRadius(28.dp.toPx(), 28.dp.toPx()),
-                    style = Stroke(
-                        width = 2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                    color = if (isDark) Color(0xFF6FA3FF).copy(alpha = 0.22f) else Color(0xFF4D80DB).copy(alpha = 0.14f),
+                    cornerRadius = cr,
+                    style = Stroke(width = 8.dp.toPx())
+                )
+                drawRoundRect(
+                    color = if (isDark) Color(0xFF8FB8FF).copy(alpha = 0.14f) else Color(0xFF6B99EA).copy(alpha = 0.09f),
+                    cornerRadius = cr,
+                    style = Stroke(width = 16.dp.toPx())
+                )
+            }
+            .clip(cardShape)
+            .drawBehind {
+                val r = 28.dp.toPx()
+                val cr = CornerRadius(r, r)
+                if (reduceTransparency) {
+                    drawRoundRect(
+                        color = if (isDark) Color(0xFF1D3A77) else Color(0xFFE7EFFD),
+                        cornerRadius = cr
                     )
+                } else {
+                    // Rich luminous glass fill matching Reference Image 2
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = if (isDark) {
+                                listOf(
+                                    Color(0xFF3E6AC4).copy(alpha = 0.90f),
+                                    Color(0xFF203D7D).copy(alpha = 0.88f),
+                                    Color(0xFF172D61).copy(alpha = 0.92f),
+                                    Color(0xFF264C99).copy(alpha = 0.90f)
+                                )
+                            } else {
+                                listOf(
+                                    Color(0xFFF3F7FF).copy(alpha = 0.96f),
+                                    Color(0xFFE1ECFF).copy(alpha = 0.90f),
+                                    Color(0xFFD6E4FF).copy(alpha = 0.92f)
+                                )
+                            }
+                        ),
+                        cornerRadius = cr
+                    )
+                    // Top-center radiant specular glow
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = if (isDark) {
+                                listOf(
+                                    Color(0xFF8AB5FF).copy(alpha = 0.42f),
+                                    Color(0xFF5C8BE6).copy(alpha = 0.16f),
+                                    Color.Transparent
+                                )
+                            } else {
+                                listOf(
+                                    Color.White.copy(alpha = 0.85f),
+                                    Color(0xFFAAC7FF).copy(alpha = 0.18f),
+                                    Color.Transparent
+                                )
+                            },
+                            center = Offset(size.width * 0.5f, size.height * 0.08f),
+                            radius = maxOf(size.width, size.height) * 0.72f
+                        ),
+                        cornerRadius = cr
+                    )
+                    // Soft inner edge bloom
+                    drawRoundRect(
+                        color = if (isDark) Color(0xFF9AC1FF).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.60f),
+                        cornerRadius = cr,
+                        style = Stroke(width = 6.dp.toPx())
+                    )
+                }
+                // Crisp luminous frosted glass rim border
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = if (isDark) {
+                            listOf(
+                                Color.White.copy(alpha = 0.88f),
+                                Color(0xFF8CB6FF).copy(alpha = 0.56f),
+                                Color(0xFFC5DCFF).copy(alpha = 0.78f)
+                            )
+                        } else {
+                            listOf(
+                                Color.White.copy(alpha = 0.98f),
+                                Color(0xFF8FB4F5).copy(alpha = 0.55f),
+                                Color.White.copy(alpha = 0.88f)
+                            )
+                        }
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = 1.4.dp.toPx())
                 )
             }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(gradStart, gradEnd)))
-                .padding(20.dp),
+                .padding(horizontal = 22.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(56.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.FileOpen,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(28.dp)
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .drawBehind {
+                        val cr = CornerRadius(18.dp.toPx(), 18.dp.toPx())
+                        drawRoundRect(
+                            color = if (isDark) Color(0xFF9DC0FF).copy(alpha = 0.30f) else Color(0xFF5D8EE8).copy(alpha = 0.16f),
+                            cornerRadius = cr,
+                            style = Stroke(width = 6.dp.toPx())
+                        )
+                    }
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        brush = if (isDark) {
+                            Brush.verticalGradient(
+                                colors = listOf(Color(0xFFD5E4FF), Color(0xFFB7CEFF))
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(badgeBg, badgeBg)
+                            )
+                        }
                     )
-                }
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = if (isDark) 0.72f else 0.90f),
+                        shape = RoundedCornerShape(18.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.FileOpen,
+                    contentDescription = null,
+                    tint = badgeIconTint,
+                    modifier = Modifier.size(28.dp)
+                )
             }
 
             Text(
-                "Open any document",
+                text = "Open any document",
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
+                color = titleColor,
+                textAlign = TextAlign.Center
             )
             Text(
-                "PDF, DOCX, XLSX, CSV, PPT, PPTX, TXT, MD, JSON, HTML & Images",
+                text = "PDF, DOCX, XLSX, CSV, PPT, PPTX, TXT, MD, JSON, HTML & Images",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = subtitleColor,
+                modifier = Modifier.fillMaxWidth()
             )
 
+            Spacer(modifier = Modifier.height(2.dp))
+
             AdaptiveOpenFileButtons(
+                isDark = isDark,
+                reduceTransparency = reduceTransparency,
                 onOpenSingle = onOpenSingle,
                 onOpenMultiple = onOpenMultiple
             )
@@ -1382,6 +1508,8 @@ internal fun OpenFilesHeroCard(
 
 @Composable
 internal fun AdaptiveOpenFileButtons(
+    isDark: Boolean = false,
+    reduceTransparency: Boolean = false,
     onOpenSingle: () -> Unit,
     onOpenMultiple: () -> Unit
 ) {
@@ -1396,76 +1524,157 @@ internal fun AdaptiveOpenFileButtons(
         if (stackButtons) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Button(
+                HeroGlassPrimaryPillButton(
+                    label = "Open File",
+                    isDark = isDark,
+                    reduceTransparency = reduceTransparency,
                     onClick = onOpenSingle,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
                         .testTag("home_open_single_button")
-                ) {
-                    Text(
-                        text = "Open File",
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                OutlinedButton(
+                )
+                HeroGlassSecondaryPillButton(
+                    label = "Open Multiple",
+                    isDark = isDark,
+                    reduceTransparency = reduceTransparency,
                     onClick = onOpenMultiple,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
                         .testTag("home_open_multiple_button")
-                ) {
-                    Text(
-                        text = "Open Multiple",
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                )
             }
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Button(
+                HeroGlassPrimaryPillButton(
+                    label = "Open File",
+                    isDark = isDark,
+                    reduceTransparency = reduceTransparency,
                     onClick = onOpenSingle,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .minimumInteractiveComponentSize()
                         .testTag("home_open_single_button")
-                ) {
-                    Text(
-                        text = "Open File",
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                OutlinedButton(
+                )
+                HeroGlassSecondaryPillButton(
+                    label = "Open Multiple",
+                    isDark = isDark,
+                    reduceTransparency = reduceTransparency,
                     onClick = onOpenMultiple,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .minimumInteractiveComponentSize()
                         .testTag("home_open_multiple_button")
-                ) {
-                    Text(
-                        text = "Open Multiple",
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroGlassPrimaryPillButton(
+    label: String,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pillShape = CircleShape
+    val bgBrush = when {
+        isDark && reduceTransparency -> Brush.verticalGradient(
+            listOf(Color(0xFFB9CEFF), Color(0xFFB9CEFF))
+        )
+        isDark -> Brush.verticalGradient(
+            listOf(Color(0xFFCCDFFF), Color(0xFFADC7FF))
+        )
+        else -> Brush.verticalGradient(
+            listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)
+        )
+    }
+    val textColor = if (isDark) Color(0xFF0A2E7A) else MaterialTheme.colorScheme.onPrimary
+    val borderStroke = if (isDark) {
+        BorderStroke(1.dp, Color.White.copy(alpha = 0.72f))
+    } else {
+        BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+    }
+
+    Box(
+        modifier = modifier
+            .heightIn(min = 50.dp)
+            .drawBehind {
+                if (isDark && !reduceTransparency) {
+                    val cr = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(
+                        color = Color(0xFFA2C2FF).copy(alpha = 0.28f),
+                        cornerRadius = cr,
+                        style = Stroke(width = 7.dp.toPx())
                     )
                 }
             }
-        }
+            .clip(pillShape)
+            .background(brush = bgBrush)
+            .border(border = borderStroke, shape = pillShape)
+            .clickable(onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun HeroGlassSecondaryPillButton(
+    label: String,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pillShape = CircleShape
+    val bgColor = when {
+        isDark && reduceTransparency -> Color(0xFF213C76)
+        isDark -> Color.White.copy(alpha = 0.06f)
+        reduceTransparency -> MaterialTheme.colorScheme.surface
+        else -> Color.White.copy(alpha = 0.56f)
+    }
+    val borderColor = if (isDark) {
+        Color.White.copy(alpha = 0.44f)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+    }
+    val textColor = if (isDark) Color(0xFFE4EEFF) else MaterialTheme.colorScheme.onSurface
+
+    Box(
+        modifier = modifier
+            .heightIn(min = 50.dp)
+            .clip(pillShape)
+            .background(color = bgColor)
+            .border(width = 1.dp, color = borderColor, shape = pillShape)
+            .clickable(onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Normal,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

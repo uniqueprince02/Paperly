@@ -156,15 +156,15 @@ fun NewUpdateSpeechBubble(
     modifier: Modifier = Modifier
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val cornerRadiusDp = 16.dp
-    val tailWidthDp = 12.dp
-    val tailHeightDp = 6.dp
+    val cornerRadiusDp = 14.dp
+    val tailWidthDp = 11.dp
+    val tailHeightDp = 5.dp
 
     val cornerRadiusPx = with(density) { cornerRadiusDp.toPx() }
     val tailWidthPx = with(density) { tailWidthDp.toPx() }
     val tailHeightPx = with(density) { tailHeightDp.toPx() }
     val borderWidthPx = with(density) { 1.dp.toPx() }
-    val glowStrokePx = with(density) { 4.dp.toPx() }
+    val glowStrokePx = with(density) { 3.5.dp.toPx() }
     val shadowOffsetYPx = with(density) { 2.dp.toPx() }
 
     val bubbleShape = remember(cornerRadiusPx, tailWidthPx, tailHeightPx, tailCenterXPx) {
@@ -182,7 +182,7 @@ fun NewUpdateSpeechBubble(
 
     Box(
         modifier = modifier
-            .widthIn(min = 84.dp, max = 216.dp)
+            .widthIn(min = 80.dp, max = 216.dp)
             .drawBehind {
                 val mainPath = UpdateBubbleLayoutCalculator.buildBubblePath(
                     widthPx = size.width,
@@ -265,10 +265,10 @@ fun NewUpdateSpeechBubble(
     ) {
         Row(
             modifier = Modifier.padding(
-                start = 13.dp,
-                end = 9.dp,
-                top = 6.dp,
-                bottom = 6.dp + tailHeightDp
+                start = 11.dp,
+                end = 8.dp,
+                top = 4.5.dp,
+                bottom = 4.5.dp + tailHeightDp
             ),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -276,22 +276,20 @@ fun NewUpdateSpeechBubble(
             Text(
                 text = "New update",
                 style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.Medium
                 ),
                 color = textColor,
                 maxLines = 2,
                 softWrap = true,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .padding(vertical = 1.dp)
+                modifier = Modifier.weight(1f, fill = false)
             )
             Box(
                 modifier = Modifier
                     .padding(top = 0.dp)
-                    .size(5.dp)
+                    .size(4.5.dp)
                     .clip(CircleShape)
                     .drawBehind {
                         drawCircle(color = cornerDotColor)
