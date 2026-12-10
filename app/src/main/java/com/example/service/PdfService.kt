@@ -101,16 +101,45 @@ class PdfService(private val ocrService: OcrService) {
             }
         }
 
+    suspend fun inspectSecurity(
+        file: File,
+        password: CharArray? = null,
+        wipePassword: Boolean = false
+    ): PdfSecurityInspection = withContext(Dispatchers.IO) {
+        PdfSecurityEngine.inspectPdf(file, password, wipePassword)
+    }
+
+    suspend fun unlockPdf(
+        encryptedFile: File,
+        password: CharArray,
+        outputFile: File,
+        requireOwnerPermission: Boolean = false,
+        wipePassword: Boolean = true
+    ): PdfUnlockResult = withContext(Dispatchers.IO) {
+        PdfSecurityEngine.unlockPdf(
+            sourceFile = encryptedFile,
+            password = password,
+            outputFile = outputFile,
+            requireOwnerPermission = requireOwnerPermission,
+            wipePassword = wipePassword
+        )
+    }
+
     suspend fun unlockPdf(encryptedFile: File, password: String, outputFile: File): File =
         withContext(Dispatchers.IO) {
-            try {
-                PDDocument.load(encryptedFile, password).use { doc ->
-                    doc.isAllSecurityToBeRemoved = true
-                    doc.save(outputFile)
-                }
-                outputFile
-            } catch (e: InvalidPasswordException) {
-                throw IllegalArgumentException("Incorrect PDF password. Please try again.")
+            val chars = password.toCharArray()
+            val res = PdfSecurityEngine.unlockPdf(
+                sourceFile = encryptedFile,
+                password = chars,
+                outputFile = outputFile,
+                requireOwnerPermission = false,
+                wipePassword = true
+            )
+            when (res.status) {
+                PdfUnlockStatus.SUCCESS -> res.outputFile ?: outputFile
+                PdfUnlockStatus.WRONG_PASSWORD,
+                PdfUnlockStatus.NOT_OWNER_PASSWORD -> throw IllegalArgumentException(res.errorMessage ?: "Incorrect password")
+                PdfUnlockStatus.CORRUPT_OR_UNSUPPORTED -> throw IllegalStateException(res.errorMessage ?: "Unable to unlock PDF.")
             }
         }
 
@@ -772,20 +801,39 @@ class PdfService(private val ocrService: OcrService) {
         outputFile
     }
 
+    suspend fun protectPdf(
+        sourceFile: File,
+        outputFile: File,
+        openPassword: CharArray,
+        ownerPassword: CharArray? = null,
+        permissions: PdfPermissionConfig = PdfPermissionConfig(),
+        wipePasswords: Boolean = true
+    ): File = withContext(Dispatchers.IO) {
+        PdfSecurityEngine.protectPdf(
+            sourceFile = sourceFile,
+            outputFile = outputFile,
+            openPassword = openPassword,
+            ownerPassword = ownerPassword,
+            permissions = permissions,
+            wipePasswords = wipePasswords
+        )
+        outputFile
+    }
+
     suspend fun setPassword(
         sourceFile: File,
         outputFile: File,
         userPassword: String
     ): File = withContext(Dispatchers.IO) {
-        PDDocument.load(sourceFile).use { doc ->
-            val ap = AccessPermission()
-            val policy = StandardProtectionPolicy(userPassword, userPassword, ap).apply {
-                encryptionKeyLength = 128
-                permissions = ap
-            }
-            doc.protect(policy)
-            doc.save(outputFile)
-        }
+        val openChars = userPassword.toCharArray()
+        PdfSecurityEngine.protectPdf(
+            sourceFile = sourceFile,
+            outputFile = outputFile,
+            openPassword = openChars,
+            ownerPassword = null,
+            permissions = PdfPermissionConfig(),
+            wipePasswords = true
+        )
         outputFile
     }
 

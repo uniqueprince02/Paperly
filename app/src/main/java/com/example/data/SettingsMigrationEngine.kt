@@ -19,7 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object SettingsMigrationEngine {
 
-    const val CURRENT_SCHEMA_VERSION = 3
+    const val CURRENT_SCHEMA_VERSION = 4
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -88,7 +88,15 @@ object SettingsMigrationEngine {
             didChange = true
         }
 
-        // Future step-by-step migrations go cleanly here (e.g., if (currentVersion < 4) { ... })
+        // v3 -> v4: Add privacy flag defaulting to true for protected PDFs in recents & screenshots
+        if (currentVersion < 4) {
+            mutable.putIfAbsent("hideProtectedPdfsInRecentsAndScreenshots", JsonPrimitive(true))
+            mutable["schemaVersion"] = JsonPrimitive(4)
+            currentVersion = 4
+            didChange = true
+        }
+
+        // Future step-by-step migrations go cleanly here (e.g., if (currentVersion < 5) { ... })
         val effectiveVersion = maxOf(currentVersion, CURRENT_SCHEMA_VERSION)
         val mergedJsonObj = JsonObject(mutable)
         val decoded = runCatching {

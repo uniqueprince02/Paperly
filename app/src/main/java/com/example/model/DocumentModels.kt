@@ -68,7 +68,7 @@ enum class HomeSortField(val label: String) {
 
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = true,
     val defaultCompression: CompressionMode = CompressionMode.BALANCED,
@@ -86,7 +86,8 @@ data class AppSettings(
     val downloadUpdatesOnWifiOnly: Boolean = true,
     val showUpdateBubbleOnHome: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
-    val lastSeenChangelogVersionCode: Int = 0
+    val lastSeenChangelogVersionCode: Int = 0,
+    val hideProtectedPdfsInRecentsAndScreenshots: Boolean = true
 )
 
 @Serializable
@@ -122,7 +123,8 @@ data class ActiveDocumentSession(
     val sourceUri: Uri? = null,
     val isDirty: Boolean = false,
     val originalFile: File = workingFile,
-    val isExternalTempCopy: Boolean = false
+    val isExternalTempCopy: Boolean = false,
+    val isProtectedPdf: Boolean = false
 )
 
 // --- PDF Models ---
@@ -453,6 +455,7 @@ data class DeviceDocumentItem(
 
 data class DocumentPageCountState(
     val pageCount: Int? = null,
-    val isLocked: Boolean = false
+    val isLocked: Boolean = false,
+    val isEncrypted: Boolean = false
 )
 

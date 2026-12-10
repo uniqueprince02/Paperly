@@ -50,18 +50,19 @@ object DocumentPageCountService {
                 try {
                     pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
                     renderer = PdfRenderer(pfd)
-                    return DocumentPageCountState(pageCount = renderer.pageCount, isLocked = false)
+                    val isEnc = PdfSecurityEngine.inferCipherFromRawPdf(f) != PdfEncryptionCipher.NONE
+                    return DocumentPageCountState(pageCount = renderer.pageCount, isLocked = false, isEncrypted = isEnc)
                 } catch (_: SecurityException) {
-                    return DocumentPageCountState(pageCount = null, isLocked = true)
+                    return DocumentPageCountState(pageCount = null, isLocked = true, isEncrypted = true)
                 } catch (_: Exception) {
                     // Fallback to PDFBox below for non-standard PDFs / encryption check
                     return runCatching {
                         PDDocument.load(f).use { doc ->
-                            DocumentPageCountState(pageCount = doc.numberOfPages, isLocked = false)
+                            DocumentPageCountState(pageCount = doc.numberOfPages, isLocked = false, isEncrypted = doc.isEncrypted)
                         }
                     }.getOrElse { err ->
                         if (err is InvalidPasswordException || err.message?.contains("password", ignoreCase = true) == true) {
-                            DocumentPageCountState(pageCount = null, isLocked = true)
+                            DocumentPageCountState(pageCount = null, isLocked = true, isEncrypted = true)
                         } else {
                             DocumentPageCountState()
                         }
@@ -81,19 +82,19 @@ object DocumentPageCountService {
             try {
                 pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return DocumentPageCountState()
                 renderer = PdfRenderer(pfd)
-                return DocumentPageCountState(pageCount = renderer.pageCount, isLocked = false)
+                return DocumentPageCountState(pageCount = renderer.pageCount, isLocked = false, isEncrypted = false)
             } catch (_: SecurityException) {
-                return DocumentPageCountState(pageCount = null, isLocked = true)
+                return DocumentPageCountState(pageCount = null, isLocked = true, isEncrypted = true)
             } catch (_: Exception) {
                 return runCatching {
                     context.contentResolver.openInputStream(uri)?.use { inp ->
                         PDDocument.load(inp).use { doc ->
-                            DocumentPageCountState(pageCount = doc.numberOfPages, isLocked = false)
+                            DocumentPageCountState(pageCount = doc.numberOfPages, isLocked = false, isEncrypted = doc.isEncrypted)
                         }
                     } ?: DocumentPageCountState()
                 }.getOrElse { err ->
                     if (err is InvalidPasswordException || err.message?.contains("password", ignoreCase = true) == true) {
-                        DocumentPageCountState(pageCount = null, isLocked = true)
+                        DocumentPageCountState(pageCount = null, isLocked = true, isEncrypted = true)
                     } else {
                         DocumentPageCountState()
                     }

@@ -61,21 +61,56 @@ class FileHelperService(private val context: Context) {
         }
     }
 
-    fun cleanupWorkspaceCache(maxAgeMs: Long = DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS) {
-        val root = File(context.cacheDir, "workspace")
+    fun decryptedTempDir(): File {
+        val dir = File(context.cacheDir, DECRYPTED_TEMP_SUBDIR)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun createDecryptedTempFile(prefix: String = "unlocked", ext: String = "pdf"): File {
+        val cleanExt = ext.trimStart('.').ifBlank { "pdf" }
+        return File(decryptedTempDir(), "${prefix}_${UUID.randomUUID().toString().take(8)}.$cleanExt")
+    }
+
+    fun cleanupDecryptedTempFile(file: File?) {
+        if (file == null) return
+        runCatching {
+            val root = decryptedTempDir().canonicalFile
+            val target = file.canonicalFile
+            if (target.path.startsWith(root.path + File.separator)) {
+                target.delete()
+            }
+        }
+    }
+
+    fun cleanupDecryptedTempFiles(maxAgeMs: Long = DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS) {
+        val root = File(context.cacheDir, DECRYPTED_TEMP_SUBDIR)
         if (!root.exists()) return
         val cutoff = System.currentTimeMillis() - maxAgeMs
         root.listFiles()?.forEach { child ->
-            if (child.name == EXTERNAL_WORKSPACE_SUBDIR && child.isDirectory) {
-                child.listFiles()?.forEach { extChild ->
-                    if (maxAgeMs <= 0L || extChild.lastModified() < cutoff) {
-                        extChild.deleteRecursively()
-                    }
-                }
-            } else if (maxAgeMs <= 0L || child.lastModified() < cutoff) {
+            if (maxAgeMs <= 0L || child.lastModified() < cutoff) {
                 child.deleteRecursively()
             }
         }
+    }
+
+    fun cleanupWorkspaceCache(maxAgeMs: Long = DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS) {
+        val root = File(context.cacheDir, "workspace")
+        if (root.exists()) {
+            val cutoff = System.currentTimeMillis() - maxAgeMs
+            root.listFiles()?.forEach { child ->
+                if (child.name == EXTERNAL_WORKSPACE_SUBDIR && child.isDirectory) {
+                    child.listFiles()?.forEach { extChild ->
+                        if (maxAgeMs <= 0L || extChild.lastModified() < cutoff) {
+                            extChild.deleteRecursively()
+                        }
+                    }
+                } else if (maxAgeMs <= 0L || child.lastModified() < cutoff) {
+                    child.deleteRecursively()
+                }
+            }
+        }
+        cleanupDecryptedTempFiles(maxAgeMs)
     }
 
     fun cleanupExternalWorkspaceFile(file: File?) {
@@ -420,6 +455,7 @@ class FileHelperService(private val context: Context) {
     companion object {
         private const val SHARE_STAGING_DIR = "share_staging"
         private const val EXTERNAL_WORKSPACE_SUBDIR = "external"
+        private const val DECRYPTED_TEMP_SUBDIR = "decrypted_temp"
         private const val DEFAULT_STAGING_MAX_AGE_MS = 15L * 60L * 1000L
         const val DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 

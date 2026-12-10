@@ -136,7 +136,7 @@ fun ToolsHubScreen(
     onNavigateBack: () -> Unit,
     onOpenPaperlyHome: (() -> Unit)? = null
 ) {
-    val tabs = listOf("Quick Tools", "Merge PDF", "Images to PDF", "Batch Queue", "Compare Text", "Convert")
+    val tabs = listOf("Quick Tools", "Merge PDF", "Images to PDF", "Batch Queue", "Compare Text", "Convert", "Unlock PDF", "Protect PDF")
     var selectedTab by remember(initialTool) {
         mutableIntStateOf(
             when (initialTool) {
@@ -145,6 +145,8 @@ fun ToolsHubScreen(
                 "IMAGES_TO_PDF" -> 2
                 "BATCH" -> 3
                 "DIFF" -> 4
+                "UNLOCK_PDF" -> 6
+                "PROTECT_PDF" -> 7
                 else -> 5
             }
         )
@@ -278,6 +280,8 @@ fun ToolsHubScreen(
                                 "BATCH" -> selectedTab = 3
                                 "DIFF" -> selectedTab = 4
                                 "CONVERT" -> selectedTab = 5
+                                "UNLOCK_PDF" -> selectedTab = 6
+                                "PROTECT_PDF" -> selectedTab = 7
                                 "NEW_SHEET" -> mainVm.createNewSpreadsheet()
                                 "NEW_PPT" -> mainVm.createNewPresentation()
                                 "OPEN_WORD" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
@@ -311,6 +315,8 @@ fun ToolsHubScreen(
                         onOpenImagesToPdf = { selectedTab = 2 },
                         onOpenFile = onOpenSinglePicker
                     )
+                    6 -> UnlockPdfToolPane(mainVm, isDark, a11y.reduceTransparency)
+                    7 -> ProtectPdfToolPane(mainVm, isDark, a11y.reduceTransparency)
                 }
             }
         }

@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -1919,6 +1920,68 @@ private fun formatPageCountSuffix(pageCountState: DocumentPageCountState?): Stri
     }
 }
 
+@Composable
+private fun DocumentThumbnailWithLockBadge(
+    docType: DocType,
+    isDark: Boolean,
+    pageCountState: DocumentPageCountState?,
+    fileName: String,
+    modifier: Modifier = Modifier
+) {
+    val isLocked = docType == DocType.PDF && pageCountState?.isLocked == true
+    val isEncrypted = docType == DocType.PDF && (isLocked || pageCountState?.isEncrypted == true)
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (isLocked) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isDark) Color(0xFF33201E) else Color(0xFFFFF1F0),
+                border = BorderStroke(1.dp, Color(0xFFD93829).copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("locked_pdf_placeholder_$fileName")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Locked PDF",
+                        tint = Color(0xFFD93829),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        } else {
+            DocumentTypeIcon(
+                docType = docType,
+                isDark = isDark,
+                modifier = Modifier.fillMaxSize(),
+                fileName = fileName
+            )
+        }
+
+        if (isEncrypted) {
+            Surface(
+                shape = CircleShape,
+                color = if (isLocked) Color(0xFFD93829) else MaterialTheme.colorScheme.secondary,
+                border = BorderStroke(1.5.dp, if (isDark) Color(0xFF1F1A17) else Color.White),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(18.dp)
+                    .testTag("pdf_lock_badge_$fileName")
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = if (isLocked) "Password required" else "Encrypted PDF",
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentFileCard(
@@ -1954,11 +2017,12 @@ private fun RecentFileCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            DocumentTypeIcon(
+            DocumentThumbnailWithLockBadge(
                 docType = item.docType,
                 isDark = isDark,
-                modifier = Modifier.size(44.dp),
-                fileName = item.name
+                pageCountState = pageCountState,
+                fileName = item.name,
+                modifier = Modifier.size(44.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -2040,11 +2104,12 @@ private fun DeviceDocumentCard(
                     modifier = Modifier.size(24.dp)
                 )
             }
-            DocumentTypeIcon(
+            DocumentThumbnailWithLockBadge(
                 docType = doc.docType,
                 isDark = isDark,
-                modifier = Modifier.size(46.dp),
-                fileName = doc.name
+                pageCountState = pageCountState,
+                fileName = doc.name,
+                modifier = Modifier.size(46.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -2195,11 +2260,12 @@ private fun DeviceDocumentGridCard(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                DocumentTypeIcon(
+                DocumentThumbnailWithLockBadge(
                     docType = doc.docType,
                     isDark = isDark,
-                    modifier = Modifier.size(54.dp),
-                    fileName = doc.name
+                    pageCountState = pageCountState,
+                    fileName = doc.name,
+                    modifier = Modifier.size(54.dp)
                 )
             }
 

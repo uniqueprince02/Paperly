@@ -19,11 +19,17 @@ import com.example.model.PdfWorkspaceTab
 import com.example.model.WatermarkConfig
 import com.example.service.FileHelperService
 import com.example.service.OcrService
+import com.example.service.PdfEncryptionCipher
 import com.example.service.PdfPasswordRequiredException
+import com.example.service.PdfPermissionConfig
+import com.example.service.PdfSecurityEngine
+import com.example.service.PdfSecurityInspection
 import com.example.service.PdfService
+import com.example.service.PdfUnlockStatus
 import com.example.ui.components.MessageType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +54,11 @@ data class PdfUiState(
     val zoomScale: Float = 1f,
     val isPasswordProtected: Boolean = false,
     val passwordError: String? = null,
+    val securityInspection: PdfSecurityInspection = PdfSecurityInspection(),
+    val wrongPasswordAttempts: Int = 0,
+    val passwordCooldownActive: Boolean = false,
+    val showOwnerUnlockDialog: Boolean = false,
+    val ownerUnlockError: String? = null,
     val isLoading: Boolean = false,
     val loadError: String? = null,
     val searchQuery: String = "",
@@ -76,6 +87,14 @@ data class PdfUiState(
 ) {
     val fitWidth: Boolean
         get() = fitMode == PdfFitMode.FIT_WIDTH
+    val canPrint: Boolean
+        get() = !isPasswordProtected && (!securityInspection.hasRestrictions || securityInspection.canPrint)
+    val canCopy: Boolean
+        get() = !isPasswordProtected && (!securityInspection.hasRestrictions || securityInspection.canCopy)
+    val canEdit: Boolean
+        get() = !isPasswordProtected && (!securityInspection.hasRestrictions || securityInspection.canEdit)
+    val canAnnotate: Boolean
+        get() = !isPasswordProtected && (!securityInspection.hasRestrictions || securityInspection.canAnnotate)
 }
 
 class PdfWorkspaceViewModel(
@@ -116,12 +135,34 @@ class PdfWorkspaceViewModel(
         )
         viewModelScope.launch {
             try {
+                val inspection = pdfService.inspectSecurity(file)
+                if (inspection.isUnsupportedEncryption || inspection.isCorrupt) {
+                    _state.value = _state.value.copy(
+                        securityInspection = inspection,
+                        isLoading = false,
+                        loadError = inspection.errorMessage ?: "Unable to open PDF. Unsupported encryption or damaged file."
+                    )
+                    return@launch
+                }
+                if (inspection.requiresOpenPassword) {
+                    _state.value = _state.value.copy(
+                        securityInspection = inspection,
+                        isLoading = false,
+                        isPasswordProtected = true
+                    )
+                    return@launch
+                }
+
                 val count = pdfService.getPageCount(file)
                 val geometries = runCatching { pdfService.getPageGeometries(file) }.getOrDefault(emptyList())
                 val savedFit = prefsRepo?.getPdfFitMode(name.trim()) ?: preservedFit
                 val forms = runCatching { pdfService.getAcroFormFields(file) }.getOrDefault(emptyList())
                 val meta = runCatching { pdfService.getMetadata(file) }.getOrDefault(PdfMetadataInfo())
-                val text = runCatching { pdfService.extractTextPerPage(file) }.getOrDefault(List(count) { "" })
+                val text = if (inspection.canCopy) {
+                    runCatching { pdfService.extractTextPerPage(file) }.getOrDefault(List(count) { "" })
+                } else {
+                    List(count) { "" }
+                }
                 val hasText = text.any { it.isNotBlank() }
                 _state.value = _state.value.copy(
                     pageCount = count,
@@ -129,6 +170,7 @@ class PdfWorkspaceViewModel(
                     fitMode = savedFit,
                     pageOrder = (0 until count).toList(),
                     isPasswordProtected = false,
+                    securityInspection = inspection,
                     isLoading = false,
                     acroFormFields = forms,
                     metadata = meta,
@@ -136,33 +178,131 @@ class PdfWorkspaceViewModel(
                     hasTextLayer = hasText
                 )
             } catch (_: PdfPasswordRequiredException) {
+                val fallbackInspection = pdfService.inspectSecurity(file)
                 _state.value = _state.value.copy(
+                    securityInspection = fallbackInspection.copy(requiresOpenPassword = true, isEncrypted = true),
                     isLoading = false,
                     isPasswordProtected = true
                 )
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
                     isLoading = false,
-                    loadError = e.message ?: "Unable to open PDF. The file may be corrupted."
+                    loadError = e.message ?: "Unable to open PDF. The file may be corrupted or use unsupported encryption."
                 )
             }
         }
     }
 
-    fun unlockWithPassword(password: String, onUnlockedFile: (File) -> Unit) {
-        val src = _state.value.currentFile ?: return
+    fun unlockWithPassword(password: CharArray, onUnlockedFile: (File) -> Unit) {
+        val src = _state.value.currentFile
+        if (src == null) {
+            PdfSecurityEngine.wipeChars(password)
+            return
+        }
         viewModelScope.launch {
+            val attempts = _state.value.wrongPasswordAttempts
+            if (attempts >= 5) {
+                _state.value = _state.value.copy(passwordCooldownActive = true, passwordError = "Incorrect password")
+                delay(1000L)
+                _state.value = _state.value.copy(passwordCooldownActive = false)
+            }
             _state.value = _state.value.copy(isLoading = true, passwordError = null)
-            try {
-                val unlocked = fileHelper.createTempFile("unlocked", "pdf")
-                pdfService.unlockPdf(src, password, unlocked)
-                onUnlockedFile(unlocked)
-                loadPdf(unlocked, _state.value.fileName)
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    isLoading = false,
-                    passwordError = e.message ?: "Incorrect password."
-                )
+            val unlocked = fileHelper.createDecryptedTempFile("session_unlocked", "pdf")
+            val result = pdfService.unlockPdf(
+                encryptedFile = src,
+                password = password,
+                outputFile = unlocked,
+                requireOwnerPermission = false,
+                wipePassword = true
+            )
+            when (result.status) {
+                PdfUnlockStatus.SUCCESS -> {
+                    _state.value = _state.value.copy(wrongPasswordAttempts = 0, passwordError = null)
+                    onUnlockedFile(unlocked)
+                    loadPdf(unlocked, _state.value.fileName)
+                }
+                PdfUnlockStatus.WRONG_PASSWORD, PdfUnlockStatus.NOT_OWNER_PASSWORD -> {
+                    fileHelper.cleanupDecryptedTempFile(unlocked)
+                    _state.value = _state.value.copy(
+                        isLoading = false,
+                        wrongPasswordAttempts = attempts + 1,
+                        passwordError = "Incorrect password"
+                    )
+                }
+                PdfUnlockStatus.CORRUPT_OR_UNSUPPORTED -> {
+                    fileHelper.cleanupDecryptedTempFile(unlocked)
+                    _state.value = _state.value.copy(
+                        isLoading = false,
+                        passwordError = result.errorMessage ?: "Unsupported encryption or damaged file."
+                    )
+                }
+            }
+        }
+    }
+
+    fun openOwnerUnlockDialog() {
+        _state.value = _state.value.copy(showOwnerUnlockDialog = true, ownerUnlockError = null)
+    }
+
+    fun dismissOwnerUnlockDialog() {
+        _state.value = _state.value.copy(showOwnerUnlockDialog = false, ownerUnlockError = null)
+    }
+
+    fun unlockOwnerRestrictions(ownerPassword: CharArray, onUnlockedFile: (File) -> Unit) {
+        val src = _state.value.currentFile
+        if (src == null) {
+            PdfSecurityEngine.wipeChars(ownerPassword)
+            return
+        }
+        viewModelScope.launch {
+            val attempts = _state.value.wrongPasswordAttempts
+            if (attempts >= 5) {
+                _state.value = _state.value.copy(passwordCooldownActive = true, ownerUnlockError = "Incorrect password")
+                delay(1000L)
+                _state.value = _state.value.copy(passwordCooldownActive = false)
+            }
+            _state.value = _state.value.copy(isLoading = true, ownerUnlockError = null)
+            val unlocked = fileHelper.createDecryptedTempFile("owner_unlocked", "pdf")
+            val result = pdfService.unlockPdf(
+                encryptedFile = src,
+                password = ownerPassword,
+                outputFile = unlocked,
+                requireOwnerPermission = true,
+                wipePassword = true
+            )
+            when (result.status) {
+                PdfUnlockStatus.SUCCESS -> {
+                    _state.value = _state.value.copy(
+                        showOwnerUnlockDialog = false,
+                        ownerUnlockError = null,
+                        wrongPasswordAttempts = 0
+                    )
+                    onUnlockedFile(unlocked)
+                    loadPdf(unlocked, _state.value.fileName)
+                }
+                PdfUnlockStatus.WRONG_PASSWORD -> {
+                    fileHelper.cleanupDecryptedTempFile(unlocked)
+                    _state.value = _state.value.copy(
+                        isLoading = false,
+                        wrongPasswordAttempts = attempts + 1,
+                        ownerUnlockError = "Incorrect password"
+                    )
+                }
+                PdfUnlockStatus.NOT_OWNER_PASSWORD -> {
+                    fileHelper.cleanupDecryptedTempFile(unlocked)
+                    _state.value = _state.value.copy(
+                        isLoading = false,
+                        wrongPasswordAttempts = attempts + 1,
+                        ownerUnlockError = "Enter the owner (permissions) password to remove restrictions."
+                    )
+                }
+                PdfUnlockStatus.CORRUPT_OR_UNSUPPORTED -> {
+                    fileHelper.cleanupDecryptedTempFile(unlocked)
+                    _state.value = _state.value.copy(
+                        isLoading = false,
+                        ownerUnlockError = result.errorMessage ?: "Unable to remove restrictions."
+                    )
+                }
             }
         }
     }
@@ -716,17 +856,48 @@ class PdfWorkspaceViewModel(
         }
     }
 
-    fun protectWithPassword(password: String, mainVm: MainViewModel, onEncryptedReady: (File) -> Unit) {
-        val src = _state.value.currentFile ?: return
-        if (password.isBlank()) {
+    fun protectWithPassword(
+        openPassword: CharArray,
+        ownerPassword: CharArray?,
+        permissions: PdfPermissionConfig,
+        mainVm: MainViewModel,
+        onEncryptedReady: (File) -> Unit
+    ) {
+        val src = _state.value.currentFile
+        if (src == null) {
+            PdfSecurityEngine.wipeChars(openPassword)
+            PdfSecurityEngine.wipeChars(ownerPassword)
+            return
+        }
+        if (openPassword.isEmpty() && (ownerPassword == null || ownerPassword.isEmpty())) {
+            PdfSecurityEngine.wipeChars(openPassword)
+            PdfSecurityEngine.wipeChars(ownerPassword)
             mainVm.showToast("Enter a password first.", MessageType.ERROR)
             return
         }
-        mainVm.runTask("Encrypting PDF", "Applying 128-bit password protection...") {
+        mainVm.runTask("Encrypting PDF", "Applying AES-256 protection...") {
             val out = fileHelper.createTempFile("protected", "pdf")
-            pdfService.setPassword(src, out, password)
+            pdfService.protectPdf(
+                sourceFile = src,
+                outputFile = out,
+                openPassword = openPassword,
+                ownerPassword = ownerPassword,
+                permissions = permissions,
+                wipePasswords = true
+            )
             onEncryptedReady(out)
         }
+    }
+
+    fun protectWithPassword(password: String, mainVm: MainViewModel, onEncryptedReady: (File) -> Unit) {
+        val chars = password.toCharArray()
+        protectWithPassword(
+            openPassword = chars,
+            ownerPassword = null,
+            permissions = PdfPermissionConfig(),
+            mainVm = mainVm,
+            onEncryptedReady = onEncryptedReady
+        )
     }
 
     override fun onCleared() {

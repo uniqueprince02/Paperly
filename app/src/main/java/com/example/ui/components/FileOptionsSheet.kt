@@ -42,6 +42,8 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Share
@@ -109,6 +111,9 @@ fun FileOptionsSheet(
     supportsPrint: Boolean = true,
     supportsPinShortcut: Boolean = true,
     showOpenPaperlyHome: Boolean = false,
+    isPasswordProtected: Boolean = false,
+    hasRestrictions: Boolean = false,
+    includeSecurityActions: Boolean = false,
     isDark: Boolean,
     reduceTransparency: Boolean,
     reduceMotion: Boolean,
@@ -127,7 +132,10 @@ fun FileOptionsSheet(
         canRename,
         supportsPrint,
         supportsPinShortcut,
-        showOpenPaperlyHome
+        showOpenPaperlyHome,
+        isPasswordProtected,
+        hasRestrictions,
+        includeSecurityActions
     ) {
         FileOptionsConfig.buildMenuSpec(
             docType = docType,
@@ -137,7 +145,10 @@ fun FileOptionsSheet(
             canRename = canRename,
             supportsPrint = supportsPrint,
             supportsPinShortcut = supportsPinShortcut,
-            showOpenPaperlyHome = showOpenPaperlyHome
+            showOpenPaperlyHome = showOpenPaperlyHome,
+            isPasswordProtected = isPasswordProtected,
+            hasRestrictions = hasRestrictions,
+            includeSecurityActions = includeSecurityActions
         )
     }
 
@@ -366,6 +377,8 @@ private fun iconForOptionAction(action: FileOptionAction, isStarred: Boolean): I
     FileOptionAction.EDIT -> Icons.Outlined.Edit
     FileOptionAction.ANNOTATE -> Icons.Outlined.EditNote
     FileOptionAction.MANAGE_PAGES -> Icons.Outlined.Layers
+    FileOptionAction.UNLOCK_PDF -> Icons.Outlined.LockOpen
+    FileOptionAction.PROTECT_PDF -> Icons.Outlined.Lock
     FileOptionAction.PDF_TO_WORD -> Icons.Outlined.Description
     FileOptionAction.CONVERT_TO_PDF -> Icons.Outlined.PictureAsPdf
     FileOptionAction.OPEN_SLIDES -> Icons.Outlined.Slideshow
@@ -459,9 +472,18 @@ fun FileInfoDetailsSheet(
                         InfoDetailRow("Dimensions & DPI", dimStr)
                     }
                     if (info.docType == DocType.PDF) {
+                        InfoDetailRow("Encrypted", info.encryptionSummary)
                         InfoDetailRow(
-                            "Protection",
-                            if (info.isPasswordProtected) "Password protected" else "No password protection"
+                            "Open password",
+                            if (info.openPasswordRequired) "Required" else "Not required"
+                        )
+                        val permLabel = { allowed: Boolean ->
+                            if (info.openPasswordRequired) "Locked" else if (allowed) "Allowed" else "Restricted"
+                        }
+                        InfoDetailRow(
+                            "Restrictions",
+                            "Print: ${permLabel(info.canPrint)} • Copy: ${permLabel(info.canCopy)}\n" +
+                                "Edit: ${permLabel(info.canEdit)} • Annotate: ${permLabel(info.canAnnotate)}"
                         )
                     }
                 }

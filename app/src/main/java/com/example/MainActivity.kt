@@ -217,6 +217,20 @@ fun PaperlyRootApp(
     val openedExternally by mainVm.openedExternally.collectAsStateWithLifecycle()
     val isResolvingColdIntent by mainVm.isResolvingColdIntent.collectAsStateWithLifecycle()
     val coldStartRoute by mainVm.coldStartRoute.collectAsStateWithLifecycle()
+    val isViewingProtectedPdf by mainVm.isViewingProtectedPdf.collectAsStateWithLifecycle()
+
+    val shouldSecureScreen = isViewingProtectedPdf && settings.hideProtectedPdfsInRecentsAndScreenshots
+    DisposableEffect(activity, shouldSecureScreen) {
+        val win = activity?.window
+        if (win != null) {
+            if (shouldSecureScreen) {
+                win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        onDispose { }
+    }
 
     val navController = rememberNavController()
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
@@ -591,7 +605,7 @@ fun PaperlyRootApp(
                                     "NEW_SHEET" -> mainVm.createNewSpreadsheet()
                                     "NEW_PPT" -> mainVm.createNewPresentation()
                                     "PAGE_COMPOSER" -> navController.navigate(PageComposerRoute)
-                                    "MERGE", "IMAGES_TO_PDF", "BATCH", "DIFF", "CONVERT" -> {
+                                    "MERGE", "IMAGES_TO_PDF", "BATCH", "DIFF", "CONVERT", "UNLOCK_PDF", "PROTECT_PDF" -> {
                                         navController.navigate(ToolsHubRoute(toolId))
                                     }
                                     "OPEN_WORD", "OPEN_EXCEL", "OPEN_PPT" -> {

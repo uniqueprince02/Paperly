@@ -47,6 +47,8 @@ enum class FileOptionAction {
     EDIT,
     ANNOTATE,
     MANAGE_PAGES,
+    UNLOCK_PDF,
+    PROTECT_PDF,
     PDF_TO_WORD,
     CONVERT_TO_PDF,
     OPEN_SLIDES,
@@ -91,7 +93,10 @@ object FileOptionsConfig {
         canRename: Boolean = true,
         supportsPrint: Boolean = true,
         supportsPinShortcut: Boolean = true,
-        showOpenPaperlyHome: Boolean = false
+        showOpenPaperlyHome: Boolean = false,
+        isPasswordProtected: Boolean = false,
+        hasRestrictions: Boolean = false,
+        includeSecurityActions: Boolean = false
     ): FileOptionsMenuSpec {
         val group1 = mutableListOf<FileOptionRowSpec>()
 
@@ -104,12 +109,21 @@ object FileOptionsConfig {
 
         when (docType) {
             DocType.PDF -> {
+                if (isPasswordProtected || hasRestrictions) {
+                    group1 += FileOptionRowSpec(
+                        action = FileOptionAction.UNLOCK_PDF,
+                        label = if (isPasswordProtected) "Unlock PDF" else "Remove restrictions"
+                    )
+                }
                 group1 += FileOptionRowSpec(FileOptionAction.EDIT, "Edit")
                 group1 += FileOptionRowSpec(FileOptionAction.ANNOTATE, "Annotate")
                 group1 += FileOptionRowSpec(FileOptionAction.MANAGE_PAGES, "Manage pages")
                 group1 += FileOptionRowSpec(FileOptionAction.PDF_TO_WORD, "PDF to Word")
                 group1 += FileOptionRowSpec(FileOptionAction.COMPRESS, "Compress")
                 group1 += FileOptionRowSpec(FileOptionAction.ADD_TO_PAGE_COMPOSER, "Add to Page Composer")
+                if (includeSecurityActions && !isPasswordProtected && !hasRestrictions) {
+                    group1 += FileOptionRowSpec(FileOptionAction.PROTECT_PDF, "Protect PDF")
+                }
             }
             DocType.DOCX -> {
                 group1 += FileOptionRowSpec(FileOptionAction.EDIT, "Edit")
@@ -216,6 +230,12 @@ data class FileDetailsInfo(
     val modifiedFormatted: String,
     val pageCount: Int? = null,
     val isPasswordProtected: Boolean = false,
+    val encryptionSummary: String = "No",
+    val openPasswordRequired: Boolean = false,
+    val canPrint: Boolean = true,
+    val canCopy: Boolean = true,
+    val canEdit: Boolean = true,
+    val canAnnotate: Boolean = true,
     val imageWidthPx: Int? = null,
     val imageHeightPx: Int? = null,
     val imageDpi: String? = null
@@ -302,6 +322,23 @@ object FileActionsService {
             }
         }
 
+        val pdfSecurity: PdfSecurityInspection? = if (docType == DocType.PDF) {
+            val targetForInspect = localFile ?: if (!uriString.isNullOrBlank()) {
+                runCatching {
+                    val temp = File.createTempFile("paperly_info_", ".pdf", context.cacheDir)
+                    context.contentResolver.openInputStream(Uri.parse(uriString))?.use { inp ->
+                        FileOutputStream(temp).use { out -> inp.copyTo(out) }
+                    }
+                    temp
+                }.getOrNull()
+            } else null
+            if (targetForInspect != null && targetForInspect.exists()) {
+                val res = PdfSecurityEngine.inspectPdf(targetForInspect)
+                if (localFile == null) runCatching { targetForInspect.delete() }
+                res
+            } else null
+        } else null
+
         val resolvedPath = localFile?.absolutePath
             ?: filePath?.takeIf { it.isNotBlank() }
             ?: uriString?.takeIf { it.isNotBlank() }
@@ -316,7 +353,13 @@ object FileActionsService {
             createdFormatted = createdStr,
             modifiedFormatted = modifiedStr,
             pageCount = pageState.pageCount,
-            isPasswordProtected = pageState.isLocked,
+            isPasswordProtected = (pdfSecurity?.isEncrypted ?: pageState.isLocked) || pageState.isLocked,
+            encryptionSummary = pdfSecurity?.encryptedSummaryLabel ?: if (pageState.isLocked) "Yes" else "No",
+            openPasswordRequired = pdfSecurity?.requiresOpenPassword ?: pageState.isLocked,
+            canPrint = pdfSecurity?.canPrint ?: !pageState.isLocked,
+            canCopy = pdfSecurity?.canCopy ?: !pageState.isLocked,
+            canEdit = pdfSecurity?.canEdit ?: !pageState.isLocked,
+            canAnnotate = pdfSecurity?.canAnnotate ?: !pageState.isLocked,
             imageWidthPx = imgW,
             imageHeightPx = imgH,
             imageDpi = imgDpi

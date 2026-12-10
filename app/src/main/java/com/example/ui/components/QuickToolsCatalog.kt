@@ -11,6 +11,8 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Slideshow
@@ -48,6 +50,8 @@ object QuickToolsCatalog {
     )
 
     val pdfTools = listOf(
+        QuickToolItem("UNLOCK_PDF", "Unlock PDF", "Remove PDF password", Icons.Default.LockOpen),
+        QuickToolItem("PROTECT_PDF", "Protect PDF", "Encrypt with AES-256", Icons.Default.Lock),
         QuickToolItem("MERGE", "Merge", "Combine PDFs", Icons.Default.CallMerge),
         QuickToolItem("SPLIT", "Split", "Extract or divide", Icons.Default.CallSplit),
         QuickToolItem("COMPRESS", "Compress", "Shrink PDF/Image", Icons.Default.Compress),

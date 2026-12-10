@@ -804,29 +804,58 @@ fun SettingsScreen(
                     reduceTransparency = a11y.reduceTransparency,
                     tintColor = accent.copy(alpha = if (isDark) 0.10f else 0.08f)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        GlassIconBadge(isDark = isDark, tint = accent) {
-                            Icon(
-                                Icons.Outlined.Shield,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(22.dp)
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            GlassIconBadge(isDark = isDark, tint = accent) {
+                                Icon(
+                                    Icons.Outlined.Shield,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "100% On-Device Privacy",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "All document processing happens on your device. Paperly handles every PDF, Word document, spreadsheet, image, and OCR scan locally with zero uploads. The only internet use is the optional update check, which sends no personal data.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "100% On-Device Privacy",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "All document processing happens on your device. Paperly handles every PDF, Word document, spreadsheet, image, and OCR scan locally with zero uploads. The only internet use is the optional update check, which sends no personal data.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Hide protected PDFs in recents and screenshots",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Applies FLAG_SECURE on password dialogs and locked PDF screens so previews are hidden in Recents and screenshots.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.hideProtectedPdfsInRecentsAndScreenshots,
+                                onCheckedChange = { mainVm.setHideProtectedPdfsInRecentsAndScreenshots(it) },
+                                modifier = Modifier.testTag("settings_hide_protected_switch")
                             )
                         }
                     }

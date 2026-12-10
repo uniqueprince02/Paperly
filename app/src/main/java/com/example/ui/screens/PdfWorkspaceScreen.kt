@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pageview
 import androidx.compose.material.icons.filled.Search
@@ -112,6 +113,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -184,6 +186,8 @@ fun PdfWorkspaceScreen(
         factory = PdfWorkspaceViewModelFactory(mainVm.pdfService, mainVm.fileHelper, mainVm.prefsRepo)
     )
     val state by pdfVm.state.collectAsStateWithLifecycle()
+    val isDark = isPaperlyDarkTheme(settings.themeMode)
+    val a11y = rememberGlassAccessibilityPrefs()
 
     LaunchedEffect(session?.id) {
         session?.let { s ->
@@ -198,9 +202,17 @@ fun PdfWorkspaceScreen(
                     pdfVm.setEditTool(PdfEditTool.SIGNATURE)
                 }
                 "COMPRESS" -> pdfVm.selectTab(PdfWorkspaceTab.COMPRESS)
+                "PROTECT" -> pdfVm.selectTab(PdfWorkspaceTab.PROTECT)
                 else -> Unit
             }
         }
+    }
+
+    val isProtectedDoc = session?.isProtectedPdf == true ||
+        state.isPasswordProtected ||
+        state.securityInspection.isEncrypted
+    LaunchedEffect(isProtectedDoc) {
+        mainVm.setViewingProtectedPdf(isProtectedDoc)
     }
 
     var showExportSheet by remember { mutableStateOf(false) }
@@ -247,15 +259,20 @@ fun PdfWorkspaceScreen(
     val openPdfFileOptions: () -> Unit = {
         val s = session
         val f = state.currentFile ?: s?.workingFile
+        val origF = s?.originalFile ?: f
         if (onOpenFileOptions != null && (f != null || s != null)) {
             val target = FileOptionsTarget(
                 displayName = displayFileName,
                 docType = DocType.PDF,
                 filePath = f?.absolutePath,
+                inspectionFilePath = origF?.absolutePath,
                 uriString = s?.sourceUri?.toString(),
                 sizeBytes = f?.length() ?: s?.sizeBytes ?: 0L,
                 lastModifiedMs = f?.lastModified() ?: System.currentTimeMillis(),
-                isActiveSession = true
+                isActiveSession = true,
+                isPasswordProtected = isProtectedDoc,
+                hasRestrictions = state.securityInspection.hasRestrictions,
+                supportsPrint = state.canPrint
             )
             onOpenFileOptions(target) { requestedTab ->
                 pdfVm.selectTab(requestedTab)
@@ -311,6 +328,7 @@ fun PdfWorkspaceScreen(
     DisposableEffect(Unit) {
         onDispose {
             TvCastManager.stopCasting()
+            mainVm.setViewingProtectedPdf(false)
         }
     }
 
@@ -390,13 +408,37 @@ fun PdfWorkspaceScreen(
 
     if (state.isPasswordProtected) {
         PdfPasswordDialog(
+            fileName = displayFileName,
             errorText = state.passwordError,
+            cooldownActive = state.passwordCooldownActive,
+            isDark = isDark,
+            reduceTransparency = a11y.reduceTransparency,
+            hideInRecentsAndScreenshots = settings.hideProtectedPdfsInRecentsAndScreenshots,
             onUnlock = { pwd ->
                 pdfVm.unlockWithPassword(pwd) { unlocked ->
-                    mainVm.updateActiveSessionFile(unlocked, markDirty = false)
+                    mainVm.updateActiveSessionUnlockedTemp(unlocked, stillProtected = true)
                 }
             },
             onCancel = onNavigateBack
+        )
+    }
+
+    if (state.showOwnerUnlockDialog) {
+        PdfPasswordDialog(
+            fileName = displayFileName,
+            errorText = state.ownerUnlockError,
+            title = "Remove PDF restrictions",
+            confirmLabel = "Unlock",
+            isDark = isDark,
+            reduceTransparency = a11y.reduceTransparency,
+            hideInRecentsAndScreenshots = settings.hideProtectedPdfsInRecentsAndScreenshots,
+            onUnlock = { pwd ->
+                pdfVm.unlockOwnerRestrictions(pwd) { unlocked ->
+                    mainVm.updateActiveSessionUnlockedTemp(unlocked, stillProtected = false)
+                    mainVm.showToast("PDF restrictions removed")
+                }
+            },
+            onCancel = { pdfVm.dismissOwnerUnlockDialog() }
         )
     }
 
@@ -442,8 +484,6 @@ fun PdfWorkspaceScreen(
         }
     }
 
-    val isDark = isPaperlyDarkTheme(settings.themeMode)
-    val a11y = rememberGlassAccessibilityPrefs()
     val isImmersiveZoomed = state.activeTab == PdfWorkspaceTab.VIEW &&
         state.fitMode == PdfFitMode.CUSTOM &&
         state.zoomScale > 1.05f
@@ -510,14 +550,37 @@ fun PdfWorkspaceScreen(
                                 ) {
                                     PdfViewerBottomToolbar(
                                         horizontalPaging = state.horizontalPaging,
+                                        canEdit = state.canEdit,
+                                        canAnnotate = state.canAnnotate,
                                         isDark = isDark,
                                         reduceTransparency = a11y.reduceTransparency,
                                         onToggleHorizontal = {
                                             pdfVm.toggleHorizontalPaging()
                                         },
-                                        onEditClick = { pdfVm.selectTab(PdfWorkspaceTab.EDIT) },
-                                        onAnnotateClick = { pdfVm.selectTab(PdfWorkspaceTab.ANNOTATE) },
-                                        onManageClick = { pdfVm.selectTab(PdfWorkspaceTab.PAGES) },
+                                        onEditClick = {
+                                            if (state.canEdit) {
+                                                pdfVm.selectTab(PdfWorkspaceTab.EDIT)
+                                            } else {
+                                                mainVm.showToast("Editing is restricted by PDF permissions.")
+                                                pdfVm.openOwnerUnlockDialog()
+                                            }
+                                        },
+                                        onAnnotateClick = {
+                                            if (state.canAnnotate) {
+                                                pdfVm.selectTab(PdfWorkspaceTab.ANNOTATE)
+                                            } else {
+                                                mainVm.showToast("Annotating is restricted by PDF permissions.")
+                                                pdfVm.openOwnerUnlockDialog()
+                                            }
+                                        },
+                                        onManageClick = {
+                                            if (state.canEdit) {
+                                                pdfVm.selectTab(PdfWorkspaceTab.PAGES)
+                                            } else {
+                                                mainVm.showToast("Page management is restricted by PDF permissions.")
+                                                pdfVm.openOwnerUnlockDialog()
+                                            }
+                                        },
                                         onShareClick = performSharePdf
                                     )
                                 }
@@ -578,56 +641,115 @@ fun PdfWorkspaceScreen(
                         }
                     }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        when {
-                            state.isLoading -> LoadingStateView("Processing PDF...")
-                            state.loadError != null -> ErrorStateView(
-                                message = state.loadError!!,
-                                onRetry = { session?.let { pdfVm.loadPdf(it.workingFile, it.fileName) } },
-                                onBack = onNavigateBack
-                            )
-                            state.pageCount == 0 -> EmptyStateView(
-                                icon = Icons.Default.Pageview,
-                                title = "No pages loaded",
-                                subtitle = "Open a PDF document to view, annotate, or compress it."
-                            )
-                            else -> when (state.activeTab) {
-                                PdfWorkspaceTab.VIEW -> PdfViewTab(
-                                    state = state,
-                                    pdfVm = pdfVm,
-                                    mainVm = mainVm,
-                                    defaultOcrLanguage = settings.defaultOcrLanguage,
-                                    isDark = isDark,
-                                    reduceTransparency = a11y.reduceTransparency,
-                                    showSearch = viewerSearchVisible,
-                                    showThumbs = viewerThumbsVisible,
-                                    onToggleToolbar = { viewerToolbarVisible = !viewerToolbarVisible },
-                                    onToolbarVisibleChange = { visible -> viewerToolbarVisible = visible }
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        if (!state.isLoading && !state.isPasswordProtected && state.securityInspection.hasRestrictions) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pdf_restrictions_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    val blockedSummary = buildList {
+                                        if (!state.canPrint) add("Print")
+                                        if (!state.canCopy) add("Copy")
+                                        if (!state.canEdit) add("Edit")
+                                        if (!state.canAnnotate) add("Annotate")
+                                    }.joinToString(", ")
+                                    Text(
+                                        text = if (blockedSummary.isNotBlank()) "Restricted: $blockedSummary" else "Permissions protected",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { pdfVm.openOwnerUnlockDialog() },
+                                        modifier = Modifier.testTag("pdf_banner_remove_restrictions")
+                                    ) {
+                                        Text("Remove restrictions")
+                                    }
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when {
+                                state.isLoading -> LoadingStateView("Processing PDF...")
+                                state.loadError != null -> ErrorStateView(
+                                    message = state.loadError!!,
+                                    onRetry = { session?.let { pdfVm.loadPdf(it.workingFile, it.fileName) } },
+                                    onBack = onNavigateBack
                                 )
-                                PdfWorkspaceTab.PAGES -> PdfPagesTab(state, pdfVm, mainVm)
-                                PdfWorkspaceTab.EDIT -> PdfEditModeView(
-                                    state = state,
-                                    pdfVm = pdfVm,
-                                    mainVm = mainVm,
-                                    hasSeenCoachMark = settings.hasSeenPdfEditCoachMark,
-                                    isDark = isDark,
-                                    reduceTransparency = a11y.reduceTransparency,
-                                    reduceMotion = a11y.reduceMotion,
-                                    onDoneToViewer = { pdfVm.selectTab(PdfWorkspaceTab.VIEW) }
+                                state.pageCount == 0 -> EmptyStateView(
+                                    icon = Icons.Default.Pageview,
+                                    title = "No pages loaded",
+                                    subtitle = "Open a PDF document to view, annotate, or compress it."
                                 )
-                                PdfWorkspaceTab.ANNOTATE -> PdfAnnotateModeView(
-                                    state = state,
-                                    pdfVm = pdfVm,
-                                    mainVm = mainVm,
-                                    isDark = isDark,
-                                    reduceTransparency = a11y.reduceTransparency,
-                                    onDoneToViewer = { pdfVm.selectTab(PdfWorkspaceTab.VIEW) }
-                                )
-                                PdfWorkspaceTab.FORMS -> PdfFormsTab(state, pdfVm, mainVm)
-                                PdfWorkspaceTab.TEXT -> PdfTextOcrTab(state, pdfVm, mainVm, settings.defaultOcrLanguage)
-                                PdfWorkspaceTab.COMPRESS -> PdfCompressTab(state, pdfVm, mainVm, settings.defaultCompression)
-                                PdfWorkspaceTab.PROTECT -> PdfProtectTab(state, pdfVm, mainVm)
-                                PdfWorkspaceTab.CONVERT -> PdfConvertTab(state, mainVm)
+                                else -> when (state.activeTab) {
+                                    PdfWorkspaceTab.VIEW -> PdfViewTab(
+                                        state = state,
+                                        pdfVm = pdfVm,
+                                        mainVm = mainVm,
+                                        defaultOcrLanguage = settings.defaultOcrLanguage,
+                                        isDark = isDark,
+                                        reduceTransparency = a11y.reduceTransparency,
+                                        showSearch = viewerSearchVisible,
+                                        showThumbs = viewerThumbsVisible,
+                                        onToggleToolbar = { viewerToolbarVisible = !viewerToolbarVisible },
+                                        onToolbarVisibleChange = { visible -> viewerToolbarVisible = visible }
+                                    )
+                                    PdfWorkspaceTab.PAGES -> PdfPagesTab(state, pdfVm, mainVm)
+                                    PdfWorkspaceTab.EDIT -> if (!state.canEdit) {
+                                        PdfPermissionRestrictedView(
+                                            actionName = "Editing PDF",
+                                            reason = "Modifying content is restricted by this PDF's owner permissions.",
+                                            onUnlockRestrictions = { pdfVm.openOwnerUnlockDialog() }
+                                        )
+                                    } else {
+                                        PdfEditModeView(
+                                            state = state,
+                                            pdfVm = pdfVm,
+                                            mainVm = mainVm,
+                                            hasSeenCoachMark = settings.hasSeenPdfEditCoachMark,
+                                            isDark = isDark,
+                                            reduceTransparency = a11y.reduceTransparency,
+                                            reduceMotion = a11y.reduceMotion,
+                                            onDoneToViewer = { pdfVm.selectTab(PdfWorkspaceTab.VIEW) }
+                                        )
+                                    }
+                                    PdfWorkspaceTab.ANNOTATE -> if (!state.canAnnotate) {
+                                        PdfPermissionRestrictedView(
+                                            actionName = "Annotating PDF",
+                                            reason = "Adding annotations is restricted by this PDF's owner permissions.",
+                                            onUnlockRestrictions = { pdfVm.openOwnerUnlockDialog() }
+                                        )
+                                    } else {
+                                        PdfAnnotateModeView(
+                                            state = state,
+                                            pdfVm = pdfVm,
+                                            mainVm = mainVm,
+                                            isDark = isDark,
+                                            reduceTransparency = a11y.reduceTransparency,
+                                            onDoneToViewer = { pdfVm.selectTab(PdfWorkspaceTab.VIEW) }
+                                        )
+                                    }
+                                    PdfWorkspaceTab.FORMS -> PdfFormsTab(state, pdfVm, mainVm)
+                                    PdfWorkspaceTab.TEXT -> PdfTextOcrTab(state, pdfVm, mainVm, settings.defaultOcrLanguage)
+                                    PdfWorkspaceTab.COMPRESS -> PdfCompressTab(state, pdfVm, mainVm, settings.defaultCompression)
+                                    PdfWorkspaceTab.PROTECT -> PdfProtectTab(state, pdfVm, mainVm)
+                                    PdfWorkspaceTab.CONVERT -> PdfConvertTab(state, mainVm)
+                                }
                             }
                         }
                     }
@@ -751,6 +873,8 @@ private fun PdfViewerTopBar(
 @Composable
 private fun PdfViewerBottomToolbar(
     horizontalPaging: Boolean,
+    canEdit: Boolean,
+    canAnnotate: Boolean,
     isDark: Boolean,
     reduceTransparency: Boolean,
     onToggleHorizontal: () -> Unit,
@@ -787,6 +911,7 @@ private fun PdfViewerBottomToolbar(
                     icon = Icons.Default.Edit,
                     label = "Edit",
                     active = false,
+                    dimmed = !canEdit,
                     testTag = "pdf_toolbar_edit",
                     onClick = onEditClick
                 )
@@ -794,6 +919,7 @@ private fun PdfViewerBottomToolbar(
                     icon = Icons.Default.Draw,
                     label = "Annotate",
                     active = false,
+                    dimmed = !canAnnotate,
                     testTag = "pdf_toolbar_annotate",
                     onClick = onAnnotateClick
                 )
@@ -801,6 +927,7 @@ private fun PdfViewerBottomToolbar(
                     icon = Icons.Default.GridView,
                     label = "Manage",
                     active = false,
+                    dimmed = !canEdit,
                     testTag = "pdf_toolbar_manage",
                     onClick = onManageClick
                 )
@@ -821,6 +948,7 @@ private fun ViewerToolbarButton(
     icon: ImageVector,
     label: String,
     active: Boolean,
+    dimmed: Boolean = false,
     testTag: String,
     onClick: () -> Unit
 ) {
@@ -831,6 +959,7 @@ private fun ViewerToolbarButton(
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
+            .alpha(if (dimmed) 0.45f else 1f)
             .minimumInteractiveComponentSize()
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag(testTag)
@@ -986,7 +1115,13 @@ private fun PdfViewTab(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (ocrBusy) {
+                    if (!state.canCopy) {
+                        Text(
+                            "Copying text is restricted by this PDF's owner permissions. Enter the permissions password to remove restrictions.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (ocrBusy) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1016,7 +1151,14 @@ private fun PdfViewTab(
                 }
             },
             confirmButton = {
-                if (pageText.isNotBlank()) {
+                if (!state.canCopy) {
+                    Button(onClick = {
+                        selectTextPageIdx = null
+                        pdfVm.openOwnerUnlockDialog()
+                    }) {
+                        Text("Remove restrictions")
+                    }
+                } else if (pageText.isNotBlank()) {
                     Button(onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("Page ${pageIdx + 1}", pageText))
@@ -1136,6 +1278,28 @@ private fun PdfViewTab(
                                     expanded = showMoreToolsMenu,
                                     onDismissRequest = { showMoreToolsMenu = false }
                                 ) {
+                                    val session = mainVm.activeSession.value
+                                    val isProtected = session?.isProtectedPdf == true || state.securityInspection.isEncrypted
+                                    if (isProtected) {
+                                        DropdownMenuItem(
+                                            text = { Text("Unlock PDF") },
+                                            leadingIcon = { Icon(Icons.Default.LockOpen, contentDescription = null) },
+                                            onClick = {
+                                                showMoreToolsMenu = false
+                                                if (state.securityInspection.hasRestrictions && session?.isProtectedPdf != true) {
+                                                    pdfVm.openOwnerUnlockDialog()
+                                                } else {
+                                                    val orig = session?.originalFile ?: state.currentFile
+                                                    mainVm.openUnlockToolForTarget(
+                                                        displayName = session?.fileName ?: state.fileName.ifBlank { "document.pdf" },
+                                                        filePath = orig?.absolutePath,
+                                                        uriString = session?.sourceUri?.toString(),
+                                                        isActiveSession = true
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
                                     listOf(
                                         PdfWorkspaceTab.FORMS,
                                         PdfWorkspaceTab.TEXT,

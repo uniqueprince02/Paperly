@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Save
@@ -65,6 +66,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -75,9 +77,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -89,6 +93,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -100,16 +105,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.CompressionMode
+import com.example.model.DocType
 import com.example.model.OcrLanguage
 import com.example.model.PdfMetadataInfo
 import com.example.service.FileHelperService
+import com.example.service.FileNamingEngine
+import com.example.service.PdfPermissionConfig
+import com.example.service.PdfSecurityEngine
 import com.example.ui.components.DocumentPageIndicator
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.MessageType
+import com.example.ui.components.SecurePasswordOutlinedField
 import com.example.ui.components.documentPageKeyShortcuts
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.rememberGlassAccessibilityPrefs
@@ -117,7 +127,63 @@ import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.PdfUiState
 import com.example.viewmodel.PdfWorkspaceViewModel
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.roundToInt
+
+@Composable
+fun PdfPermissionRestrictedView(
+    actionName: String,
+    reason: String,
+    onUnlockRestrictions: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp)
+                )
+                Text(
+                    text = "$actionName restricted",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onUnlockRestrictions,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("pdf_remove_restrictions_button")
+                ) {
+                    Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Remove restrictions")
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun PdfPagesTab(
@@ -125,6 +191,14 @@ fun PdfPagesTab(
     pdfVm: PdfWorkspaceViewModel,
     mainVm: MainViewModel
 ) {
+    if (!state.canEdit) {
+        PdfPermissionRestrictedView(
+            actionName = "Page management",
+            reason = "Modifying or reordering pages is restricted by this PDF's owner permissions.",
+            onUnlockRestrictions = { pdfVm.openOwnerUnlockDialog() }
+        )
+        return
+    }
     val settings by mainVm.settings.collectAsStateWithLifecycle()
     val session by mainVm.activeSession.collectAsStateWithLifecycle()
     val isDark = isPaperlyDarkTheme(settings.themeMode)
@@ -544,6 +618,14 @@ fun PdfFormsTab(
     pdfVm: PdfWorkspaceViewModel,
     mainVm: MainViewModel
 ) {
+    if (!state.canEdit && !state.canAnnotate) {
+        PdfPermissionRestrictedView(
+            actionName = "Form editing",
+            reason = "Editing PDF forms is restricted by this document's owner permissions.",
+            onUnlockRestrictions = { pdfVm.openOwnerUnlockDialog() }
+        )
+        return
+    }
     var flatten by remember { mutableStateOf(false) }
 
     if (state.acroFormFields.isEmpty()) {
@@ -627,6 +709,14 @@ fun PdfTextOcrTab(
     mainVm: MainViewModel,
     defaultLanguage: OcrLanguage
 ) {
+    if (!state.canCopy) {
+        PdfPermissionRestrictedView(
+            actionName = "Text extraction & copying",
+            reason = "Copying or extracting text is restricted by this PDF's owner permissions.",
+            onUnlockRestrictions = { pdfVm.openOwnerUnlockDialog() }
+        )
+        return
+    }
     val context = LocalContext.current
     var selectedLang by remember { mutableStateOf(defaultLanguage) }
     var searchInText by remember { mutableStateOf("") }
@@ -951,11 +1041,46 @@ fun PdfProtectTab(
     pdfVm: PdfWorkspaceViewModel,
     mainVm: MainViewModel
 ) {
-    var newPassword by remember { mutableStateOf("") }
+    val openChars = remember { mutableStateListOf<Char>() }
+    val confirmOpenChars = remember { mutableStateListOf<Char>() }
+    var useSeparateOwner by remember { mutableStateOf(false) }
+    val ownerChars = remember { mutableStateListOf<Char>() }
+    val confirmOwnerChars = remember { mutableStateListOf<Char>() }
+
+    var pwdRevision by remember { mutableIntStateOf(0) }
+    var allowPrinting by remember { mutableStateOf(true) }
+    var allowCopying by remember { mutableStateOf(true) }
+    var allowEditing by remember { mutableStateOf(true) }
+    var allowAnnotating by remember { mutableStateOf(true) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    var savedResultFile by remember { mutableStateOf<File?>(null) }
+    var savedResultName by remember { mutableStateOf<String?>(null) }
+
     var title by remember(state.metadata) { mutableStateOf(state.metadata.title) }
     var author by remember(state.metadata) { mutableStateOf(state.metadata.author) }
     var subject by remember(state.metadata) { mutableStateOf(state.metadata.subject) }
     var creator by remember(state.metadata) { mutableStateOf(state.metadata.creator) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            openChars.fill('\u0000'); openChars.clear()
+            confirmOpenChars.fill('\u0000'); confirmOpenChars.clear()
+            ownerChars.fill('\u0000'); ownerChars.clear()
+            confirmOwnerChars.fill('\u0000'); confirmOwnerChars.clear()
+        }
+    }
+
+    val strength = remember(pwdRevision) {
+        PdfSecurityEngine.evaluatePasswordStrength(openChars.toCharArray())
+    }
+    val strengthFraction = (strength.score / 4f).coerceIn(0f, 1f)
+    val strengthColor = when (strength.score) {
+        0, 1 -> Color(0xFFD32F2F)
+        2 -> Color(0xFFF57C00)
+        3 -> Color(0xFF2E7D32)
+        else -> Color(0xFF1B5E20)
+    }
 
     Column(
         modifier = Modifier
@@ -968,66 +1093,270 @@ fun PdfProtectTab(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Encrypt with Password", style = MaterialTheme.typography.titleMedium)
+                    Column {
+                        Text("Protect PDF (AES-256)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Everything stays on your device",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                OutlinedTextField(
-                    value = newPassword,
-                    onValueChange = { newPassword = it },
-                    label = { Text("New document password") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
+
+                SecurePasswordOutlinedField(
+                    chars = openChars,
+                    onCharsChanged = {
+                        pwdRevision++
+                        validationError = null
+                    },
+                    label = "Open password",
+                    testTagPrefix = "pdf_protect_open",
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (pwdRevision > 0 && openChars.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(
+                            progress = { strengthFraction },
+                            color = strengthColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(MaterialTheme.shapes.small)
+                        )
+                        Text(
+                            text = "${strength.label} • ${strength.hint}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = strengthColor
+                        )
+                    }
+                }
+
+                SecurePasswordOutlinedField(
+                    chars = confirmOpenChars,
+                    onCharsChanged = {
+                        pwdRevision++
+                        validationError = null
+                    },
+                    label = "Confirm open password",
+                    testTagPrefix = "pdf_protect_open_confirm",
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Separate permissions (owner) password", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Recommended if you restrict printing, copying, or editing",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = useSeparateOwner,
+                        onCheckedChange = {
+                            useSeparateOwner = it
+                            validationError = null
+                        },
+                        modifier = Modifier.testTag("pdf_protect_separate_owner_switch")
+                    )
+                }
+
+                if (useSeparateOwner) {
+                    SecurePasswordOutlinedField(
+                        chars = ownerChars,
+                        onCharsChanged = { validationError = null },
+                        label = "Owner password",
+                        testTagPrefix = "pdf_protect_owner",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    SecurePasswordOutlinedField(
+                        chars = confirmOwnerChars,
+                        onCharsChanged = { validationError = null },
+                        label = "Confirm owner password",
+                        testTagPrefix = "pdf_protect_owner_confirm",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                HorizontalDivider()
+                Text("Document permissions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                PermissionSwitchRow("Allow printing", allowPrinting, { allowPrinting = it }, "perm_print_switch")
+                PermissionSwitchRow("Allow copying text", allowCopying, { allowCopying = it }, "perm_copy_switch")
+                PermissionSwitchRow("Allow editing pages", allowEditing, { allowEditing = it }, "perm_edit_switch")
+                PermissionSwitchRow("Allow annotating", allowAnnotating, { allowAnnotating = it }, "perm_annotate_switch")
+
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "A forgotten password cannot be recovered.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+
+                validationError?.let { err ->
+                    Text(
+                        text = err,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
                 Button(
                     onClick = {
-                        pdfVm.protectWithPassword(newPassword, mainVm) { encryptedFile ->
-                            mainVm.requestSaveAs(
-                                encryptedFile,
-                                mainVm.reservePaperlyName("pdf").fullFileName,
-                                "application/pdf"
-                            )
+                        when {
+                            openChars.isEmpty() -> validationError = "Enter an open password."
+                            openChars != confirmOpenChars -> validationError = "Open passwords do not match."
+                            useSeparateOwner && ownerChars.isEmpty() -> validationError = "Enter an owner password."
+                            useSeparateOwner && ownerChars != confirmOwnerChars -> validationError = "Owner passwords do not match."
+                            else -> {
+                                validationError = null
+                                val openCopy = openChars.toCharArray()
+                                val ownerCopy = if (useSeparateOwner) ownerChars.toCharArray() else null
+                                pdfVm.protectWithPassword(
+                                    openPassword = openCopy,
+                                    ownerPassword = ownerCopy,
+                                    permissions = PdfPermissionConfig(
+                                        allowPrinting = allowPrinting,
+                                        allowCopying = allowCopying,
+                                        allowEditing = allowEditing,
+                                        allowAnnotating = allowAnnotating
+                                    ),
+                                    mainVm = mainVm
+                                ) { encryptedFile ->
+                                    val baseSource = state.fileName.ifBlank { "document.pdf" }
+                                    val suggestedName = FileNamingEngine.keepBothVariantName(
+                                        originalFileName = baseSource,
+                                        existingFileNames = mainVm.knownExistingFileNames(),
+                                        fallbackExt = "pdf"
+                                    )
+                                    savedResultFile = encryptedFile
+                                    savedResultName = suggestedName
+                                    mainVm.requestSaveCopyKeepingName(
+                                        file = encryptedFile,
+                                        exactFileName = suggestedName,
+                                        mimeType = "application/pdf"
+                                    ) { savedName, _ ->
+                                        savedResultName = savedName
+                                    }
+                                }
+                            }
                         }
                     },
-                    enabled = newPassword.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth()
+                    enabled = openChars.isNotEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("pdf_protect_submit_button")
                 ) {
-                    Text("Encrypt & Save PDF")
+                    Text("Protect & Save PDF")
+                }
+
+                savedResultFile?.let { resultFile ->
+                    val outName = savedResultName ?: resultFile.name
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Protected PDF ready", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "$outName • ${FileHelperService.formatBytes(resultFile.length())} • ${state.pageCount} page(s)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { mainVm.openGeneratedPdfInWorkspace(resultFile, outName) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Open")
+                                }
+                                OutlinedButton(
+                                    onClick = { mainVm.shareFile(resultFile, "pdf", exactFileName = outName) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Share")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Document Metadata", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text("Author") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Subject") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = creator, onValueChange = { creator = it }, label = { Text("Creator") }, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { pdfVm.saveMetadata(clearAll = true, mainVm = mainVm) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Strip All")
-                    }
-                    Button(
-                        onClick = {
-                            pdfVm.updateMetadataFields(PdfMetadataInfo(title, author, subject, creator))
-                            pdfVm.saveMetadata(clearAll = false, mainVm = mainVm)
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Save Metadata")
+        if (state.canEdit) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Document Metadata", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text("Author") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Subject") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = creator, onValueChange = { creator = it }, label = { Text("Creator") }, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { pdfVm.saveMetadata(clearAll = true, mainVm = mainVm) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Strip All")
+                        }
+                        Button(
+                            onClick = {
+                                pdfVm.updateMetadataFields(PdfMetadataInfo(title, author, subject, creator))
+                                pdfVm.saveMetadata(clearAll = false, mainVm = mainVm)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Save Metadata")
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PermissionSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 

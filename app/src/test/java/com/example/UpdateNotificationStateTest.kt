@@ -205,7 +205,7 @@ class UpdateNotificationStateTest {
         """.trimIndent()
         val res = SettingsMigrationEngine.migrateRawSettings(v2Json)
         assertTrue(res.didMigrate)
-        assertEquals(3, res.settings.schemaVersion)
+        assertEquals(SettingsMigrationEngine.CURRENT_SCHEMA_VERSION, res.settings.schemaVersion)
         assertTrue(res.settings.autoCheckUpdatesOnLaunch)
         assertFalse(res.settings.downloadUpdatesOnWifiOnly)
         assertTrue(res.settings.showUpdateBubbleOnHome)

@@ -7,9 +7,12 @@ import android.graphics.Path as AndroidPath
 import android.graphics.Typeface
 import android.net.Uri
 import android.text.TextPaint
+import android.view.View
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,8 +31,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -45,8 +51,11 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,6 +82,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -82,23 +93,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -547,41 +571,241 @@ fun UnsavedChangesDialog(
     )
 }
 
+private val ImmediateBulletMaskTransformation = VisualTransformation { text ->
+    TransformedText(
+        AnnotatedString("\u2022".repeat(text.text.length)),
+        OffsetMapping.Identity
+    )
+}
+
+@Composable
+fun SecurePasswordOutlinedField(
+    chars: MutableList<Char>,
+    onCharsChanged: () -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    onDone: (() -> Unit)? = null,
+    testTagPrefix: String = "pdf_password"
+) {
+    var visible by remember { mutableStateOf(false) }
+    var textRevision by remember { mutableIntStateOf(0) }
+    val hostView = LocalView.current
+
+    DisposableEffect(hostView) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            runCatching { hostView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS }
+        }
+        onDispose { }
+    }
+
+    val currentValue = remember(textRevision) { String(chars.toCharArray()) }
+
+    OutlinedTextField(
+        value = currentValue,
+        onValueChange = { updated ->
+            chars.fill('\u0000')
+            chars.clear()
+            for (c in updated) {
+                chars.add(c)
+            }
+            textRevision++
+            onCharsChanged()
+        },
+        label = { Text(label) },
+        enabled = enabled,
+        isError = isError,
+        singleLine = true,
+        visualTransformation = if (visible) VisualTransformation.None else ImmediateBulletMaskTransformation,
+        keyboardOptions = KeyboardOptions(
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Done
+        ),
+        keyboardActions = KeyboardActions(
+            onDone = { onDone?.invoke() }
+        ),
+        trailingIcon = {
+            IconButton(
+                onClick = { visible = !visible },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("${testTagPrefix}_visibility_toggle")
+            ) {
+                Icon(
+                    imageVector = if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = if (visible) "Hide password" else "Show password"
+                )
+            }
+        },
+        modifier = modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .semantics { contentDescription = label }
+            .testTag("${testTagPrefix}_input")
+    )
+}
+
 @Composable
 fun PdfPasswordDialog(
+    fileName: String = "Protected PDF",
     errorText: String?,
-    onUnlock: (String) -> Unit,
+    cooldownActive: Boolean = false,
+    title: String = "Protected PDF",
+    confirmLabel: String = "Open",
+    isDark: Boolean = false,
+    reduceTransparency: Boolean = false,
+    hideInRecentsAndScreenshots: Boolean = true,
+    onUnlock: (CharArray) -> Unit,
     onCancel: () -> Unit
 ) {
-    var pwd by remember { mutableStateOf("") }
-    AlertDialog(
+    val pwdChars = remember(fileName, title) { mutableStateListOf<Char>() }
+    var lengthSnapshot by remember(fileName, title) { mutableIntStateOf(0) }
+    val focusRequester = remember { FocusRequester() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pwdChars.fill('\u0000')
+            pwdChars.clear()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(errorText) {
+        if (!errorText.isNullOrBlank()) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    val submit = {
+        if (pwdChars.isNotEmpty() && !cooldownActive) {
+            onUnlock(pwdChars.toCharArray())
+        }
+    }
+
+    Dialog(
         onDismissRequest = onCancel,
-        title = { Text("Password-protected PDF") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Enter the document password to unlock and view it locally.")
-                OutlinedTextField(
-                    value = pwd,
-                    onValueChange = { pwd = it },
-                    label = { Text("Password") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (!errorText.isNullOrBlank()) {
-                    Text(errorText, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow, hideInRecentsAndScreenshots) {
+            if (dialogWindow != null) {
+                if (hideInRecentsAndScreenshots) {
+                    dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = { onUnlock(pwd) }, enabled = pwd.isNotBlank()) {
-                Text("Unlock")
+            onDispose {
+                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onCancel) { Text("Cancel") }
         }
-    )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 460.dp)
+                .liquidGlassSurface(
+                    isDark = isDark,
+                    reduceTransparency = reduceTransparency,
+                    cornerRadius = 26.dp,
+                    tintColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.88f else 0.94f),
+                    elevation = 16.dp
+                )
+                .padding(22.dp)
+                .testTag("pdf_password_dialog"),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = fileName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            SecurePasswordOutlinedField(
+                chars = pwdChars,
+                onCharsChanged = { lengthSnapshot = pwdChars.size },
+                label = "Password",
+                focusRequester = focusRequester,
+                isError = !errorText.isNullOrBlank(),
+                enabled = !cooldownActive,
+                onDone = submit,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (!errorText.isNullOrBlank()) {
+                Text(
+                    text = if (cooldownActive) "$errorText — please wait a second" else errorText,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.testTag("pdf_password_error")
+                )
+            }
+
+            Text(
+                text = "The password stays on your device",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("pdf_password_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = submit,
+                    enabled = lengthSnapshot > 0 && !cooldownActive,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("pdf_password_open_button")
+                ) {
+                    Text(if (cooldownActive) "Wait..." else confirmLabel)
+                }
+            }
+        }
+    }
 }
 
 @Composable

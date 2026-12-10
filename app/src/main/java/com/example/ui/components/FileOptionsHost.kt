@@ -33,12 +33,16 @@ data class FileOptionsTarget(
     val displayName: String,
     val docType: DocType,
     val filePath: String? = null,
+    val inspectionFilePath: String? = null,
     val uriString: String? = null,
     val sizeBytes: Long = 0L,
     val lastModifiedMs: Long = 0L,
     val deviceDoc: DeviceDocumentItem? = null,
     val recentItem: RecentFileItem? = null,
-    val isActiveSession: Boolean = false
+    val isActiveSession: Boolean = false,
+    val isPasswordProtected: Boolean = false,
+    val hasRestrictions: Boolean = false,
+    val supportsPrint: Boolean? = null
 )
 
 private data class ConversionSheetRequest(
@@ -82,6 +86,7 @@ fun FileOptionsHost(
     var showCastSheet by remember { mutableStateOf(false) }
     var castItemNoun by remember { mutableStateOf("Page") }
     val castStatus by TvCastManager.status.collectAsStateWithLifecycle()
+    val docPageCounts by mainVm.docPageCounts.collectAsStateWithLifecycle()
 
     LaunchedEffect(infoTarget) {
         val current = infoTarget
@@ -95,7 +100,7 @@ fun FileOptionsHost(
             context = context,
             displayName = current.displayName,
             docType = current.docType,
-            filePath = current.filePath,
+            filePath = current.inspectionFilePath ?: current.filePath,
             uriString = current.uriString,
             sizeBytesHint = current.sizeBytes,
             modifiedMsHint = current.lastModifiedMs
@@ -109,8 +114,18 @@ fun FileOptionsHost(
         val isStarred = docIdForStar != null && docIdForStar in favoriteDocIds
         val canDelete = target.deviceDoc != null || (!target.filePath.isNullOrBlank() && File(target.filePath).exists())
         val canRename = !target.filePath.isNullOrBlank() || !target.uriString.isNullOrBlank() || target.isActiveSession
-        val supportsPrint = remember(context) { FileActionsService.isPrintSupported(context) }
+        val baseSupportsPrint = remember(context) { FileActionsService.isPrintSupported(context) }
+        val supportsPrint = baseSupportsPrint && (target.supportsPrint ?: true)
         val supportsPin = remember(context) { FileActionsService.isPinShortcutSupported(context) }
+        val pageCountKey = when {
+            target.deviceDoc != null -> target.deviceDoc.id
+            target.recentItem != null -> MainViewModel.recentPageCountKey(target.recentItem)
+            else -> null
+        }
+        val pageState = pageCountKey?.let { docPageCounts[it] }
+        val effectiveLocked = target.isPasswordProtected || (pageState?.isLocked == true) || (pageState?.isEncrypted == true)
+        val effectiveRestricted = target.hasRestrictions || (pageState?.isEncrypted == true && pageState?.isLocked == false)
+        val includeSecurityActions = target.docType == DocType.PDF
 
         val fullPathDisplay = target.filePath?.takeIf { it.isNotBlank() }
             ?: target.uriString?.takeIf { it.isNotBlank() }
@@ -180,6 +195,9 @@ fun FileOptionsHost(
             supportsPrint = supportsPrint,
             supportsPinShortcut = supportsPin,
             showOpenPaperlyHome = showOpenPaperlyHome && target.isActiveSession,
+            isPasswordProtected = effectiveLocked,
+            hasRestrictions = effectiveRestricted,
+            includeSecurityActions = includeSecurityActions,
             isDark = isDark,
             reduceTransparency = reduceTransparency,
             reduceMotion = reduceMotion,
@@ -197,6 +215,26 @@ fun FileOptionsHost(
                     FileOptionAction.MANAGE_PAGES -> openTarget("PAGES", false)
                     FileOptionAction.OPEN_SLIDES -> openTarget(null, false)
                     FileOptionAction.COMPRESS -> openTarget(if (target.docType == DocType.PDF) "COMPRESS" else null, false)
+                    FileOptionAction.UNLOCK_PDF -> {
+                        mainVm.openUnlockToolForTarget(
+                            displayName = target.displayName,
+                            filePath = target.inspectionFilePath ?: target.filePath,
+                            uriString = target.uriString,
+                            isActiveSession = target.isActiveSession
+                        )
+                    }
+                    FileOptionAction.PROTECT_PDF -> {
+                        if (target.isActiveSession && onActivePdfTabRequest != null) {
+                            onActivePdfTabRequest(PdfWorkspaceTab.PROTECT)
+                        } else {
+                            mainVm.openProtectToolForTarget(
+                                displayName = target.displayName,
+                                filePath = target.inspectionFilePath ?: target.filePath,
+                                uriString = target.uriString,
+                                isActiveSession = target.isActiveSession
+                            )
+                        }
+                    }
                     FileOptionAction.PDF_TO_WORD -> {
                         mainVm.prepareFileForAction(target.filePath, target.uriString, target.displayName) { file ->
                             conversionRequest = ConversionSheetRequest(

@@ -168,4 +168,34 @@ object FileNamingEngine {
             baseCheck
         }
     }
+
+    /**
+     * Generates a non-clashing "Keep both" copy filename preserving the original base name,
+     * e.g., "report.pdf" -> "report (1).pdf", or "report (2).pdf" if (1) already exists.
+     */
+    fun keepBothVariantName(
+        originalFileName: String,
+        existingFileNames: Iterable<String> = emptyList(),
+        fallbackExt: String = "pdf"
+    ): String {
+        val trimmed = originalFileName.trim().ifBlank { "document.$fallbackExt" }
+        val dot = trimmed.lastIndexOf('.')
+        val rawBase = if (dot > 0) trimmed.substring(0, dot) else trimmed
+        val ext = (if (dot > 0 && dot < trimmed.lastIndex) trimmed.substring(dot + 1) else fallbackExt)
+            .trim()
+            .trimStart('.')
+            .ifBlank { fallbackExt }
+        val cleanBase = rawBase.trim().ifBlank { "document" }
+        val existingLower = existingFileNames.map { it.trim().lowercase() }.toSet()
+
+        var index = 1
+        while (index < 10_000) {
+            val candidate = "$cleanBase ($index).$ext"
+            if (candidate.lowercase() !in existingLower) {
+                return candidate
+            }
+            index++
+        }
+        return "$cleanBase (${System.currentTimeMillis()}).$ext"
+    }
 }

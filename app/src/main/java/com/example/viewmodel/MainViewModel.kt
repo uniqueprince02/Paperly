@@ -100,7 +100,15 @@ data class PendingExport(
     val file: File,
     val suggestedName: String,
     val mimeType: String,
-    val usedNumber: Int = 0
+    val usedNumber: Int = 0,
+    val onSaved: ((displayName: String, uriString: String?) -> Unit)? = null
+)
+
+data class SecurityToolTarget(
+    val displayName: String,
+    val filePath: String? = null,
+    val uriString: String? = null,
+    val isActiveSession: Boolean = false
 )
 
 data class RenameTargetInfo(
@@ -383,6 +391,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingComposerImages = MutableStateFlow<List<Pair<String, File>>>(emptyList())
     val pendingComposerImages: StateFlow<List<Pair<String, File>>> = _pendingComposerImages.asStateFlow()
 
+    private val _isViewingProtectedPdf = MutableStateFlow(false)
+    val isViewingProtectedPdf: StateFlow<Boolean> = _isViewingProtectedPdf.asStateFlow()
+
+    private val _pendingSecurityToolTarget = MutableStateFlow<SecurityToolTarget?>(null)
+    val pendingSecurityToolTarget: StateFlow<SecurityToolTarget?> = _pendingSecurityToolTarget.asStateFlow()
+
     private var activeJob: Job? = null
     private var pageCountJob: Job? = null
 
@@ -415,6 +429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                fileHelper.cleanupDecryptedTempFiles(maxAgeMs = 0L)
                 fileHelper.cleanupWorkspaceCache(FileHelperService.DEFAULT_WORKSPACE_CACHE_MAX_AGE_MS)
             }
         }
@@ -1076,12 +1091,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val closing = _activeSession.value
         val previous = sessionHistory.removeLastOrNull()
         _activeSession.value = previous
-        if (closing != null && closing.isExternalTempCopy) {
+        _isViewingProtectedPdf.value = previous?.isProtectedPdf == true
+        if (closing != null) {
             val stillUsed = (previous?.workingFile?.absolutePath == closing.workingFile.absolutePath) ||
                 sessionHistory.any { it.workingFile.absolutePath == closing.workingFile.absolutePath }
             if (!stillUsed) {
                 viewModelScope.launch(Dispatchers.IO) {
-                    fileHelper.cleanupExternalWorkspaceFile(closing.workingFile)
+                    if (closing.isExternalTempCopy) {
+                        fileHelper.cleanupExternalWorkspaceFile(closing.workingFile)
+                    }
+                    fileHelper.cleanupDecryptedTempFile(closing.workingFile)
                 }
             }
         }
@@ -1094,13 +1113,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _openedExternally.value = false
         _coldStartRoute.value = null
         _isResolvingColdIntent.value = false
+        _isViewingProtectedPdf.value = false
         _activeSession.value = null
         viewModelScope.launch(Dispatchers.IO) {
-            if (closing != null && closing.isExternalTempCopy) {
-                fileHelper.cleanupExternalWorkspaceFile(closing.workingFile)
+            if (closing != null) {
+                if (closing.isExternalTempCopy) {
+                    fileHelper.cleanupExternalWorkspaceFile(closing.workingFile)
+                }
+                fileHelper.cleanupDecryptedTempFile(closing.workingFile)
             }
-            historyCopy.filter { it.isExternalTempCopy }.forEach {
-                fileHelper.cleanupExternalWorkspaceFile(it.workingFile)
+            historyCopy.forEach {
+                if (it.isExternalTempCopy) {
+                    fileHelper.cleanupExternalWorkspaceFile(it.workingFile)
+                }
+                fileHelper.cleanupDecryptedTempFile(it.workingFile)
             }
         }
     }
@@ -1113,14 +1139,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val oldHistory = sessionHistory.toList()
             sessionHistory.clear()
             viewModelScope.launch(Dispatchers.IO) {
-                if (current != null && current.isExternalTempCopy &&
-                    current.workingFile.absolutePath != newSession.workingFile.absolutePath
-                ) {
-                    fileHelper.cleanupExternalWorkspaceFile(current.workingFile)
+                if (current != null && current.workingFile.absolutePath != newSession.workingFile.absolutePath) {
+                    if (current.isExternalTempCopy) {
+                        fileHelper.cleanupExternalWorkspaceFile(current.workingFile)
+                    }
+                    fileHelper.cleanupDecryptedTempFile(current.workingFile)
                 }
-                oldHistory.filter {
-                    it.isExternalTempCopy && it.workingFile.absolutePath != newSession.workingFile.absolutePath
-                }.forEach { fileHelper.cleanupExternalWorkspaceFile(it.workingFile) }
+                oldHistory.forEach {
+                    if (it.workingFile.absolutePath != newSession.workingFile.absolutePath) {
+                        if (it.isExternalTempCopy) {
+                            fileHelper.cleanupExternalWorkspaceFile(it.workingFile)
+                        }
+                        fileHelper.cleanupDecryptedTempFile(it.workingFile)
+                    }
+                }
             }
         }
         _activeSession.value = newSession
@@ -1638,11 +1670,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun updateActiveSessionUnlockedTemp(newFile: File, stillProtected: Boolean = true) {
+        val current = _activeSession.value ?: return
+        val prevWorking = current.workingFile
+        _activeSession.value = current.copy(
+            workingFile = newFile,
+            sizeBytes = newFile.length(),
+            isDirty = false,
+            isProtectedPdf = stillProtected
+        )
+        _isViewingProtectedPdf.value = stillProtected
+        if (prevWorking.absolutePath != newFile.absolutePath) {
+            viewModelScope.launch(Dispatchers.IO) {
+                fileHelper.cleanupDecryptedTempFile(prevWorking)
+            }
+        }
+    }
+
+    fun setViewingProtectedPdf(protected: Boolean) {
+        _isViewingProtectedPdf.value = protected
+    }
+
+    fun openUnlockToolForTarget(
+        displayName: String,
+        filePath: String?,
+        uriString: String?,
+        isActiveSession: Boolean = false
+    ) {
+        _pendingSecurityToolTarget.value = SecurityToolTarget(
+            displayName = displayName,
+            filePath = filePath,
+            uriString = uriString,
+            isActiveSession = isActiveSession
+        )
+        _navEvents.trySend(MainNavEvent.OpenTools("UNLOCK_PDF"))
+    }
+
+    fun openProtectToolForTarget(
+        displayName: String,
+        filePath: String?,
+        uriString: String?,
+        isActiveSession: Boolean = false
+    ) {
+        _pendingSecurityToolTarget.value = SecurityToolTarget(
+            displayName = displayName,
+            filePath = filePath,
+            uriString = uriString,
+            isActiveSession = isActiveSession
+        )
+        _navEvents.trySend(MainNavEvent.OpenTools("PROTECT_PDF"))
+    }
+
+    fun consumeSecurityToolTarget(): SecurityToolTarget? {
+        val current = _pendingSecurityToolTarget.value
+        _pendingSecurityToolTarget.value = null
+        return current
+    }
+
     fun markSessionSaved() {
         _activeSession.value = _activeSession.value?.copy(isDirty = false)
     }
 
     private fun currentEffectiveCounter(): Int = maxOf(fileSaveCounter.value, highestCommittedCounterInSession)
+
+    fun knownExistingFileNames(): List<String> = collectKnownFileNames()
 
     private fun collectKnownFileNames(): List<String> = buildList {
         _activeSession.value?.fileName?.let { add(it) }
@@ -1733,14 +1824,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun requestSaveCopyKeepingName(file: File, exactFileName: String, mimeType: String) {
+    fun requestSaveCopyKeepingName(
+        file: File,
+        exactFileName: String,
+        mimeType: String,
+        onSaved: ((displayName: String, uriString: String?) -> Unit)? = null
+    ) {
         val resolvedName = FileHelperService.resolveShareDisplayName(exactFileName, file)
         if (settings.value.askFileNameBeforeSaving) {
             _pendingSaveSheet.value = PendingExport(
                 file = file,
                 suggestedName = resolvedName,
                 mimeType = mimeType,
-                usedNumber = 0
+                usedNumber = 0,
+                onSaved = onSaved
             )
         } else {
             viewModelScope.launch {
@@ -1763,6 +1860,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     markSessionSaved()
                     refreshStorageAndScan()
+                    onSaved?.invoke(result.displayName, result.uriString)
                     showToastWithRename(
                         msg = "Saved ${result.displayName}",
                         renameTarget = RenameTargetInfo(
@@ -1811,6 +1909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 markSessionSaved()
                 refreshStorageAndScan()
             }.onSuccess {
+                pending.onSaved?.invoke(pending.suggestedName, targetUri.toString())
                 showToastWithRename(
                     msg = "Saved ${pending.suggestedName}",
                     renameTarget = RenameTargetInfo(
@@ -1911,6 +2010,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         fileHelper.cleanupShareStaging(maxAgeMs = 0L)
+        fileHelper.cleanupDecryptedTempFiles(maxAgeMs = 0L)
     }
 
     fun renameDocument(target: RenameTargetInfo, newFullFileName: String) {
@@ -2479,6 +2579,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShowUpdateBubbleOnHome(enabled: Boolean) = viewModelScope.launch {
         prefsRepo.updateSettings { it.copy(showUpdateBubbleOnHome = enabled) }
+    }
+
+    fun setHideProtectedPdfsInRecentsAndScreenshots(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(hideProtectedPdfsInRecentsAndScreenshots = enabled) }
     }
 
     fun markWhatsNewSeen() = viewModelScope.launch {
