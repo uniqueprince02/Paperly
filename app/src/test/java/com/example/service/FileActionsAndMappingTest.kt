@@ -87,7 +87,7 @@ class FileActionsAndMappingTest {
             supportsPrint = false,
             supportsPinShortcut = false
         )
-        assertEquals(listOf("Open Slides", "Convert to PDF"), pptxSpec.group1.map { it.label })
+        assertEquals(listOf("Edit Slides", "Open Slides", "Convert to PDF"), pptxSpec.group1.map { it.label })
         val renameRow = pptxSpec.group2.first { it.action == FileOptionAction.RENAME }
         val printRow = pptxSpec.group2.first { it.action == FileOptionAction.PRINT }
         val pinRow = pptxSpec.group2.first { it.action == FileOptionAction.ADD_TO_HOME_SCREEN }

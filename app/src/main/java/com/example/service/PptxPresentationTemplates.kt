@@ -1,0 +1,666 @@
+package com.example.service
+
+import android.content.Context
+import android.graphics.Color
+import com.example.model.PptxSlide
+import com.example.model.PresentationDocument
+import com.example.model.PresentationThemeSpec
+import com.example.model.PresentationThemes
+import com.example.model.SlideBulletKind
+import com.example.model.SlideFill
+import com.example.model.SlideLayoutType
+import com.example.model.SlideParagraph
+import com.example.model.SlidePathCmd
+import com.example.model.SlideShapeKind
+import com.example.model.SlideStroke
+import com.example.model.SlideTableCell
+import com.example.model.SlideTextAlign
+import com.example.model.SlideTextBody
+import com.example.model.SlideTextRun
+import com.example.model.SlideVerticalAlign
+import com.example.model.SlideVisualElement
+import java.io.File
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Generates editable PowerPoint slide layouts, applies themes, handles vector ink strokes,
+ * summarizes slide text, and persists crash-recovery drafts locally.
+ */
+object PptxPresentationTemplates {
+
+    fun createSlideFromLayout(
+        index: Int,
+        layoutType: SlideLayoutType,
+        theme: PresentationThemeSpec = PresentationThemes.DEFAULT,
+        slideWidthPt: Float = 960f,
+        slideHeightPt: Float = 540f,
+        seedTitle: String? = null
+    ): PptxSlide {
+        val elements = mutableListOf<SlideVisualElement>()
+        val accentHex = theme.primaryColorArgb
+        val subtleCardFill = blendArgb(theme.backgroundColorArgb, theme.primaryColorArgb, 0.06f)
+        val borderColor = blendArgb(theme.backgroundColorArgb, theme.bodyColorArgb, 0.25f)
+
+        fun textPlaceholder(
+            x: Float,
+            y: Float,
+            w: Float,
+            h: Float,
+            text: String,
+            fontSizePt: Float,
+            colorArgb: Int,
+            bold: Boolean = false,
+            italic: Boolean = false,
+            align: SlideTextAlign = SlideTextAlign.LEFT,
+            vAlign: SlideVerticalAlign = SlideVerticalAlign.TOP,
+            fontFamily: String = theme.bodyFontFamily,
+            bulletKind: SlideBulletKind = SlideBulletKind.NONE,
+            phType: String? = null,
+            fill: SlideFill? = null,
+            stroke: SlideStroke? = null
+        ): SlideVisualElement.ShapeElement {
+            val lines = text.split('\n').ifEmpty { listOf("") }
+            val paragraphs = lines.mapIndexed { idx, line ->
+                SlideParagraph(
+                    runs = listOf(
+                        SlideTextRun(
+                            text = line,
+                            fontSizePt = fontSizePt,
+                            colorArgb = colorArgb,
+                            bold = bold,
+                            italic = italic,
+                            fontFamily = fontFamily
+                        )
+                    ),
+                    align = align,
+                    bullet = if (bulletKind == SlideBulletKind.BULLET) "•" else null,
+                    bulletKind = bulletKind,
+                    bulletNumberStart = idx + 1,
+                    spaceAfterPt = 6f,
+                    lineSpacingMult = 1.2f
+                )
+            }
+            return SlideVisualElement.ShapeElement(
+                id = UUID.randomUUID().toString(),
+                xFrac = x,
+                yFrac = y,
+                wFrac = w,
+                hFrac = h,
+                placeholderType = phType,
+                kind = SlideShapeKind.RECTANGLE,
+                fill = fill,
+                stroke = stroke,
+                textBody = SlideTextBody(
+                    paragraphs = paragraphs,
+                    verticalAlign = vAlign,
+                    marginLeftPt = 10f,
+                    marginTopPt = 8f,
+                    marginRightPt = 10f,
+                    marginBottomPt = 8f
+                )
+            )
+        }
+
+        when (layoutType) {
+            SlideLayoutType.TITLE_SLIDE -> {
+                // Top accent ribbon
+                elements += SlideVisualElement.ShapeElement(
+                    xFrac = 0.08f, yFrac = 0.28f, wFrac = 0.14f, hFrac = 0.015f,
+                    kind = SlideShapeKind.ROUND_RECT,
+                    fill = SlideFill.Solid(accentHex)
+                )
+                elements += textPlaceholder(
+                    x = 0.08f, y = 0.32f, w = 0.84f, h = 0.24f,
+                    text = seedTitle ?: "Presentation Title",
+                    fontSizePt = 40f,
+                    colorArgb = theme.titleColorArgb,
+                    bold = true,
+                    align = SlideTextAlign.LEFT,
+                    vAlign = SlideVerticalAlign.BOTTOM,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "ctrTitle"
+                )
+                elements += textPlaceholder(
+                    x = 0.08f, y = 0.58f, w = 0.78f, h = 0.14f,
+                    text = "Tap twice to add subtitle or presenter name",
+                    fontSizePt = 20f,
+                    colorArgb = blendArgb(theme.bodyColorArgb, theme.backgroundColorArgb, 0.2f),
+                    align = SlideTextAlign.LEFT,
+                    vAlign = SlideVerticalAlign.TOP,
+                    phType = "subTitle"
+                )
+            }
+
+            SlideLayoutType.TITLE_AND_CONTENT -> {
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.06f, w = 0.88f, h = 0.14f,
+                    text = seedTitle ?: "Slide Title",
+                    fontSizePt = 28f,
+                    colorArgb = theme.titleColorArgb,
+                    bold = true,
+                    vAlign = SlideVerticalAlign.MIDDLE,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.23f, w = 0.88f, h = 0.68f,
+                    text = "Add main point here\nAdd supporting details\nDouble-tap any text box to edit",
+                    fontSizePt = 18f,
+                    colorArgb = theme.bodyColorArgb,
+                    bulletKind = SlideBulletKind.BULLET,
+                    phType = "body"
+                )
+            }
+
+            SlideLayoutType.SECTION_HEADER -> {
+                elements += SlideVisualElement.ShapeElement(
+                    xFrac = 0f, yFrac = 0f, wFrac = 1f, hFrac = 0.58f,
+                    kind = SlideShapeKind.RECTANGLE,
+                    fill = SlideFill.Solid(accentHex)
+                )
+                elements += textPlaceholder(
+                    x = 0.08f, y = 0.22f, w = 0.84f, h = 0.26f,
+                    text = seedTitle ?: "Section Title",
+                    fontSizePt = 36f,
+                    colorArgb = Color.WHITE,
+                    bold = true,
+                    vAlign = SlideVerticalAlign.BOTTOM,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+                elements += textPlaceholder(
+                    x = 0.08f, y = 0.63f, w = 0.80f, h = 0.18f,
+                    text = "Section overview or key takeaway",
+                    fontSizePt = 19f,
+                    colorArgb = theme.bodyColorArgb,
+                    phType = "body"
+                )
+            }
+
+            SlideLayoutType.TWO_CONTENT -> {
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.06f, w = 0.88f, h = 0.13f,
+                    text = seedTitle ?: "Two Column Layout",
+                    fontSizePt = 28f,
+                    colorArgb = theme.titleColorArgb,
+                    bold = true,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.22f, w = 0.42f, h = 0.69f,
+                    text = "Left column content\nKey metric or bullet\nSupporting point",
+                    fontSizePt = 17f,
+                    colorArgb = theme.bodyColorArgb,
+                    bulletKind = SlideBulletKind.BULLET,
+                    phType = "body",
+                    fill = SlideFill.Solid(subtleCardFill),
+                    stroke = SlideStroke(borderColor, 0.75f)
+                )
+                elements += textPlaceholder(
+                    x = 0.52f, y = 0.22f, w = 0.42f, h = 0.69f,
+                    text = "Right column content\nKey metric or bullet\nSupporting point",
+                    fontSizePt = 17f,
+                    colorArgb = theme.bodyColorArgb,
+                    bulletKind = SlideBulletKind.BULLET,
+                    phType = "body",
+                    fill = SlideFill.Solid(subtleCardFill),
+                    stroke = SlideStroke(borderColor, 0.75f)
+                )
+            }
+
+            SlideLayoutType.COMPARISON -> {
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.06f, w = 0.88f, h = 0.12f,
+                    text = seedTitle ?: "Comparison",
+                    fontSizePt = 28f,
+                    colorArgb = theme.titleColorArgb,
+                    bold = true,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.21f, w = 0.42f, h = 0.10f,
+                    text = "Option A",
+                    fontSizePt = 18f,
+                    colorArgb = Color.WHITE,
+                    bold = true,
+                    align = SlideTextAlign.CENTER,
+                    vAlign = SlideVerticalAlign.MIDDLE,
+                    fill = SlideFill.Solid(theme.primaryColorArgb)
+                )
+                elements += textPlaceholder(
+                    x = 0.52f, y = 0.21f, w = 0.42f, h = 0.10f,
+                    text = "Option B",
+                    fontSizePt = 18f,
+                    colorArgb = Color.WHITE,
+                    bold = true,
+                    align = SlideTextAlign.CENTER,
+                    vAlign = SlideVerticalAlign.MIDDLE,
+                    fill = SlideFill.Solid(theme.accentColorArgb)
+                )
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.33f, w = 0.42f, h = 0.58f,
+                    text = "Advantage one\nAdvantage two\nCost & timeline",
+                    fontSizePt = 16f,
+                    colorArgb = theme.bodyColorArgb,
+                    bulletKind = SlideBulletKind.BULLET,
+                    fill = SlideFill.Solid(subtleCardFill),
+                    stroke = SlideStroke(borderColor, 0.75f)
+                )
+                elements += textPlaceholder(
+                    x = 0.52f, y = 0.33f, w = 0.42f, h = 0.58f,
+                    text = "Advantage one\nAdvantage two\nCost & timeline",
+                    fontSizePt = 16f,
+                    colorArgb = theme.bodyColorArgb,
+                    bulletKind = SlideBulletKind.BULLET,
+                    fill = SlideFill.Solid(subtleCardFill),
+                    stroke = SlideStroke(borderColor, 0.75f)
+                )
+            }
+
+            SlideLayoutType.TITLE_ONLY -> {
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.06f, w = 0.88f, h = 0.14f,
+                    text = seedTitle ?: "Slide Title",
+                    fontSizePt = 28f,
+                    colorArgb = theme.titleColorArgb,
+                    bold = true,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+            }
+
+            SlideLayoutType.BLANK -> Unit
+
+            SlideLayoutType.CONTENT_WITH_CAPTION -> {
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.10f, w = 0.30f, h = 0.16f,
+                    text = seedTitle ?: "Key Topic",
+                    fontSizePt = 24f,
+                    colorArgb = theme.titleColorArgb,
+                    bold = true,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.28f, w = 0.30f, h = 0.58f,
+                    text = "Describe the visual or dataset shown on the right.",
+                    fontSizePt = 16f,
+                    colorArgb = theme.bodyColorArgb,
+                    phType = "body"
+                )
+                elements += textPlaceholder(
+                    x = 0.40f, y = 0.10f, w = 0.54f, h = 0.80f,
+                    text = "Content Area\nAdd bullets, chart box, or table",
+                    fontSizePt = 18f,
+                    colorArgb = theme.bodyColorArgb,
+                    align = SlideTextAlign.CENTER,
+                    vAlign = SlideVerticalAlign.MIDDLE,
+                    fill = SlideFill.Solid(subtleCardFill),
+                    stroke = SlideStroke(borderColor, 1f, dashed = true)
+                )
+            }
+
+            SlideLayoutType.PICTURE_WITH_CAPTION -> {
+                elements += SlideVisualElement.ShapeElement(
+                    xFrac = 0.06f, yFrac = 0.10f, wFrac = 0.56f, hFrac = 0.78f,
+                    kind = SlideShapeKind.ROUND_RECT,
+                    fill = SlideFill.Solid(subtleCardFill),
+                    stroke = SlideStroke(theme.primaryColorArgb, 1.25f, dashed = true),
+                    textBody = SlideTextBody(
+                        paragraphs = listOf(
+                            SlideParagraph(
+                                runs = listOf(
+                                    SlideTextRun(
+                                        text = "Use Insert > Picture to place an image here",
+                                        fontSizePt = 16f,
+                                        colorArgb = theme.primaryColorArgb,
+                                        bold = true
+                                    )
+                                ),
+                                align = SlideTextAlign.CENTER
+                            )
+                        ),
+                        verticalAlign = SlideVerticalAlign.MIDDLE
+                    )
+                )
+                elements += textPlaceholder(
+                    x = 0.65f, y = 0.14f, w = 0.29f, h = 0.18f,
+                    text = seedTitle ?: "Featured Visual",
+                    fontSizePt = 22f,
+                    colorArgb = theme.titleColorArgb,
+                    bold = true,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+                elements += textPlaceholder(
+                    x = 0.65f, y = 0.35f, w = 0.29f, h = 0.50f,
+                    text = "Add image caption, source, or key takeaway here.",
+                    fontSizePt = 15f,
+                    colorArgb = theme.bodyColorArgb,
+                    phType = "body"
+                )
+            }
+
+            SlideLayoutType.VERTICAL_TITLE_AND_TEXT -> {
+                elements += SlideVisualElement.ShapeElement(
+                    xFrac = 0.04f, yFrac = 0.08f, wFrac = 0.24f, hFrac = 0.84f,
+                    kind = SlideShapeKind.ROUND_RECT,
+                    fill = SlideFill.Solid(theme.primaryColorArgb),
+                    textBody = SlideTextBody(
+                        paragraphs = listOf(
+                            SlideParagraph(
+                                runs = listOf(
+                                    SlideTextRun(
+                                        text = seedTitle ?: "Vertical Topic",
+                                        fontSizePt = 24f,
+                                        colorArgb = Color.WHITE,
+                                        bold = true,
+                                        fontFamily = theme.titleFontFamily
+                                    )
+                                ),
+                                align = SlideTextAlign.CENTER
+                            )
+                        ),
+                        verticalAlign = SlideVerticalAlign.MIDDLE
+                    )
+                )
+                elements += textPlaceholder(
+                    x = 0.32f, y = 0.10f, w = 0.62f, h = 0.80f,
+                    text = "Point one details\nPoint two details\nPoint three details",
+                    fontSizePt = 18f,
+                    colorArgb = theme.bodyColorArgb,
+                    bulletKind = SlideBulletKind.NUMBERED,
+                    phType = "body"
+                )
+            }
+
+            SlideLayoutType.VERTICAL_TITLE_AND_CONTENT -> {
+                elements += SlideVisualElement.ShapeElement(
+                    xFrac = 0f, yFrac = 0f, wFrac = 1f, hFrac = 0.24f,
+                    kind = SlideShapeKind.RECTANGLE,
+                    fill = SlideFill.Solid(subtleCardFill)
+                )
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.04f, w = 0.88f, h = 0.16f,
+                    text = seedTitle ?: "Executive Summary",
+                    fontSizePt = 28f,
+                    colorArgb = theme.primaryColorArgb,
+                    bold = true,
+                    vAlign = SlideVerticalAlign.MIDDLE,
+                    fontFamily = theme.titleFontFamily,
+                    phType = "title"
+                )
+                elements += textPlaceholder(
+                    x = 0.06f, y = 0.30f, w = 0.88f, h = 0.60f,
+                    text = "Summary highlight one\nSummary highlight two\nAction item & owner",
+                    fontSizePt = 18f,
+                    colorArgb = theme.bodyColorArgb,
+                    bulletKind = SlideBulletKind.BULLET,
+                    phType = "body"
+                )
+            }
+        }
+
+        val slide = PptxSlide(
+            index = index,
+            title = "",
+            bodyLines = emptyList(),
+            notes = "",
+            slideWidthPt = slideWidthPt,
+            slideHeightPt = slideHeightPt,
+            background = SlideFill.Solid(theme.backgroundColorArgb),
+            elements = elements,
+            layoutType = layoutType
+        )
+        return recomputeSlideSummary(slide)
+    }
+
+    fun applyThemeToSlide(slide: PptxSlide, theme: PresentationThemeSpec): PptxSlide {
+        val updatedElements = slide.elements.map { el ->
+            when (el) {
+                is SlideVisualElement.ShapeElement -> {
+                    val isTitlePh = el.placeholderType == "title" || el.placeholderType == "ctrTitle"
+                    val isBodyPh = el.placeholderType == "body" || el.placeholderType == "subTitle"
+                    val updatedText = el.textBody?.let { tb ->
+                        tb.copy(
+                            paragraphs = tb.paragraphs.map { p ->
+                                p.copy(
+                                    runs = p.runs.map { r ->
+                                        r.copy(
+                                            colorArgb = when {
+                                                isTitlePh -> theme.titleColorArgb
+                                                isBodyPh -> theme.bodyColorArgb
+                                                else -> r.colorArgb
+                                            },
+                                            fontFamily = if (isTitlePh) theme.titleFontFamily else if (isBodyPh) theme.bodyFontFamily else r.fontFamily
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    el.copy(textBody = updatedText)
+                }
+                else -> el
+            }
+        }
+        return recomputeSlideSummary(
+            slide.copy(
+                background = SlideFill.Solid(theme.backgroundColorArgb),
+                elements = updatedElements
+            )
+        )
+    }
+
+    fun applyThemeToDocument(doc: PresentationDocument, theme: PresentationThemeSpec): PresentationDocument {
+        val updatedSlides = doc.slides.map { applyThemeToSlide(it, theme) }
+        return doc.copy(
+            slides = updatedSlides,
+            theme = theme,
+            dirtySlideIds = doc.dirtySlideIds + updatedSlides.map { it.id },
+            structureModified = true
+        )
+    }
+
+    fun updateSlideSize(doc: PresentationDocument, newWidthPt: Float, newHeightPt: Float): PresentationDocument {
+        val updatedSlides = doc.slides.map {
+            it.copy(slideWidthPt = newWidthPt, slideHeightPt = newHeightPt)
+        }
+        return doc.copy(
+            slides = updatedSlides,
+            slideWidthPt = newWidthPt,
+            slideHeightPt = newHeightPt,
+            dirtySlideIds = doc.dirtySlideIds + updatedSlides.map { it.id },
+            structureModified = true
+        )
+    }
+
+    fun createDefaultTable(rows: Int, cols: Int, theme: PresentationThemeSpec): SlideVisualElement.TableElement {
+        val rCount = rows.coerceIn(1, 10)
+        val cCount = cols.coerceIn(1, 10)
+        val headerBg = theme.primaryColorArgb
+        val evenBg = blendArgb(theme.backgroundColorArgb, theme.primaryColorArgb, 0.08f)
+        val oddBg = theme.backgroundColorArgb
+        val borderArgb = blendArgb(theme.backgroundColorArgb, theme.bodyColorArgb, 0.30f)
+
+        val tableRows = List(rCount) { r ->
+            List(cCount) { c ->
+                val isHeader = r == 0
+                val label = if (isHeader) "Column ${c + 1}" else ""
+                SlideTableCell(
+                    paragraphs = listOf(
+                        SlideParagraph(
+                            runs = listOf(
+                                SlideTextRun(
+                                    text = label,
+                                    fontSizePt = if (isHeader) 14f else 13f,
+                                    colorArgb = if (isHeader) Color.WHITE else theme.bodyColorArgb,
+                                    bold = isHeader,
+                                    fontFamily = theme.bodyFontFamily
+                                )
+                            ),
+                            align = if (isHeader) SlideTextAlign.CENTER else SlideTextAlign.LEFT
+                        )
+                    ),
+                    fillColorArgb = when {
+                        isHeader -> headerBg
+                        r % 2 == 1 -> evenBg
+                        else -> oddBg
+                    },
+                    borderColorArgb = borderArgb,
+                    borderWidthPt = 0.75f,
+                    verticalAlign = SlideVerticalAlign.MIDDLE
+                )
+            }
+        }
+        val rowHeightFrac = (0.08f * rCount).coerceIn(0.18f, 0.65f)
+        return SlideVisualElement.TableElement(
+            id = UUID.randomUUID().toString(),
+            xFrac = 0.12f,
+            yFrac = 0.24f,
+            wFrac = 0.76f,
+            hFrac = rowHeightFrac,
+            rows = tableRows,
+            colWidthsFrac = List(cCount) { 1f / cCount },
+            rowHeightsFrac = List(rCount) { 1f / rCount }
+        )
+    }
+
+    fun pointsToInkShapeElement(
+        pointsNorm: List<Pair<Float, Float>>,
+        colorArgb: Int,
+        strokeWidthPt: Float,
+        opacity: Float = 1f
+    ): SlideVisualElement.ShapeElement? {
+        if (pointsNorm.isEmpty()) return null
+        val simplified = if (pointsNorm.size == 1) {
+            listOf(pointsNorm.first(), (pointsNorm.first().first + 0.002f) to (pointsNorm.first().second + 0.002f))
+        } else {
+            pointsNorm
+        }
+        val minX = (simplified.minOf { it.first } - 0.006f).coerceIn(0f, 0.99f)
+        val minY = (simplified.minOf { it.second } - 0.006f).coerceIn(0f, 0.99f)
+        val maxX = (simplified.maxOf { it.first } + 0.006f).coerceIn(minX + 0.01f, 1f)
+        val maxY = (simplified.maxOf { it.second } + 0.006f).coerceIn(minY + 0.01f, 1f)
+        val w = (maxX - minX).coerceAtLeast(0.01f)
+        val h = (maxY - minY).coerceAtLeast(0.01f)
+
+        val cmds = ArrayList<SlidePathCmd>(simplified.size)
+        simplified.forEachIndexed { idx, (px, py) ->
+            val nx = ((px - minX) / w).coerceIn(0f, 1f)
+            val ny = ((py - minY) / h).coerceIn(0f, 1f)
+            if (idx == 0) {
+                cmds.add(SlidePathCmd.MoveTo(nx, ny))
+            } else {
+                cmds.add(SlidePathCmd.LineTo(nx, ny))
+            }
+        }
+        return SlideVisualElement.ShapeElement(
+            id = UUID.randomUUID().toString(),
+            xFrac = minX,
+            yFrac = minY,
+            wFrac = w,
+            hFrac = h,
+            opacity = opacity.coerceIn(0.05f, 1f),
+            altText = "PaperlyInk",
+            kind = SlideShapeKind.CUSTOM_PATH,
+            customPaths = listOf(cmds),
+            fill = null,
+            stroke = SlideStroke(colorArgb = colorArgb, widthPt = strokeWidthPt),
+            isInkStroke = true
+        )
+    }
+
+    fun recomputeSlideSummary(slide: PptxSlide): PptxSlide {
+        val extracted = mutableListOf<String>()
+        for (el in slide.elements) {
+            when (el) {
+                is SlideVisualElement.ShapeElement -> {
+                    el.textBody?.paragraphs?.forEach { p ->
+                        val t = p.runs.joinToString("") { it.text }.trim()
+                        if (t.isNotEmpty()) extracted.add(t)
+                    }
+                }
+                is SlideVisualElement.TableElement -> {
+                    el.rows.forEach { row ->
+                        val line = row.map { cell ->
+                            cell.paragraphs.joinToString(" ") { p -> p.runs.joinToString("") { it.text }.trim() }.trim()
+                        }.filter { it.isNotEmpty() }.joinToString(" | ")
+                        if (line.isNotEmpty()) extracted.add(line)
+                    }
+                }
+                is SlideVisualElement.PictureElement -> Unit
+            }
+        }
+        val title = extracted.firstOrNull().orEmpty().ifBlank { "Slide ${slide.index}" }
+        val body = extracted.drop(1)
+        return slide.copy(title = title, bodyLines = body)
+    }
+
+    fun blendArgb(base: Int, tint: Int, fraction: Float): Int {
+        val f = fraction.coerceIn(0f, 1f)
+        val inv = 1f - f
+        val r = (((base ushr 16) and 0xFF) * inv + ((tint ushr 16) and 0xFF) * f).toInt().coerceIn(0, 255)
+        val g = (((base ushr 8) and 0xFF) * inv + ((tint ushr 8) and 0xFF) * f).toInt().coerceIn(0, 255)
+        val b = ((base and 0xFF) * inv + (tint and 0xFF) * f).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}
+
+data class PptxRecoveryDraftInfo(
+    val sessionKey: String,
+    val draftFile: File,
+    val displayName: String,
+    val savedAtMs: Long
+)
+
+object PptxRecoveryManager {
+
+    private fun recoveryDir(context: Context): File =
+        File(context.filesDir, "ppt_recovery").apply { mkdirs() }
+
+    private fun safeKey(key: String): String =
+        key.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64).ifBlank { "default" }
+
+    fun saveRecoveryDraft(
+        context: Context,
+        sessionKey: String,
+        displayName: String,
+        document: PresentationDocument
+    ) {
+        val dir = recoveryDir(context)
+        val key = safeKey(sessionKey)
+        val draftZip = File(dir, "$key.pptx")
+        val metaFile = File(dir, "$key.meta")
+        PptxOoxmlWriter.writePresentation(document, draftZip)
+        metaFile.writeText("$displayName\n${System.currentTimeMillis()}")
+    }
+
+    fun checkRecoveryDraft(context: Context, sessionKey: String): PptxRecoveryDraftInfo? {
+        val dir = recoveryDir(context)
+        val key = safeKey(sessionKey)
+        val draftZip = File(dir, "$key.pptx")
+        val metaFile = File(dir, "$key.meta")
+        if (!draftZip.exists() || draftZip.length() <= 0L || !metaFile.exists()) return null
+        val lines = runCatching { metaFile.readLines() }.getOrNull() ?: return null
+        val name = lines.firstOrNull().orEmpty().ifBlank { "Recovered.pptx" }
+        val ts = lines.getOrNull(1)?.toLongOrNull() ?: draftZip.lastModified()
+        return PptxRecoveryDraftInfo(
+            sessionKey = sessionKey,
+            draftFile = draftZip,
+            displayName = name,
+            savedAtMs = ts
+        )
+    }
+
+    fun clearRecoveryDraft(context: Context, sessionKey: String) {
+        val dir = recoveryDir(context)
+        val key = safeKey(sessionKey)
+        runCatching { File(dir, "$key.pptx").delete() }
+        runCatching { File(dir, "$key.meta").delete() }
+    }
+}

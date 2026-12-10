@@ -116,7 +116,7 @@ fun FileOptionsHost(
             ?: target.uriString?.takeIf { it.isNotBlank() }
             ?: target.displayName
 
-        val openTargetWithPdfTab: (String?) -> Unit = { pdfTab ->
+        val openTarget: (String?, Boolean) -> Unit = { pdfTab, pptxEdit ->
             when {
                 target.isActiveSession && target.docType == DocType.PDF && pdfTab != null -> {
                     val mappedTab = when (pdfTab) {
@@ -129,11 +129,19 @@ fun FileOptionsHost(
                     }
                     onActivePdfTabRequest?.invoke(mappedTab)
                 }
-                target.deviceDoc != null -> mainVm.openDeviceDocument(target.deviceDoc, initialPdfTab = pdfTab)
+                target.deviceDoc != null -> mainVm.openDeviceDocument(
+                    target.deviceDoc,
+                    initialPdfTab = pdfTab,
+                    initialPptxEdit = pptxEdit
+                )
                 !target.uriString.isNullOrBlank() -> {
                     val parsed = runCatching { Uri.parse(target.uriString) }.getOrNull()
                     if (parsed != null) {
-                        mainVm.openSingleUri(parsed, initialPdfTab = pdfTab)
+                        mainVm.openSingleUri(
+                            parsed,
+                            initialPdfTab = pdfTab,
+                            initialPptxEdit = pptxEdit
+                        )
                     } else {
                         mainVm.showToast("Select ${target.displayName} again to open.", MessageType.ERROR)
                     }
@@ -151,7 +159,8 @@ fun FileOptionsHost(
                                 lastModifiedMs = f.lastModified(),
                                 docType = target.docType
                             ),
-                            initialPdfTab = pdfTab
+                            initialPdfTab = pdfTab,
+                            initialPptxEdit = pptxEdit
                         )
                     } else {
                         mainVm.showToast("File not found on device.", MessageType.ERROR)
@@ -180,11 +189,14 @@ fun FileOptionsHost(
             onAction = { action ->
                 onDismissSheet()
                 when (action) {
-                    FileOptionAction.EDIT -> openTargetWithPdfTab(if (target.docType == DocType.PDF) "EDIT" else null)
-                    FileOptionAction.ANNOTATE -> openTargetWithPdfTab("ANNOTATE")
-                    FileOptionAction.MANAGE_PAGES -> openTargetWithPdfTab("PAGES")
-                    FileOptionAction.OPEN_SLIDES -> openTargetWithPdfTab(null)
-                    FileOptionAction.COMPRESS -> openTargetWithPdfTab(if (target.docType == DocType.PDF) "COMPRESS" else null)
+                    FileOptionAction.EDIT -> openTarget(
+                        if (target.docType == DocType.PDF) "EDIT" else null,
+                        target.docType == DocType.PPTX
+                    )
+                    FileOptionAction.ANNOTATE -> openTarget("ANNOTATE", false)
+                    FileOptionAction.MANAGE_PAGES -> openTarget("PAGES", false)
+                    FileOptionAction.OPEN_SLIDES -> openTarget(null, false)
+                    FileOptionAction.COMPRESS -> openTarget(if (target.docType == DocType.PDF) "COMPRESS" else null, false)
                     FileOptionAction.PDF_TO_WORD -> {
                         mainVm.prepareFileForAction(target.filePath, target.uriString, target.displayName) { file ->
                             conversionRequest = ConversionSheetRequest(

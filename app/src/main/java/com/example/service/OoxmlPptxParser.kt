@@ -1,7 +1,17 @@
 package com.example.service
 
+import com.example.model.AnimationCategory
+import com.example.model.AnimationEffect
+import com.example.model.AnimationTrigger
 import com.example.model.PptxSlide
+import com.example.model.PresentationDocument
+import com.example.model.PresentationThemeSpec
+import com.example.model.PresentationThemes
+import com.example.model.SlideBulletKind
+import com.example.model.SlideComment
 import com.example.model.SlideFill
+import com.example.model.SlideLayoutType
+import com.example.model.SlideObjectAnimation
 import com.example.model.SlideParagraph
 import com.example.model.SlidePathCmd
 import com.example.model.SlideShapeKind
@@ -10,23 +20,28 @@ import com.example.model.SlideTableCell
 import com.example.model.SlideTextAlign
 import com.example.model.SlideTextBody
 import com.example.model.SlideTextRun
+import com.example.model.SlideTransitionSpec
+import com.example.model.SlideTransitionType
 import com.example.model.SlideVerticalAlign
 import com.example.model.SlideVisualElement
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
+import java.io.StringWriter
+import java.util.UUID
 import javax.xml.parsers.DocumentBuilderFactory
-import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
+import javax.xml.transform.OutputKeys
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
- * Parses OOXML (.pptx) zip entries into rich [PptxSlide] models including exact slide dimensions,
- * theme colors, master/layout backgrounds and graphics, groups, vector shapes, images, tables,
- * and styled text runs.
+ * Parses OOXML (.pptx) zip entries into rich editable [PresentationDocument] & [PptxSlide] models
+ * including exact slide dimensions, theme colors/fonts, master/layout backgrounds & chrome,
+ * groups, vector/freeform/ink shapes, images, tables, styled text runs, hyperlinks, transitions,
+ * animations, comments, speaker notes, and preserved unsupported OOXML nodes.
  */
 object OoxmlPptxParser {
 
@@ -35,7 +50,8 @@ object OoxmlPptxParser {
     private data class RelTarget(
         val id: String,
         val type: String,
-        val target: String
+        val target: String,
+        val targetMode: String = ""
     )
 
     private data class RectEmu(
@@ -58,7 +74,16 @@ object OoxmlPptxParser {
         val defaultVertAlign: SlideVerticalAlign?
     )
 
+    private data class ParsedElementWithSpid(
+        val spid: String?,
+        val element: SlideVisualElement
+    )
+
     fun parse(entries: Map<String, ByteArray>): List<PptxSlide> {
+        return parsePresentation(entries).slides
+    }
+
+    fun parsePresentation(entries: Map<String, ByteArray>): PresentationDocument {
         val docFactory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
         }
@@ -108,9 +133,16 @@ object OoxmlPptxParser {
         val defaultThemePath = presRels.values.firstOrNull {
             it.type.endsWith("/theme", ignoreCase = true)
         }?.let { resolvePath("ppt/presentation.xml", it.target) } ?: "ppt/theme/theme1.xml"
-        val defaultThemeColors = parseThemeColors(parseXml(defaultThemePath))
+        val defaultThemeDoc = parseXml(defaultThemePath)
+        val defaultThemeColors = parseThemeColors(defaultThemeDoc)
+        val parsedThemeSpec = parseThemeSpec(defaultThemeDoc, defaultThemeColors)
 
-        return orderedSlidePaths.mapIndexed { idx, slidePath ->
+        val commentAuthors = parseCommentAuthors(parseXml("ppt/commentAuthors.xml"))
+
+        val widthPt = (slideW / EMU_PER_PT).coerceAtLeast(100f)
+        val heightPt = (slideH / EMU_PER_PT).coerceAtLeast(100f)
+
+        val parsedSlides = orderedSlidePaths.mapIndexed { idx, slidePath ->
             val slideDoc = parseXml(slidePath)
             val slideRels = parseRels(entries, slidePath)
 
@@ -141,13 +173,14 @@ object OoxmlPptxParser {
 
             val showMasterOnLayout = layoutDoc?.documentElement?.getAttribute("showMasterSp") != "0"
             val showMasterOnSlide = slideDoc?.documentElement?.getAttribute("showMasterSp") != "0"
+            val isHidden = slideDoc?.documentElement?.getAttribute("show") == "0"
 
             val background = extractBackground(slideDoc?.documentElement, slidePath, slideRels, entries, colorMap)
                 ?: extractBackground(layoutDoc?.documentElement, layoutPath, layoutRels, entries, colorMap)
                 ?: extractBackground(masterDoc?.documentElement, masterPath, masterRels, entries, colorMap)
                 ?: SlideFill.Solid(COLOR_WHITE)
 
-            val elements = mutableListOf<SlideVisualElement>()
+            val masterAndLayoutElements = mutableListOf<SlideVisualElement>()
             if (showMasterOnLayout && showMasterOnSlide && masterDoc?.documentElement != null && masterPath != null) {
                 extractTreeElements(
                     root = masterDoc.documentElement,
@@ -159,7 +192,9 @@ object OoxmlPptxParser {
                     slideH = slideH,
                     placeholders = emptyMap(),
                     skipPlaceholders = true,
-                    out = elements
+                    out = masterAndLayoutElements,
+                    outSpidPairs = null,
+                    preservedUnsupported = null
                 )
             }
             if (showMasterOnSlide && layoutDoc?.documentElement != null && layoutPath != null) {
@@ -173,10 +208,16 @@ object OoxmlPptxParser {
                     slideH = slideH,
                     placeholders = masterPlaceholders,
                     skipPlaceholders = true,
-                    out = elements
+                    out = masterAndLayoutElements,
+                    outSpidPairs = null,
+                    preservedUnsupported = null
                 )
             }
+
+            val slideElementsRaw = mutableListOf<ParsedElementWithSpid>()
+            val preservedUnsupported = mutableListOf<String>()
             if (slideDoc?.documentElement != null) {
+                val directOut = mutableListOf<SlideVisualElement>()
                 extractTreeElements(
                     root = slideDoc.documentElement,
                     docPath = slidePath,
@@ -187,8 +228,26 @@ object OoxmlPptxParser {
                     slideH = slideH,
                     placeholders = layoutPlaceholders,
                     skipPlaceholders = false,
-                    out = elements
+                    out = directOut,
+                    outSpidPairs = slideElementsRaw,
+                    preservedUnsupported = preservedUnsupported
                 )
+            }
+
+            // Transitions & Animations
+            val transition = slideDoc?.documentElement?.let { parseTransition(it) } ?: SlideTransitionSpec()
+            val timingEl = slideDoc?.documentElement?.let { firstChildByLocal(it, "timing") }
+            val rawTimingXml = timingEl?.let { serializeNodeToXml(it) }
+            val animsBySpid = timingEl?.let { parseTimingAnimations(it) }.orEmpty()
+
+            val slideElements = slideElementsRaw.map { pair ->
+                val objAnims = pair.spid?.let { animsBySpid[it] }.orEmpty()
+                if (objAnims.isEmpty()) pair.element
+                else when (val el = pair.element) {
+                    is SlideVisualElement.ShapeElement -> el.copy(animations = objAnims)
+                    is SlideVisualElement.PictureElement -> el.copy(animations = objAnims)
+                    is SlideVisualElement.TableElement -> el.copy(animations = objAnims)
+                }
             }
 
             // Speaker notes
@@ -201,20 +260,68 @@ object OoxmlPptxParser {
                 }
             val notes = parseXml(notesPath)?.let { extractPlainLines(it.documentElement).joinToString("\n") }.orEmpty()
 
-            val allTextLines = extractPlainLinesFromElements(elements).ifEmpty {
+            // Comments
+            val commentsPath = slideRels.values.firstOrNull {
+                it.type.endsWith("/comments", ignoreCase = true)
+            }?.let { resolvePath(slidePath, it.target) }
+            val comments = commentsPath?.let { cp ->
+                parseComments(parseXml(cp), commentAuthors, slideW, slideH)
+            }.orEmpty()
+
+            val allTextLines = extractPlainLinesFromElements(slideElements).ifEmpty {
+                extractPlainLinesFromElements(masterAndLayoutElements)
+            }.ifEmpty {
                 slideDoc?.documentElement?.let { extractPlainLines(it) }.orEmpty()
             }
+
+            val inferredLayout = inferLayoutType(layoutDoc?.documentElement, slideElements)
 
             PptxSlide(
                 index = idx + 1,
                 title = allTextLines.firstOrNull().orEmpty().ifBlank { "Slide ${idx + 1}" },
                 bodyLines = allTextLines.drop(1).filter { it.isNotBlank() },
                 notes = notes,
-                slideWidthPt = (slideW / EMU_PER_PT).coerceAtLeast(100f),
-                slideHeightPt = (slideH / EMU_PER_PT).coerceAtLeast(100f),
+                slideWidthPt = widthPt,
+                slideHeightPt = heightPt,
                 background = background,
-                elements = elements
+                elements = slideElements,
+                masterElements = masterAndLayoutElements,
+                layoutType = inferredLayout,
+                isHidden = isHidden,
+                transition = transition,
+                comments = comments,
+                sourceSlidePath = slidePath,
+                preservedUnsupportedNodes = preservedUnsupported,
+                rawTimingXml = rawTimingXml,
+                showMasterShapes = showMasterOnSlide
             )
+        }
+
+        return PresentationDocument(
+            slides = parsedSlides,
+            slideWidthPt = widthPt,
+            slideHeightPt = heightPt,
+            theme = parsedThemeSpec,
+            originalEntries = LinkedHashMap(entries),
+            sourceFormat = "pptx"
+        )
+    }
+
+    private fun inferLayoutType(layoutRoot: Element?, elements: List<SlideVisualElement>): SlideLayoutType {
+        val cSldName = layoutRoot?.let { firstChildByLocal(it, "cSld")?.getAttribute("name") }.orEmpty().lowercase()
+        return when {
+            "title slide" in cSldName -> SlideLayoutType.TITLE_SLIDE
+            "two content" in cSldName -> SlideLayoutType.TWO_CONTENT
+            "comparison" in cSldName -> SlideLayoutType.COMPARISON
+            "section header" in cSldName -> SlideLayoutType.SECTION_HEADER
+            "title only" in cSldName -> SlideLayoutType.TITLE_ONLY
+            "content with caption" in cSldName -> SlideLayoutType.CONTENT_WITH_CAPTION
+            "picture with caption" in cSldName -> SlideLayoutType.PICTURE_WITH_CAPTION
+            "title and content" in cSldName -> SlideLayoutType.TITLE_AND_CONTENT
+            "blank" in cSldName -> SlideLayoutType.BLANK
+            elements.any { it.placeholderType == "ctrTitle" } -> SlideLayoutType.TITLE_SLIDE
+            elements.any { it.placeholderType == "title" } -> SlideLayoutType.TITLE_AND_CONTENT
+            else -> SlideLayoutType.BLANK
         }
     }
 
@@ -228,7 +335,9 @@ object OoxmlPptxParser {
         slideH: Float,
         placeholders: Map<String, PlaceholderTemplate>,
         skipPlaceholders: Boolean,
-        out: MutableList<SlideVisualElement>
+        out: MutableList<SlideVisualElement>,
+        outSpidPairs: MutableList<ParsedElementWithSpid>?,
+        preservedUnsupported: MutableList<String>?
     ) {
         val cSld = firstChildByLocal(root, "cSld") ?: return
         val spTree = firstChildByLocal(cSld, "spTree") ?: return
@@ -243,7 +352,9 @@ object OoxmlPptxParser {
             placeholders = placeholders,
             skipPlaceholders = skipPlaceholders,
             groupMap = null,
-            out = out
+            out = out,
+            outSpidPairs = outSpidPairs,
+            preservedUnsupported = preservedUnsupported
         )
     }
 
@@ -280,7 +391,9 @@ object OoxmlPptxParser {
         placeholders: Map<String, PlaceholderTemplate>,
         skipPlaceholders: Boolean,
         groupMap: GroupTransform?,
-        out: MutableList<SlideVisualElement>
+        out: MutableList<SlideVisualElement>,
+        outSpidPairs: MutableList<ParsedElementWithSpid>?,
+        preservedUnsupported: MutableList<String>?
     ) {
         val children = container.childNodes
         for (i in 0 until children.length) {
@@ -303,31 +416,86 @@ object OoxmlPptxParser {
                             chExtW = chExt?.getAttribute("cx")?.toFloatOrNull()?.takeIf { it > 0f } ?: mappedParent.w,
                             chExtH = chExt?.getAttribute("cy")?.toFloatOrNull()?.takeIf { it > 0f } ?: mappedParent.h
                         )
-                        walkSpTree(el, docPath, rels, entries, colorMap, slideW, slideH, placeholders, skipPlaceholders, nextGroup, out)
+                        walkSpTree(
+                            el, docPath, rels, entries, colorMap, slideW, slideH,
+                            placeholders, skipPlaceholders, nextGroup, out, outSpidPairs, preservedUnsupported
+                        )
                     } else {
-                        walkSpTree(el, docPath, rels, entries, colorMap, slideW, slideH, placeholders, skipPlaceholders, groupMap, out)
+                        walkSpTree(
+                            el, docPath, rels, entries, colorMap, slideW, slideH,
+                            placeholders, skipPlaceholders, groupMap, out, outSpidPairs, preservedUnsupported
+                        )
                     }
                 }
                 "sp" -> {
                     val isPh = isPlaceholderElement(el)
                     if (skipPlaceholders && isPh) continue
+                    val spid = extractShapeId(el)
                     parseShapeElement(el, docPath, rels, entries, colorMap, slideW, slideH, placeholders, groupMap)
-                        ?.let { out.add(it) }
+                        ?.let {
+                            out.add(it)
+                            outSpidPairs?.add(ParsedElementWithSpid(spid, it))
+                        }
                 }
                 "cxnSp" -> {
-                    parseConnectorElement(el, colorMap, slideW, slideH, groupMap)?.let { out.add(it) }
+                    val spid = extractShapeId(el)
+                    parseConnectorElement(el, rels, colorMap, slideW, slideH, groupMap)?.let {
+                        out.add(it)
+                        outSpidPairs?.add(ParsedElementWithSpid(spid, it))
+                    }
                 }
                 "pic" -> {
                     val isPh = isPlaceholderElement(el)
                     if (skipPlaceholders && isPh) continue
+                    val spid = extractShapeId(el)
                     parsePictureElement(el, docPath, rels, entries, colorMap, slideW, slideH, placeholders, groupMap)
-                        ?.let { out.add(it) }
+                        ?.let {
+                            out.add(it)
+                            outSpidPairs?.add(ParsedElementWithSpid(spid, it))
+                        }
                 }
                 "graphicFrame" -> {
-                    parseGraphicFrame(el, colorMap, slideW, slideH, groupMap)?.let { out.add(it) }
+                    val spid = extractShapeId(el)
+                    val parsedTable = parseGraphicFrame(el, rels, colorMap, slideW, slideH, groupMap)
+                    if (parsedTable != null) {
+                        out.add(parsedTable)
+                        outSpidPairs?.add(ParsedElementWithSpid(spid, parsedTable))
+                    } else if (preservedUnsupported != null) {
+                        // Preserve charts / SmartArt / diagrams on save
+                        serializeNodeToXml(el)?.let { preservedUnsupported.add(it) }
+                    }
+                }
+                "contentPart", "oleObj", "AlternateContent" -> {
+                    if (preservedUnsupported != null) {
+                        serializeNodeToXml(el)?.let { preservedUnsupported.add(it) }
+                    }
                 }
             }
         }
+    }
+
+    private fun extractShapeId(el: Element): String? {
+        val nv = firstChildByLocal(el, "nvSpPr")
+            ?: firstChildByLocal(el, "nvPicPr")
+            ?: firstChildByLocal(el, "nvCxnSpPr")
+            ?: firstChildByLocal(el, "nvGraphicFramePr")
+            ?: return null
+        val cNvPr = firstChildByLocal(nv, "cNvPr") ?: return null
+        return cNvPr.getAttribute("id").takeIf { it.isNotBlank() }
+    }
+
+    private fun extractCommonMeta(el: Element, rels: Map<String, RelTarget>): Triple<String, String?, String> {
+        val nv = firstChildByLocal(el, "nvSpPr")
+            ?: firstChildByLocal(el, "nvPicPr")
+            ?: firstChildByLocal(el, "nvCxnSpPr")
+            ?: firstChildByLocal(el, "nvGraphicFramePr")
+        val cNvPr = nv?.let { firstChildByLocal(it, "cNvPr") }
+        val name = cNvPr?.getAttribute("name").orEmpty()
+        val descr = cNvPr?.getAttribute("descr").orEmpty()
+        val hlink = cNvPr?.let { firstChildByLocal(it, "hlinkClick") }
+        val hlinkRelId = hlink?.let { attrAny(it, "r:id", "id") }
+        val url = hlinkRelId?.takeIf { it.isNotBlank() }?.let { rels[it]?.target }
+        return Triple(name, url, descr)
     }
 
     private fun parseShapeElement(
@@ -366,7 +534,7 @@ object OoxmlPptxParser {
         }
 
         val txBody = firstChildByLocal(sp, "txBody")?.let {
-            parseTextBody(it, colorMap, template, phKey.firstOrNull())
+            parseTextBody(it, rels, colorMap, template, phKey.firstOrNull())
         }
 
         // Skip empty invisible boxes
@@ -374,7 +542,15 @@ object OoxmlPptxParser {
             return null
         }
 
+        val (shapeName, hlinkUrl, descr) = extractCommonMeta(sp, rels)
+        val isInk = shapeName.startsWith("PaperlyInk", ignoreCase = true) ||
+            descr == "paperly-ink" ||
+            (kind == SlideShapeKind.CUSTOM_PATH && fill == null && stroke != null && txBody == null)
+
+        val opacity = parseAlphaFromContainer(spPr)
+
         return SlideVisualElement.ShapeElement(
+            id = "el_${UUID.randomUUID()}",
             xFrac = box.x / slideW,
             yFrac = box.y / slideH,
             wFrac = box.w / slideW,
@@ -382,17 +558,23 @@ object OoxmlPptxParser {
             rotationDeg = box.rotationDeg,
             flipH = box.flipH,
             flipV = box.flipV,
+            opacity = opacity,
+            hyperlinkUrl = hlinkUrl,
+            altText = descr,
+            placeholderType = phKey.firstOrNull(),
             kind = kind,
             roundRadiusFrac = roundRad,
             customPaths = customPaths,
             fill = fill,
             stroke = stroke,
-            textBody = txBody
+            textBody = txBody,
+            isInkStroke = isInk
         )
     }
 
     private fun parseConnectorElement(
         cxnSp: Element,
+        rels: Map<String, RelTarget>,
         colorMap: Map<String, Int>,
         slideW: Float,
         slideH: Float,
@@ -404,7 +586,9 @@ object OoxmlPptxParser {
         val stroke = firstChildByLocal(spPr, "ln")?.let { parseLineStroke(it, colorMap) }
             ?: firstChildByLocal(cxnSp, "style")?.let { parseStyleStroke(it, colorMap) }
             ?: SlideStroke(colorMap["tx1"] ?: COLOR_BLACK, 1f)
+        val (_, hlinkUrl, descr) = extractCommonMeta(cxnSp, rels)
         return SlideVisualElement.ShapeElement(
+            id = "el_${UUID.randomUUID()}",
             xFrac = box.x / slideW,
             yFrac = box.y / slideH,
             wFrac = box.w / slideW,
@@ -412,6 +596,8 @@ object OoxmlPptxParser {
             rotationDeg = box.rotationDeg,
             flipH = box.flipH,
             flipV = box.flipV,
+            hyperlinkUrl = hlinkUrl,
+            altText = descr,
             kind = SlideShapeKind.LINE,
             stroke = stroke
         )
@@ -451,8 +637,13 @@ object OoxmlPptxParser {
         val cB = (srcRect?.getAttribute("b")?.toFloatOrNull() ?: 0f) / 100000f
         val transparentColorArgb = parseBlipTransparentColor(blip, colorMap)
         val stroke = spPr?.let { firstChildByLocal(it, "ln") }?.let { parseLineStroke(it, colorMap) }
+        val (_, hlinkUrl, descr) = extractCommonMeta(pic, rels)
+        val alphaMod = firstChildByLocal(blip, "alphaModFix")?.getAttribute("amt")?.toFloatOrNull()?.let {
+            (it / 100000f).coerceIn(0.05f, 1f)
+        } ?: 1f
 
         return SlideVisualElement.PictureElement(
+            id = "el_${UUID.randomUUID()}",
             xFrac = box.x / slideW,
             yFrac = box.y / slideH,
             wFrac = box.w / slideW,
@@ -460,6 +651,10 @@ object OoxmlPptxParser {
             rotationDeg = box.rotationDeg,
             flipH = box.flipH,
             flipV = box.flipV,
+            opacity = alphaMod,
+            hyperlinkUrl = hlinkUrl,
+            altText = descr,
+            placeholderType = phKey.firstOrNull(),
             imageBytes = imgBytes,
             cropLeftFrac = cL,
             cropTopFrac = cT,
@@ -483,6 +678,7 @@ object OoxmlPptxParser {
 
     private fun parseGraphicFrame(
         frame: Element,
+        rels: Map<String, RelTarget>,
         colorMap: Map<String, Int>,
         slideW: Float,
         slideH: Float,
@@ -503,15 +699,29 @@ object OoxmlPptxParser {
             childElements(tr, "tc").map { tc ->
                 val tcPr = firstChildByLocal(tc, "tcPr")
                 val cellFill = tcPr?.let { firstChildByLocal(it, "solidFill") }?.let { parseColorNode(it, colorMap) }
-                val borderCol = tcPr?.let { firstChildByLocal(it, "lnB") }?.let { parseLineStroke(it, colorMap)?.colorArgb }
-                    ?: 0xFFC8CDD4.toInt()
+                val borderStroke = tcPr?.let { firstChildByLocal(it, "lnB") }?.let { parseLineStroke(it, colorMap) }
+                val borderCol = borderStroke?.colorArgb ?: 0xFFC8CDD4.toInt()
+                val borderW = borderStroke?.widthPt ?: 0.75f
+                val vAlign = when (tcPr?.getAttribute("anchor")) {
+                    "t" -> SlideVerticalAlign.TOP
+                    "b" -> SlideVerticalAlign.BOTTOM
+                    else -> SlideVerticalAlign.MIDDLE
+                }
                 val txBody = firstChildByLocal(tc, "txBody")
-                val paras = txBody?.let { parseTextBody(it, colorMap, null, null)?.paragraphs }.orEmpty()
-                SlideTableCell(paragraphs = paras, fillColorArgb = cellFill, borderColorArgb = borderCol)
+                val paras = txBody?.let { parseTextBody(it, rels, colorMap, null, null)?.paragraphs }.orEmpty()
+                SlideTableCell(
+                    paragraphs = paras,
+                    fillColorArgb = cellFill,
+                    borderColorArgb = borderCol,
+                    borderWidthPt = borderW,
+                    verticalAlign = vAlign
+                )
             }
         }
         if (rows.isEmpty()) return null
+        val (_, hlinkUrl, descr) = extractCommonMeta(frame, rels)
         return SlideVisualElement.TableElement(
+            id = "el_${UUID.randomUUID()}",
             xFrac = box.x / slideW,
             yFrac = box.y / slideH,
             wFrac = box.w / slideW,
@@ -519,6 +729,8 @@ object OoxmlPptxParser {
             rotationDeg = box.rotationDeg,
             flipH = box.flipH,
             flipV = box.flipV,
+            hyperlinkUrl = hlinkUrl,
+            altText = descr,
             rows = rows,
             colWidthsFrac = gridCols,
             rowHeightsFrac = rowHeights
@@ -527,6 +739,7 @@ object OoxmlPptxParser {
 
     private fun parseTextBody(
         txBody: Element,
+        rels: Map<String, RelTarget>,
         colorMap: Map<String, Int>,
         template: PlaceholderTemplate?,
         phTypeKey: String?
@@ -538,10 +751,12 @@ object OoxmlPptxParser {
             "t" -> SlideVerticalAlign.TOP
             else -> template?.defaultVertAlign ?: SlideVerticalAlign.TOP
         }
-        val mL = (bodyPr?.getAttribute("lIns")?.toFloatOrNull() ?: (91440f)) / EMU_PER_PT
-        val mT = (bodyPr?.getAttribute("tIns")?.toFloatOrNull() ?: (45720f)) / EMU_PER_PT
-        val mR = (bodyPr?.getAttribute("rIns")?.toFloatOrNull() ?: (91440f)) / EMU_PER_PT
-        val mB = (bodyPr?.getAttribute("bIns")?.toFloatOrNull() ?: (45720f)) / EMU_PER_PT
+        val wrapAttr = bodyPr?.getAttribute("wrap")
+        val wordWrap = wrapAttr != "none"
+        val mL = (bodyPr?.getAttribute("lIns")?.toFloatOrNull() ?: 91440f) / EMU_PER_PT
+        val mT = (bodyPr?.getAttribute("tIns")?.toFloatOrNull() ?: 45720f) / EMU_PER_PT
+        val mR = (bodyPr?.getAttribute("rIns")?.toFloatOrNull() ?: 91440f) / EMU_PER_PT
+        val mB = (bodyPr?.getAttribute("bIns")?.toFloatOrNull() ?: 45720f) / EMU_PER_PT
 
         val lstStyle = firstChildByLocal(txBody, "lstStyle")
         val defaultLevelColor = template?.defaultColorArgb ?: colorMap["tx1"] ?: COLOR_BLACK
@@ -554,7 +769,7 @@ object OoxmlPptxParser {
 
         val pEls = childElements(txBody, "p")
         if (pEls.isEmpty()) return null
-        val paragraphs = pEls.map { pEl ->
+        val paragraphs = pEls.mapIndexed { _, pEl ->
             val pPr = firstChildByLocal(pEl, "pPr")
             val lvl = pPr?.getAttribute("lvl")?.toIntOrNull()?.coerceIn(0, 8) ?: 0
             val lvlPr = lstStyle?.let { firstChildByLocal(it, "lvl${lvl + 1}pPr") }
@@ -570,19 +785,28 @@ object OoxmlPptxParser {
                 (lvlPr?.let { firstChildByLocal(it, "buNone") } != null)
             val buChar = pPr?.let { firstChildByLocal(it, "buChar") }?.getAttribute("char")
                 ?: lvlPr?.let { firstChildByLocal(it, "buChar") }?.getAttribute("char")
-            val buAuto = (pPr?.let { firstChildByLocal(it, "buAutoNum") } != null)
-            val bullet = when {
-                buNone -> null
-                !buChar.isNullOrBlank() -> buChar
-                buAuto -> "•"
-                phTypeKey?.contains("body", true) == true && template?.defaultBullet != null -> template.defaultBullet
-                else -> null
+            val buAutoEl = pPr?.let { firstChildByLocal(it, "buAutoNum") }
+                ?: lvlPr?.let { firstChildByLocal(it, "buAutoNum") }
+            val buStartAt = buAutoEl?.getAttribute("startAt")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val bulletKind = when {
+                buNone -> SlideBulletKind.NONE
+                buAutoEl != null -> SlideBulletKind.NUMBERED
+                !buChar.isNullOrBlank() -> SlideBulletKind.BULLET
+                phTypeKey?.contains("body", true) == true && template?.defaultBullet != null -> SlideBulletKind.BULLET
+                else -> SlideBulletKind.NONE
+            }
+            val bullet = when (bulletKind) {
+                SlideBulletKind.NONE -> null
+                SlideBulletKind.BULLET -> buChar?.ifBlank { "•" } ?: template?.defaultBullet ?: "•"
+                SlideBulletKind.NUMBERED -> "$buStartAt."
             }
             val buColor = pPr?.let { firstChildByLocal(it, "buClr") }?.let { extractColorChild(it, colorMap) }
 
             val marL = ((pPr?.getAttribute("marL")?.toFloatOrNull() ?: (lvl * 228600f)) / EMU_PER_PT).coerceAtLeast(0f)
+            val indentPt = (pPr?.getAttribute("indent")?.toFloatOrNull() ?: 0f) / EMU_PER_PT
             val spBefore = parseSpacingPt(pPr?.let { firstChildByLocal(it, "spcBef") }, defaultFontSize)
             val spAfter = parseSpacingPt(pPr?.let { firstChildByLocal(it, "spcAft") }, defaultFontSize) ?: 3f
+            val lineSpc = parseLineSpacingMult(pPr?.let { firstChildByLocal(it, "lnSpc") }) ?: 1.15f
 
             val defRPr = pPr?.let { firstChildByLocal(it, "defRPr") }
                 ?: lvlPr?.let { firstChildByLocal(it, "defRPr") }
@@ -616,11 +840,15 @@ object OoxmlPptxParser {
                 runs = runs,
                 align = align,
                 bullet = bullet,
+                bulletKind = bulletKind,
+                bulletNumberStart = buStartAt,
                 bulletColorArgb = buColor,
                 indentLevel = lvl,
                 marginLeftPt = marL,
+                indentPt = indentPt,
                 spaceBeforePt = spBefore ?: 0f,
-                spaceAfterPt = spAfter
+                spaceAfterPt = spAfter,
+                lineSpacingMult = lineSpc
             )
         }
         return SlideTextBody(
@@ -629,8 +857,16 @@ object OoxmlPptxParser {
             marginLeftPt = mL,
             marginTopPt = mT,
             marginRightPt = mR,
-            marginBottomPt = mB
+            marginBottomPt = mB,
+            wordWrap = wordWrap
         )
+    }
+
+    private fun parseLineSpacingMult(lnSpcEl: Element?): Float? {
+        if (lnSpcEl == null) return null
+        val pct = firstChildByLocal(lnSpcEl, "spcPct")?.getAttribute("val")?.toFloatOrNull()
+        if (pct != null && pct > 0f) return (pct / 100000f).coerceIn(0.8f, 3.0f)
+        return null
     }
 
     private fun buildTextRun(
@@ -655,10 +891,17 @@ object OoxmlPptxParser {
         val italic = iAttr == "1" || iAttr == "true"
         val uAttr = rPr?.getAttribute("u")?.takeIf { it.isNotEmpty() } ?: defRPr?.getAttribute("u")
         val underline = !uAttr.isNullOrEmpty() && uAttr != "none"
+        val strikeAttr = rPr?.getAttribute("strike")?.takeIf { it.isNotEmpty() } ?: defRPr?.getAttribute("strike")
+        val strikethrough = !strikeAttr.isNullOrEmpty() && strikeAttr != "noStrike" && strikeAttr != "none"
+        val baselineOffset = (rPr?.getAttribute("baseline")?.takeIf { it.isNotEmpty() } ?: defRPr?.getAttribute("baseline"))
+            ?.toIntOrNull() ?: 0
 
         val colorArgb = rPr?.let { firstChildByLocal(it, "solidFill") }?.let { parseColorNode(it, colorMap) }
             ?: defRPr?.let { firstChildByLocal(it, "solidFill") }?.let { parseColorNode(it, colorMap) }
             ?: defaultColor
+
+        val highlightArgb = rPr?.let { firstChildByLocal(it, "highlight") }?.let { extractColorChild(it, colorMap) }
+            ?: defRPr?.let { firstChildByLocal(it, "highlight") }?.let { extractColorChild(it, colorMap) }
 
         val typeface = rPr?.let { firstChildByLocal(it, "latin") }?.getAttribute("typeface")
             ?: defRPr?.let { firstChildByLocal(it, "latin") }?.getAttribute("typeface")
@@ -676,6 +919,9 @@ object OoxmlPptxParser {
             bold = bold,
             italic = italic,
             underline = underline,
+            strikethrough = strikethrough,
+            highlightColorArgb = highlightArgb,
+            baselineOffset = baselineOffset,
             fontFamily = typeface,
             shadow = hasShadow,
             shadowColorArgb = shadowColorArgb
@@ -689,6 +935,136 @@ object OoxmlPptxParser {
             return (it / 100000f) * refSizePt
         }
         return null
+    }
+
+    private fun parseAlphaFromContainer(spPr: Element?): Float {
+        if (spPr == null) return 1f
+        val solidFill = firstChildByLocal(spPr, "solidFill") ?: return 1f
+        val nodes = solidFill.childNodes
+        for (i in 0 until nodes.length) {
+            val child = nodes.item(i) as? Element ?: continue
+            val alpha = firstChildByLocal(child, "alpha")?.getAttribute("val")?.toFloatOrNull()
+            if (alpha != null) return (alpha / 100000f).coerceIn(0.05f, 1f)
+        }
+        return 1f
+    }
+
+    private fun parseTransition(slideRoot: Element): SlideTransitionSpec {
+        val tr = firstChildByLocal(slideRoot, "transition") ?: return SlideTransitionSpec()
+        val durMs = tr.getAttribute("advTm").toFloatOrNull() ?: when (tr.getAttribute("spd")) {
+            "slow" -> 1200f
+            "fast" -> 400f
+            else -> 700f
+        }
+        val childTags = tr.childNodes
+        var detectedType = SlideTransitionType.NONE
+        var dir = "r"
+        for (i in 0 until childTags.length) {
+            val child = childTags.item(i) as? Element ?: continue
+            val ln = localName(child)
+            val matched = SlideTransitionType.entries.firstOrNull { it.ooxmlTag.equals(ln, ignoreCase = true) }
+            if (matched != null) {
+                detectedType = matched
+                child.getAttribute("dir").takeIf { it.isNotBlank() }?.let { dir = it }
+                break
+            }
+        }
+        return SlideTransitionSpec(
+            type = detectedType,
+            durationSec = (durMs / 1000f).coerceIn(0.2f, 5f),
+            direction = dir
+        )
+    }
+
+    private fun parseTimingAnimations(timingEl: Element): Map<String, List<SlideObjectAnimation>> {
+        val result = linkedMapOf<String, MutableList<SlideObjectAnimation>>()
+        var orderCounter = 1
+        val allNodes = timingEl.getElementsByTagName("*")
+        for (i in 0 until allNodes.length) {
+            val el = allNodes.item(i) as? Element ?: continue
+            if (localName(el) != "cTn") continue
+            val presetClass = el.getAttribute("presetClass")
+            val presetId = el.getAttribute("presetID").toIntOrNull()
+            val nodeType = el.getAttribute("nodeType")
+            if (presetClass.isBlank() || presetId == null) continue
+
+            // Locate spTgt inside this cTn subtree
+            val spTgt = findFirstDescendant(el, "spTgt") ?: continue
+            val spid = spTgt.getAttribute("spid").takeIf { it.isNotBlank() } ?: continue
+
+            val category = when (presetClass.lowercase()) {
+                "entr" -> AnimationCategory.ENTRANCE
+                "emph" -> AnimationCategory.EMPHASIS
+                "exit" -> AnimationCategory.EXIT
+                else -> AnimationCategory.ENTRANCE
+            }
+            val effect = AnimationEffect.entries.firstOrNull {
+                it.category == category && it.presetId == presetId
+            } ?: when (category) {
+                AnimationCategory.ENTRANCE -> AnimationEffect.FADE_IN
+                AnimationCategory.EMPHASIS -> AnimationEffect.PULSE
+                AnimationCategory.EXIT -> AnimationEffect.FADE_OUT
+            }
+            val trigger = when (nodeType) {
+                "withEffect" -> AnimationTrigger.WITH_PREVIOUS
+                "afterEffect" -> AnimationTrigger.AFTER_PREVIOUS
+                else -> AnimationTrigger.ON_CLICK
+            }
+            val durMs = el.getAttribute("dur").toFloatOrNull() ?: 500f
+            val list = result.getOrPut(spid) { mutableListOf() }
+            list.add(
+                SlideObjectAnimation(
+                    category = category,
+                    effect = effect,
+                    trigger = trigger,
+                    durationSec = (durMs / 1000f).coerceIn(0.15f, 5f),
+                    orderIndex = orderCounter++
+                )
+            )
+        }
+        return result
+    }
+
+    private fun parseCommentAuthors(doc: Document?): Map<String, Pair<String, String>> {
+        val root = doc?.documentElement ?: return emptyMap()
+        val map = linkedMapOf<String, Pair<String, String>>()
+        for (author in childElements(root, "cmAuthor")) {
+            val id = author.getAttribute("id")
+            val name = author.getAttribute("name").ifBlank { "Reviewer" }
+            val initials = author.getAttribute("initials").ifBlank {
+                name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() }.ifBlank { "R" }
+            }
+            if (id.isNotBlank()) map[id] = name to initials
+        }
+        return map
+    }
+
+    private fun parseComments(
+        doc: Document?,
+        authors: Map<String, Pair<String, String>>,
+        slideW: Float,
+        slideH: Float
+    ): List<SlideComment> {
+        val root = doc?.documentElement ?: return emptyList()
+        val widthPt = (slideW / EMU_PER_PT).coerceAtLeast(100f)
+        val heightPt = (slideH / EMU_PER_PT).coerceAtLeast(100f)
+        return childElements(root, "cm").mapNotNull { cm ->
+            val text = firstChildByLocal(cm, "text")?.textContent?.trim().orEmpty()
+            if (text.isBlank()) return@mapNotNull null
+            val authorId = cm.getAttribute("authorId")
+            val (name, initials) = authors[authorId] ?: ("Reviewer" to "R")
+            val pos = firstChildByLocal(cm, "pos")
+            val px = pos?.getAttribute("x")?.toFloatOrNull()
+            val py = pos?.getAttribute("y")?.toFloatOrNull()
+            SlideComment(
+                author = name,
+                initials = initials,
+                text = text,
+                createdAtIso = cm.getAttribute("dt"),
+                xFrac = if (px != null) (px / widthPt).coerceIn(0.05f, 0.95f) else 0.88f,
+                yFrac = if (py != null) (py / heightPt).coerceIn(0.05f, 0.95f) else 0.12f
+            )
+        }
     }
 
     private fun extractBackground(
@@ -869,11 +1245,49 @@ object OoxmlPptxParser {
             "diamond" -> Triple(SlideShapeKind.DIAMOND, 0f, emptyList())
             "rightArrow", "notchedRightArrow" -> Triple(SlideShapeKind.ARROW_RIGHT, 0f, emptyList())
             "leftArrow" -> Triple(SlideShapeKind.ARROW_LEFT, 0f, emptyList())
+            "upArrow" -> Triple(SlideShapeKind.ARROW_UP, 0f, emptyList())
+            "downArrow" -> Triple(SlideShapeKind.ARROW_DOWN, 0f, emptyList())
+            "leftRightArrow" -> Triple(SlideShapeKind.DOUBLE_ARROW_H, 0f, emptyList())
+            "parallelogram" -> Triple(SlideShapeKind.PARALLELOGRAM, 0f, emptyList())
+            "trapezoid" -> Triple(SlideShapeKind.TRAPEZOID, 0f, emptyList())
             "pentagon", "homePlate" -> Triple(SlideShapeKind.PENTAGON, 0f, emptyList())
             "hexagon" -> Triple(SlideShapeKind.HEXAGON, 0f, emptyList())
-            "star5", "star4", "star6", "star8" -> Triple(SlideShapeKind.STAR, 0f, emptyList())
+            "star5", "star4", "star6" -> Triple(SlideShapeKind.STAR, 0f, emptyList())
+            "star8", "star12" -> Triple(SlideShapeKind.STAR_8, 0f, emptyList())
+            "cloud" -> Triple(SlideShapeKind.CLOUD, 0f, emptyList())
+            "wedgeRectCallout", "wedgeRoundRectCallout" -> Triple(SlideShapeKind.CALLOUT_RECT, 0f, emptyList())
+            "wedgeEllipseCallout", "cloudCallout" -> Triple(SlideShapeKind.CALLOUT_OVAL, 0f, emptyList())
+            "flowChartProcess" -> Triple(SlideShapeKind.FLOWCHART_PROCESS, 0f, emptyList())
+            "flowChartDecision" -> Triple(SlideShapeKind.FLOWCHART_DECISION, 0f, emptyList())
+            "flowChartTerminator" -> Triple(SlideShapeKind.FLOWCHART_TERMINATOR, 0f, emptyList())
+            "leftBrace" -> Triple(SlideShapeKind.BRACE_LEFT, 0f, emptyList())
+            "rightBrace" -> Triple(SlideShapeKind.BRACE_RIGHT, 0f, emptyList())
             else -> Triple(SlideShapeKind.RECTANGLE, 0f, emptyList())
         }
+    }
+
+    private fun parseThemeSpec(themeDoc: Document?, themeColors: Map<String, Int>): PresentationThemeSpec {
+        val root = themeDoc?.documentElement
+        val name = root?.getAttribute("name")?.takeIf { it.isNotBlank() } ?: "Presentation Theme"
+        val fontScheme = root?.let { findFirstDescendant(it, "fontScheme") }
+        val titleFont = fontScheme?.let { firstChildByLocal(it, "majorFont") }
+            ?.let { firstChildByLocal(it, "latin") }?.getAttribute("typeface")
+            ?.takeIf { it.isNotBlank() } ?: "Calibri"
+        val bodyFont = fontScheme?.let { firstChildByLocal(it, "minorFont") }
+            ?.let { firstChildByLocal(it, "latin") }?.getAttribute("typeface")
+            ?.takeIf { it.isNotBlank() } ?: "Calibri"
+
+        return PresentationThemeSpec(
+            id = "imported_theme",
+            name = name,
+            primaryColorArgb = themeColors["accent1"] ?: PresentationThemes.DEFAULT.primaryColorArgb,
+            accentColorArgb = themeColors["accent2"] ?: PresentationThemes.DEFAULT.accentColorArgb,
+            backgroundColorArgb = themeColors["bg1"] ?: COLOR_WHITE,
+            titleColorArgb = themeColors["tx1"] ?: COLOR_BLACK,
+            bodyColorArgb = themeColors["tx2"] ?: themeColors["dk1"] ?: 0xFF374151.toInt(),
+            titleFontFamily = titleFont,
+            bodyFontFamily = bodyFont
+        )
     }
 
     private fun parseThemeColors(themeDoc: Document?): Map<String, Int> {
@@ -1110,8 +1524,9 @@ object OoxmlPptxParser {
             val id = rel.getAttribute("Id")
             val type = rel.getAttribute("Type")
             val target = rel.getAttribute("Target")
+            val mode = rel.getAttribute("TargetMode")
             if (id.isNotBlank() && target.isNotBlank()) {
-                map[id] = RelTarget(id, type, target)
+                map[id] = RelTarget(id, type, target, mode)
             }
         }
         return map
@@ -1175,6 +1590,16 @@ object OoxmlPptxParser {
         }
         return lines
     }
+
+    private fun serializeNodeToXml(node: Node): String? = runCatching {
+        val sw = StringWriter()
+        val transformer = TransformerFactory.newInstance().newTransformer().apply {
+            setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes")
+            setOutputProperty(OutputKeys.INDENT, "no")
+        }
+        transformer.transform(DOMSource(node), StreamResult(sw))
+        sw.toString()
+    }.getOrNull()
 
     private fun localName(el: Element): String {
         val n = el.tagName ?: el.nodeName

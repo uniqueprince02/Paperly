@@ -130,6 +130,7 @@ object FileOptionsConfig {
                 group1 += FileOptionRowSpec(FileOptionAction.CONVERT_TO_PDF, "Convert to PDF")
             }
             DocType.PPTX -> {
+                group1 += FileOptionRowSpec(FileOptionAction.EDIT, "Edit Slides")
                 group1 += FileOptionRowSpec(FileOptionAction.OPEN_SLIDES, "Open Slides")
                 group1 += FileOptionRowSpec(FileOptionAction.CONVERT_TO_PDF, "Convert to PDF")
             }

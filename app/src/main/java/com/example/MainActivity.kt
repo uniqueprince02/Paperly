@@ -589,6 +589,7 @@ fun PaperlyRootApp(
                             onOpenPinnedTool = { toolId ->
                                 when (toolId) {
                                     "NEW_SHEET" -> mainVm.createNewSpreadsheet()
+                                    "NEW_PPT" -> mainVm.createNewPresentation()
                                     "PAGE_COMPOSER" -> navController.navigate(PageComposerRoute)
                                     "MERGE", "IMAGES_TO_PDF", "BATCH", "DIFF", "CONVERT" -> {
                                         navController.navigate(ToolsHubRoute(toolId))

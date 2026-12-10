@@ -377,6 +377,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingPdfInitialTab = MutableStateFlow<String?>(null)
     val pendingPdfInitialTab: StateFlow<String?> = _pendingPdfInitialTab.asStateFlow()
 
+    private val _pendingPptxInitialEditMode = MutableStateFlow(false)
+    val pendingPptxInitialEditMode: StateFlow<Boolean> = _pendingPptxInitialEditMode.asStateFlow()
+
     private val _pendingComposerImages = MutableStateFlow<List<Pair<String, File>>>(emptyList())
     val pendingComposerImages: StateFlow<List<Pair<String, File>>> = _pendingComposerImages.asStateFlow()
 
@@ -1126,6 +1129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openDeviceDocument(
         item: DeviceDocumentItem,
         initialPdfTab: String? = null,
+        initialPptxEdit: Boolean = false,
         isColdExternalLaunch: Boolean = false,
         pushPreviousSession: Boolean = false
     ) {
@@ -1151,6 +1155,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (item.docType == DocType.PDF && !initialPdfTab.isNullOrBlank()) {
                     _pendingPdfInitialTab.value = initialPdfTab
+                }
+                if (item.docType == DocType.PPTX) {
+                    _pendingPptxInitialEditMode.value = initialPptxEdit
                 }
                 pushOrReplaceSession(session, pushPrevious = pushPreviousSession)
                 prefsRepo.addRecentFile(
@@ -1355,6 +1362,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openSingleUri(
         uri: Uri,
         initialPdfTab: String? = null,
+        initialPptxEdit: Boolean = false,
         isExternalOpen: Boolean = false,
         isColdExternalLaunch: Boolean = false,
         pushPreviousSession: Boolean = false
@@ -1395,6 +1403,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (inspected.docType == DocType.PDF && !initialPdfTab.isNullOrBlank()) {
                     _pendingPdfInitialTab.value = initialPdfTab
+                }
+                if (inspected.docType == DocType.PPTX) {
+                    _pendingPptxInitialEditMode.value = initialPptxEdit
                 }
                 pushOrReplaceSession(session, pushPrevious = pushPreviousSession)
                 prefsRepo.addRecentFile(
@@ -1572,6 +1583,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.XLSX))
         }
+    }
+
+    fun createNewPresentation(
+        layoutType: com.example.model.SlideLayoutType = com.example.model.SlideLayoutType.TITLE_SLIDE,
+        theme: com.example.model.PresentationThemeSpec = com.example.model.PresentationThemes.DEFAULT,
+        wide16x9: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val file = fileHelper.createTempFile("Presentation", "pptx")
+            val doc = pptxService.createBlankPresentation(layoutType, theme, wide16x9)
+            pptxService.savePresentation(doc, file)
+            _pendingPptxInitialEditMode.value = true
+            _activeSession.value = ActiveDocumentSession(
+                fileName = "Presentation.pptx",
+                workingFile = file,
+                docType = DocType.PPTX,
+                sizeBytes = file.length(),
+                isDirty = true
+            )
+            _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.PPTX))
+        }
+    }
+
+    fun consumePendingPptxInitialEditMode(): Boolean {
+        val flag = _pendingPptxInitialEditMode.value
+        _pendingPptxInitialEditMode.value = false
+        return flag
     }
 
     fun openGeneratedFileInWorkspace(file: File, name: String, docType: DocType) {

@@ -3,6 +3,10 @@ package com.example.service
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfDocument
 import com.example.model.PptxSlide
+import com.example.model.PresentationDocument
+import com.example.model.PresentationThemeSpec
+import com.example.model.PresentationThemes
+import com.example.model.SlideLayoutType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -14,7 +18,9 @@ import java.util.zip.ZipOutputStream
 
 class PptxService {
 
-    suspend fun readPptx(file: File): List<PptxSlide> = withContext(Dispatchers.IO) {
+    suspend fun readPptx(file: File): List<PptxSlide> = readPresentation(file).slides
+
+    suspend fun readPresentation(file: File): PresentationDocument = withContext(Dispatchers.IO) {
         val header = ByteArray(8)
         val headerLen = FileInputStream(file).use { it.read(header) }
         val isZip = headerLen >= 4 &&
@@ -26,12 +32,23 @@ class PptxService {
         if (!isZip) {
             val allBytes = file.readBytes()
             if (LegacyPptParser.isOle2File(allBytes)) {
-                return@withContext LegacyPptParser.parse(allBytes)
+                val parsedLegacy = LegacyPptParser.parse(allBytes)
+                val first = parsedLegacy.firstOrNull()
+                return@withContext PresentationDocument(
+                    slides = parsedLegacy,
+                    slideWidthPt = first?.slideWidthPt ?: 720f,
+                    slideHeightPt = first?.slideHeightPt ?: 540f,
+                    theme = PresentationThemes.DEFAULT,
+                    originalEntries = emptyMap(),
+                    sourceFormat = "ppt",
+                    dirtySlideIds = parsedLegacy.map { it.id }.toSet(),
+                    structureModified = true
+                )
             }
             throw IllegalStateException("Invalid PowerPoint file: unrecognized .ppt/.pptx container.")
         }
 
-        val entries = mutableMapOf<String, ByteArray>()
+        val entries = LinkedHashMap<String, ByteArray>()
         ZipInputStream(FileInputStream(file)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
@@ -42,7 +59,17 @@ class PptxService {
             }
         }
 
-        OoxmlPptxParser.parse(entries)
+        OoxmlPptxParser.parsePresentation(entries)
+    }
+
+    fun createBlankPresentation(
+        initialLayout: SlideLayoutType = SlideLayoutType.TITLE_SLIDE,
+        theme: PresentationThemeSpec = PresentationThemes.DEFAULT,
+        wide16x9: Boolean = true
+    ): PresentationDocument = PptxOoxmlWriter.createBlankPresentation(initialLayout, theme, wide16x9)
+
+    suspend fun savePresentation(document: PresentationDocument, outputFile: File): File = withContext(Dispatchers.IO) {
+        PptxOoxmlWriter.writePresentation(document, outputFile)
     }
 
     fun renderSlideToBitmap(slide: PptxSlide, width: Int = 1280, height: Int = 0): Bitmap {
@@ -74,19 +101,22 @@ class PptxService {
         outputZip
     }
 
+    /**
+     * Exports slides directly as vector Canvas graphics & text into Android [PdfDocument].
+     */
     suspend fun exportToPdf(slides: List<PptxSlide>, outputFile: File): File = withContext(Dispatchers.IO) {
         val pdf = PdfDocument()
         val pageWidth = 960
         slides.forEachIndexed { idx, slide ->
             val pageHeight = SlideBitmapRenderer.targetHeightForWidth(slide, pageWidth)
-            val bmp = renderSlideToBitmap(slide, width = pageWidth, height = pageHeight)
-            try {
-                val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create())
-                page.canvas.drawBitmap(bmp, 0f, 0f, null)
-                pdf.finishPage(page)
-            } finally {
-                bmp.recycle()
-            }
+            val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create())
+            SlideBitmapRenderer.drawSlideToCanvas(
+                slide = slide,
+                canvas = page.canvas,
+                outW = pageWidth.toFloat(),
+                outH = pageHeight.toFloat()
+            )
+            pdf.finishPage(page)
         }
         FileOutputStream(outputFile).use { pdf.writeTo(it) }
         pdf.close()

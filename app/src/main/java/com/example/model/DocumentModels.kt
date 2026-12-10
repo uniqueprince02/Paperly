@@ -355,7 +355,17 @@ data class PptxSlide(
     val slideWidthPt: Float = 720f,
     val slideHeightPt: Float = 540f,
     val background: SlideFill? = null,
-    val elements: List<SlideVisualElement> = emptyList()
+    val elements: List<SlideVisualElement> = emptyList(),
+    val id: String = UUID.randomUUID().toString(),
+    val masterElements: List<SlideVisualElement> = emptyList(),
+    val layoutType: SlideLayoutType = SlideLayoutType.BLANK,
+    val isHidden: Boolean = false,
+    val transition: SlideTransitionSpec = SlideTransitionSpec(),
+    val comments: List<SlideComment> = emptyList(),
+    val sourceSlidePath: String? = null,
+    val preservedUnsupportedNodes: List<String> = emptyList(),
+    val rawTimingXml: String? = null,
+    val showMasterShapes: Boolean = true
 )
 
 // --- Image Editor Models ---

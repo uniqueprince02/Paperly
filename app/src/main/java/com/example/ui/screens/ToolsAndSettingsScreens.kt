@@ -279,6 +279,7 @@ fun ToolsHubScreen(
                                 "DIFF" -> selectedTab = 4
                                 "CONVERT" -> selectedTab = 5
                                 "NEW_SHEET" -> mainVm.createNewSpreadsheet()
+                                "NEW_PPT" -> mainVm.createNewPresentation()
                                 "OPEN_WORD" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
                                 "OPEN_EXCEL" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
                                 "OPEN_PPT" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))

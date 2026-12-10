@@ -161,9 +161,10 @@ class PptxAndPptParserTest {
         assertEquals(540f, s1.slideHeightPt, 0.5f)
         assertEquals("www.studymafia.org", s1.title)
         assertEquals(SlideFill.Solid(0xFFFFFFFF.toInt()), s1.background)
-        // Must contain decorative master shape (Wave) + slide 1 title, NOT master prompt placeholder!
-        assertEquals(2, s1.elements.size)
-        val titleShape = s1.elements[1] as SlideVisualElement.ShapeElement
+        // Must keep decorative master shape (Wave) in masterElements (excluding master prompt placeholder) + slide 1 title in elements
+        assertEquals(1, s1.masterElements.size)
+        assertEquals(1, s1.elements.size)
+        val titleShape = s1.elements[0] as SlideVisualElement.ShapeElement
         val textBody = titleShape.textBody!!
         val titleRun = textBody.paragraphs.first().runs.first()
         assertEquals(40f, titleRun.fontSizePt, 0.1f)
