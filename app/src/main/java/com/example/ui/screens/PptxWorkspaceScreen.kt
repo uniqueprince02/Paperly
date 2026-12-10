@@ -87,6 +87,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -173,9 +174,9 @@ fun PptxWorkspaceScreen(
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
-    var isEditMode by remember { mutableStateOf(false) }
-    var isSlideSorterOpen by remember { mutableStateOf(false) }
-    var activeSlideIdx by remember { mutableIntStateOf(0) }
+    var isEditMode by rememberSaveable { mutableStateOf(false) }
+    var isSlideSorterOpen by rememberSaveable { mutableStateOf(false) }
+    var activeSlideIdx by rememberSaveable { mutableIntStateOf(0) }
     var selectedElementId by remember { mutableStateOf<String?>(null) }
     var selectedTableCell by remember { mutableStateOf(0 to 0) }
     var clipboardElement by remember { mutableStateOf<SlideVisualElement?>(null) }
@@ -209,8 +210,8 @@ fun PptxWorkspaceScreen(
     var isReplacingPicture by remember { mutableStateOf(false) }
     var showUnsavedExitDialog by remember { mutableStateOf(false) }
     var pendingRecoveryDraft by remember { mutableStateOf<PptxRecoveryDraftInfo?>(null) }
-    var isPresentationMode by remember { mutableStateOf(false) }
-    var presentationStartIdx by remember { mutableIntStateOf(0) }
+    var isPresentationMode by rememberSaveable { mutableStateOf(false) }
+    var presentationStartIdx by rememberSaveable { mutableIntStateOf(0) }
 
     val tvCastStatus by TvCastManager.status.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
