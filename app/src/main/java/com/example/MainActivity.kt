@@ -75,6 +75,7 @@ import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.ImageWorkspaceRoute
 import com.example.ui.navigation.PageComposerRoute
 import com.example.ui.navigation.PdfWorkspaceRoute
+import com.example.ui.navigation.PptTemplatesRoute
 import com.example.ui.navigation.PptxWorkspaceRoute
 import com.example.ui.navigation.ScannerRoute
 import com.example.ui.navigation.SettingsRoute
@@ -90,6 +91,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpreadsheetWorkspaceScreen
 import com.example.ui.screens.TextCodeWorkspaceScreen
 import com.example.ui.screens.ToolsHubScreen
+import com.example.ui.screens.pptx.PptCreatorScreen
 import com.example.ui.theme.PaperlyTheme
 
 class MainActivity : ComponentActivity() {
@@ -586,6 +588,7 @@ fun PaperlyRootApp(
                             },
                             onNewDocument = { mainVm.createNewDocx() },
                             onNewTextFile = { mainVm.createNewTextFile() },
+                            onNewPresentation = { navController.navigate(PptTemplatesRoute(openGalleryImmediately = false)) },
                             onOpenRecent = { item ->
                                 val parsed = runCatching { Uri.parse(item.uriString) }.getOrNull()
                                 if (parsed != null && item.uriString.isNotBlank()) {
@@ -603,7 +606,8 @@ fun PaperlyRootApp(
                             onOpenPinnedTool = { toolId ->
                                 when (toolId) {
                                     "NEW_SHEET" -> mainVm.createNewSpreadsheet()
-                                    "NEW_PPT" -> mainVm.createNewPresentation()
+                                    "NEW_PPT" -> navController.navigate(PptTemplatesRoute(openGalleryImmediately = false))
+                                    "PPT_TEMPLATES" -> navController.navigate(PptTemplatesRoute(openGalleryImmediately = true))
                                     "PAGE_COMPOSER" -> navController.navigate(PageComposerRoute)
                                     "MERGE", "IMAGES_TO_PDF", "BATCH", "DIFF", "CONVERT", "UNLOCK_PDF", "PROTECT_PDF" -> {
                                         navController.navigate(ToolsHubRoute(toolId))
@@ -737,8 +741,25 @@ fun PaperlyRootApp(
                         },
                         onOpenScannerFromImages = { navController.navigate(ScannerRoute(returnToImagesToPdf = true)) },
                         onOpenPageComposer = { navController.navigate(PageComposerRoute) },
+                        onOpenPptCreator = { openGallery ->
+                            navController.navigate(PptTemplatesRoute(openGalleryImmediately = openGallery))
+                        },
                         onNavigateBack = onWorkspaceNavigateBack,
                         onOpenPaperlyHome = if (openedExternally) onOpenPaperlyHome else null
+                    )
+                }
+
+                composable<PptTemplatesRoute> { entry ->
+                    val route = entry.toRoute<PptTemplatesRoute>()
+                    PptCreatorScreen(
+                        mainVm = mainVm,
+                        initialOpenGallery = route.openGalleryImmediately,
+                        onNavigateBack = { navController.popBackStack() },
+                        onOpenSettings = { navController.navigate(SettingsRoute()) },
+                        onOpenFileOptions = { target ->
+                            activePdfTabCallback = null
+                            activeOptionsTarget = target
+                        }
                     )
                 }
 

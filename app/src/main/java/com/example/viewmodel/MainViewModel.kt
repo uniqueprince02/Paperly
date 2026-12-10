@@ -49,7 +49,12 @@ import com.example.service.OcrService
 import com.example.service.ParsedExternalIntent
 import com.example.service.PdfService
 import com.example.service.PendingUpdateDownload
+import com.example.service.PptTemplateCatalog
+import com.example.service.PptTemplateDeckFactory
+import com.example.service.PptTemplateSpec
 import com.example.service.PptxService
+import com.example.service.CustomPptTemplateRecord
+import com.example.service.UserPptTemplateStore
 import com.example.service.ReleaseChangelogCatalog
 import com.example.service.ReleaseChangelogEntry
 import com.example.service.ReservedPaperlyName
@@ -396,6 +401,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingSecurityToolTarget = MutableStateFlow<SecurityToolTarget?>(null)
     val pendingSecurityToolTarget: StateFlow<SecurityToolTarget?> = _pendingSecurityToolTarget.asStateFlow()
+
+    private val _userPptTemplates = MutableStateFlow(
+        UserPptTemplateStore.loadCustomTemplates(application.filesDir)
+    )
+    val userPptTemplates: StateFlow<List<PptTemplateSpec>> = _userPptTemplates.asStateFlow()
 
     private var activeJob: Job? = null
     private var pageCountJob: Job? = null
@@ -1635,6 +1645,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isDirty = true
             )
             _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.PPTX))
+        }
+    }
+
+    fun createPresentationFromTemplate(
+        template: PptTemplateSpec,
+        customTitle: String? = null
+    ) {
+        viewModelScope.launch {
+            runTask("Creating Presentation", "Building ${template.title} slides...") {
+                val baseTitle = customTitle?.trim()?.takeIf { it.isNotBlank() }
+                    ?: if (template.isStarterQuickCard) "Presentation" else template.title
+                val safeBase = FileNamingEngine.validateFileBaseName(
+                    baseTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().trimEnd('.').ifBlank { "Presentation" }
+                ).sanitized.take(64).ifBlank { "Presentation" }
+                val targetFileName = FileNamingEngine.fullNameWithExtension(safeBase, "pptx")
+                val workingFile = fileHelper.createTempFile(safeBase, "pptx")
+
+                if (template.isCustom && !template.customFilePath.isNullOrBlank()) {
+                    val srcFile = File(template.customFilePath)
+                    if (!srcFile.exists() || srcFile.length() <= 0L) {
+                        throw IllegalStateException("Custom template file could not be found.")
+                    }
+                    withContext(Dispatchers.IO) {
+                        srcFile.copyTo(workingFile, overwrite = true)
+                    }
+                } else {
+                    val doc = withContext(Dispatchers.Default) {
+                        PptTemplateDeckFactory.buildPresentation(
+                            template = template,
+                            customDeckTitle = customTitle?.trim()?.takeIf { it.isNotBlank() }
+                        )
+                    }
+                    pptxService.savePresentation(doc, workingFile)
+                }
+
+                _pendingPptxInitialEditMode.value = true
+                _activeSession.value = ActiveDocumentSession(
+                    fileName = targetFileName,
+                    workingFile = workingFile,
+                    docType = DocType.PPTX,
+                    sizeBytes = workingFile.length(),
+                    isDirty = true
+                )
+                _navEvents.trySend(MainNavEvent.OpenWorkspace(DocType.PPTX))
+            }
+        }
+    }
+
+    fun importCustomPptTemplate(
+        uri: Uri,
+        onImported: (PptTemplateSpec) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) { fileHelper.inspectUri(uri) }
+                val ext = info.name.substringAfterLast('.', "").lowercase()
+                if (ext != "pptx" && ext != "ppt") {
+                    val msg = "Select a PowerPoint (.pptx or .ppt) file to add as a template."
+                    onError(msg)
+                    showToast(msg, MessageType.ERROR)
+                    return@launch
+                }
+                val tempCopy = withContext(Dispatchers.IO) {
+                    fileHelper.copyUriToTempFile(uri, info.name)
+                }
+                val parsedDoc = withContext(Dispatchers.IO) {
+                    pptxService.readPresentation(tempCopy)
+                }
+                if (parsedDoc.slides.isEmpty()) {
+                    val msg = "No slides found in ${info.name}."
+                    onError(msg)
+                    showToast(msg, MessageType.ERROR)
+                    return@launch
+                }
+
+                val filesDir = getApplication<Application>().filesDir
+                val id = java.util.UUID.randomUUID().toString().take(12)
+                val destFile = File(UserPptTemplateStore.templatesDir(filesDir), "$id.pptx")
+                val normalizedDoc = if (ext == "ppt") {
+                    parsedDoc.copy(
+                        sourceFormat = "pptx",
+                        dirtySlideIds = parsedDoc.slides.map { it.id }.toSet(),
+                        structureModified = true
+                    )
+                } else {
+                    parsedDoc
+                }
+                pptxService.savePresentation(normalizedDoc, destFile)
+
+                val firstBg = parsedDoc.slides.firstOrNull()?.background
+                val bgColor = when (firstBg) {
+                    is com.example.model.SlideFill.Solid -> firstBg.colorArgb
+                    is com.example.model.SlideFill.LinearGradient -> firstBg.colors.firstOrNull() ?: parsedDoc.theme.backgroundColorArgb
+                    else -> parsedDoc.theme.backgroundColorArgb
+                }
+                val cleanTitle = info.name.substringBeforeLast('.').ifBlank { "My Template" }
+                val record = CustomPptTemplateRecord(
+                    id = id,
+                    title = cleanTitle,
+                    slideCount = parsedDoc.slides.size,
+                    filePath = destFile.absolutePath,
+                    primaryColorArgb = parsedDoc.theme.primaryColorArgb,
+                    accentColorArgb = parsedDoc.theme.accentColorArgb,
+                    backgroundColorArgb = bgColor,
+                    titleColorArgb = parsedDoc.theme.titleColorArgb,
+                    bodyColorArgb = parsedDoc.theme.bodyColorArgb,
+                    titleFontFamily = parsedDoc.theme.titleFontFamily,
+                    bodyFontFamily = parsedDoc.theme.bodyFontFamily
+                )
+                val updated = withContext(Dispatchers.IO) {
+                    UserPptTemplateStore.registerCustomTemplate(filesDir, record)
+                }
+                _userPptTemplates.value = updated
+                val createdSpec = updated.firstOrNull { it.id == id }
+                showToast("Added \"$cleanTitle\" to My Templates", MessageType.INFO)
+                if (createdSpec != null) onImported(createdSpec)
+            } catch (e: Exception) {
+                val msg = e.message?.takeIf { it.isNotBlank() } ?: "Could not import PowerPoint template."
+                onError(msg)
+                showToast(msg, MessageType.ERROR)
+            }
+        }
+    }
+
+    fun deleteCustomPptTemplate(templateId: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                UserPptTemplateStore.deleteCustomTemplate(getApplication<Application>().filesDir, templateId)
+            }
+            _userPptTemplates.value = updated
+            showToast("Template removed")
         }
     }
 

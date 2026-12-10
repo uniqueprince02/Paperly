@@ -34,3 +34,6 @@ data class ScannerRoute(val returnToImagesToPdf: Boolean = false)
 
 @Serializable
 data object PageComposerRoute
+
+@Serializable
+data class PptTemplatesRoute(val openGalleryImmediately: Boolean = false)

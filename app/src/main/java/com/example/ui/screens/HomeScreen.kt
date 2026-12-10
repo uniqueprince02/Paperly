@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
@@ -210,6 +211,7 @@ fun HomeScreen(
     onPickImagesForPdf: () -> Unit,
     onNewDocument: () -> Unit,
     onNewTextFile: () -> Unit,
+    onNewPresentation: () -> Unit = {},
     onOpenRecent: (RecentFileItem) -> Unit,
     onClearRecents: () -> Unit,
     onOpenScanner: () -> Unit,
@@ -477,6 +479,7 @@ fun HomeScreen(
                                 QuickStartButtons(
                                     onNewDocument = onNewDocument,
                                     onNewTextFile = onNewTextFile,
+                                    onNewPresentation = onNewPresentation,
                                     onPickImagesForPdf = onPickImagesForPdf
                                 )
                             }
@@ -487,6 +490,7 @@ fun HomeScreen(
                             QuickStartButtons(
                                 onNewDocument = onNewDocument,
                                 onNewTextFile = onNewTextFile,
+                                onNewPresentation = onNewPresentation,
                                 onPickImagesForPdf = onPickImagesForPdf
                             )
                         }
@@ -1818,6 +1822,7 @@ private fun HeroGlassSecondaryPillButton(
 private fun QuickStartButtons(
     onNewDocument: () -> Unit,
     onNewTextFile: () -> Unit,
+    onNewPresentation: () -> Unit,
     onPickImagesForPdf: () -> Unit
 ) {
     val fontScale = LocalDensity.current.fontScale
@@ -1825,7 +1830,7 @@ private fun QuickStartButtons(
         val stackRow = ResponsiveLayoutRules.shouldStackSideBySideButtons(
             availableWidthDp = maxWidth.value,
             fontScale = fontScale,
-            minLabelWidthAt1xDp = 86f,
+            minLabelWidthAt1xDp = 92f,
             extraChromePerButtonDp = 50f
         )
         if (stackRow) {
@@ -1857,52 +1862,97 @@ private fun QuickStartButtons(
                     Spacer(Modifier.width(6.dp))
                     Text("New Text", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
+                FilledTonalButton(
+                    onClick = onNewPresentation,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_new_slides_button")
+                ) {
+                    Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New Slides", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onPickImagesForPdf,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_images_to_pdf_button")
+                ) {
+                    Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Images to PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
             }
         } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onNewDocument,
-                    shape = MaterialTheme.shapes.medium,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_new_document_button")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("New Doc", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    FilledTonalButton(
+                        onClick = onNewDocument,
+                        shape = MaterialTheme.shapes.medium,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_new_document_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New Doc", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(
+                        onClick = onNewTextFile,
+                        shape = MaterialTheme.shapes.medium,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_new_text_button")
+                    ) {
+                        Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New Text", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                FilledTonalButton(
-                    onClick = onNewTextFile,
-                    shape = MaterialTheme.shapes.medium,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_new_text_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("New Text", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    FilledTonalButton(
+                        onClick = onNewPresentation,
+                        shape = MaterialTheme.shapes.medium,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_new_slides_button")
+                    ) {
+                        Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New Slides", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onPickImagesForPdf,
+                        shape = MaterialTheme.shapes.medium,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_images_to_pdf_button")
+                    ) {
+                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Images to PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
-    }
-    OutlinedButton(
-        onClick = onPickImagesForPdf,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .testTag("home_images_to_pdf_button")
-    ) {
-        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("Images to PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 

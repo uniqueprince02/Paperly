@@ -133,6 +133,7 @@ fun ToolsHubScreen(
     onOpenPdfToolPicker: (String) -> Unit,
     onOpenScannerFromImages: () -> Unit,
     onOpenPageComposer: () -> Unit,
+    onOpenPptCreator: (Boolean) -> Unit = {},
     onNavigateBack: () -> Unit,
     onOpenPaperlyHome: (() -> Unit)? = null
 ) {
@@ -283,7 +284,8 @@ fun ToolsHubScreen(
                                 "UNLOCK_PDF" -> selectedTab = 6
                                 "PROTECT_PDF" -> selectedTab = 7
                                 "NEW_SHEET" -> mainVm.createNewSpreadsheet()
-                                "NEW_PPT" -> mainVm.createNewPresentation()
+                                "NEW_PPT" -> onOpenPptCreator(false)
+                                "PPT_TEMPLATES" -> onOpenPptCreator(true)
                                 "OPEN_WORD" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
                                 "OPEN_EXCEL" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))
                                 "OPEN_PPT" -> openOfficeViewerLauncher.launch(arrayOf("*/*"))

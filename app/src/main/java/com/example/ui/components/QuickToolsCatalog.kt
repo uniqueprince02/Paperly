@@ -36,7 +36,8 @@ object QuickToolsCatalog {
         QuickToolItem("OPEN_EXCEL", "Excel Editor", "View & edit XLSX/CSV", Icons.Default.TableChart),
         QuickToolItem("NEW_SHEET", "New Sheet", "Blank XLSX workbook", Icons.Default.AddCircleOutline),
         QuickToolItem("OPEN_PPT", "PPT Editor", "View & edit PPTX/PPT", Icons.Default.Slideshow),
-        QuickToolItem("NEW_PPT", "New Slides", "Blank PPTX deck", Icons.Default.AddCircleOutline)
+        QuickToolItem("NEW_PPT", "PPT Creator", "Blank & starter templates", Icons.Default.AddCircleOutline),
+        QuickToolItem("PPT_TEMPLATES", "PPT Templates", "Designer slide decks", Icons.Default.GridView)
     )
 
     val converterTools = listOf(
