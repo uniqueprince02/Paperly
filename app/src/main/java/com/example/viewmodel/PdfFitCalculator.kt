@@ -73,8 +73,9 @@ object PdfFitCalculator {
 
     fun targetBitmapWidthPx(pageWidthDp: Float, density: Float): Int {
         val rawPx = (pageWidthDp * density.coerceAtLeast(1f)).roundToInt()
-        // Quantize slightly to 32px buckets to prevent excessive cache churn during continuous pinch gestures
-        val bucketed = ((rawPx + 16) / 32) * 32
-        return bucketed.coerceIn(240, 2400)
+        // Quantize to 256px resolution tiers so continuous pinch-to-zoom smoothly scales the
+        // existing bitmap without constant cache churn or re-render stalls.
+        val bucketed = ((rawPx + 128) / 256) * 256
+        return bucketed.coerceIn(512, 2400)
     }
 }

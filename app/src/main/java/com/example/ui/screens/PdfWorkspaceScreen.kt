@@ -145,7 +145,6 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.FileOptionsTarget
-import com.example.ui.components.GlassFloatingPill
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LoadingStateView
 import com.example.ui.components.MessageType
@@ -168,8 +167,10 @@ import com.example.viewmodel.PdfUiState
 import com.example.viewmodel.PdfWorkspaceViewModel
 import com.example.viewmodel.PdfWorkspaceViewModelFactory
 import com.example.viewmodel.RenameTargetInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -1323,13 +1324,8 @@ private fun PdfViewTab(
                                 pdfVm.setZoom(next)
                             }) { Text("-") }
                             val zoomPct = (currentDisplayDp.relativeToFitWidth * 100f).roundToInt()
-                            val zoomLabel = if (state.fitMode == PdfFitMode.CUSTOM) {
-                                "Custom zoom (${zoomPct}%)"
-                            } else {
-                                "${zoomPct}%"
-                            }
                             Text(
-                                text = zoomLabel,
+                                text = "${zoomPct}%",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (state.fitMode == PdfFitMode.CUSTOM) BurntOrange else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -1615,20 +1611,6 @@ private fun PdfViewTab(
                 externalGoToDialogOpen = showJumpDialog,
                 onDismissExternalGoToDialog = { showJumpDialog = false }
             )
-
-            if (isZoomed) {
-                GlassFloatingPill(
-                    text = "Custom zoom (${(currentDisplayDp.relativeToFitWidth * 100f).roundToInt()}%) • Reset",
-                    isDark = isDark,
-                    reduceTransparency = reduceTransparency,
-                    onClick = { pdfVm.selectFitMode(PdfFitMode.FIT_WIDTH) },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(14.dp)
-                        .testTag("pdf_reset_zoom_pill")
-                )
-            }
         }
     }
 }
@@ -1691,12 +1673,50 @@ fun PdfRenderedPageCard(
     annotations: List<PdfAnnotation> = emptyList(),
     onLongPress: (() -> Unit)? = null
 ) {
-    val bmp by produceState<Bitmap?>(initialValue = null, pageIndex, darkReadingMode, targetRenderWidthPx) {
-        value = pdfVm.getOrRenderPage(pageIndex, targetRenderWidthPx, darkReadingMode)
+    val docKey = pdfVm.currentDocumentKey()
+    var displayedBmp by remember(docKey, pageIndex) {
+        mutableStateOf(pdfVm.getBestCachedBitmap(pageIndex, targetRenderWidthPx, darkReadingMode))
     }
+    var displayedDarkMode by remember(docKey, pageIndex) {
+        mutableStateOf(darkReadingMode)
+    }
+
+    LaunchedEffect(docKey, pageIndex, darkReadingMode, targetRenderWidthPx) {
+        val cached = pdfVm.getBestCachedBitmap(pageIndex, targetRenderWidthPx, darkReadingMode)
+        if (cached != null && !cached.isRecycled) {
+            val current = displayedBmp
+            if (current == null || current.isRecycled ||
+                displayedDarkMode != darkReadingMode ||
+                abs(cached.width - targetRenderWidthPx) <= abs(current.width - targetRenderWidthPx)
+            ) {
+                displayedBmp = cached
+                displayedDarkMode = darkReadingMode
+            }
+            if (abs(cached.width - targetRenderWidthPx) <= 16) {
+                return@LaunchedEffect
+            }
+        }
+
+        val current = displayedBmp
+        val hasVisibleSameMode = current != null && !current.isRecycled && displayedDarkMode == darkReadingMode
+        if (hasVisibleSameMode) {
+            // Brief settle window so continuous pinch-zoom doesn't churn PdfRenderer mid-gesture
+            delay(110L)
+        }
+
+        val rendered = pdfVm.getOrRenderPage(pageIndex, targetRenderWidthPx, darkReadingMode)
+        if (rendered != null && !rendered.isRecycled) {
+            displayedBmp = rendered
+            displayedDarkMode = darkReadingMode
+        }
+    }
+
+    val paperBg = if (darkReadingMode) Color(0xFF1A1E28) else Color(0xFFFDFCFB)
+    val bmp = displayedBmp?.takeIf { !it.isRecycled }
 
     Card(
         shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = paperBg),
         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = Modifier
             .size(width = pageWidthDp, height = pageHeightDp)
@@ -1708,10 +1728,10 @@ fun PdfRenderedPageCard(
                 } else Modifier
             )
     ) {
-        if (bmp != null && !bmp!!.isRecycled) {
+        if (bmp != null) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Image(
-                    bitmap = bmp!!.asImageBitmap(),
+                    bitmap = bmp.asImageBitmap(),
                     contentDescription = "PDF Page ${pageIndex + 1}",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.FillBounds
@@ -1724,10 +1744,14 @@ fun PdfRenderedPageCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface),
+                    .background(paperBg),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Rendering page ${pageIndex + 1}...", style = MaterialTheme.typography.bodySmall)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(28.dp),
+                    strokeWidth = 2.5.dp,
+                    color = BurntOrange
+                )
             }
         }
     }

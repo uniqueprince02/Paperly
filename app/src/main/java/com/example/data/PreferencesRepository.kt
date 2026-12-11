@@ -54,6 +54,18 @@ class PreferencesRepository(private val context: Context) {
         val LAST_SEEN_BUBBLE_VERSION_CODE = intPreferencesKey("last_seen_bubble_version_code")
     }
 
+    companion object {
+        const val RECENT_FILES_RETENTION_MS: Long = 24L * 60L * 60L * 1000L
+
+        internal fun filterActiveRecentFiles(
+            items: List<RecentFileItem>,
+            nowMs: Long = System.currentTimeMillis(),
+            retentionMs: Long = RECENT_FILES_RETENTION_MS
+        ): List<RecentFileItem> = items.filter { item ->
+            item.lastOpenedMs > 0L && (nowMs - item.lastOpenedMs) < retentionMs
+        }
+    }
+
     val settingsFlow: Flow<AppSettings> = context.paperlyDataStore.data.map { prefs ->
         SettingsMigrationEngine.migrateRawSettings(prefs[Keys.SETTINGS]).settings
     }
@@ -63,7 +75,9 @@ class PreferencesRepository(private val context: Context) {
         if (raw.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching { json.decodeFromString<List<RecentFileItem>>(raw) }.getOrDefault(emptyList())
+            val decoded = runCatching { json.decodeFromString<List<RecentFileItem>>(raw) }
+                .getOrDefault(emptyList())
+            filterActiveRecentFiles(decoded)
         }
     }
 
@@ -213,6 +227,20 @@ class PreferencesRepository(private val context: Context) {
                 }
             }
 
+            val rawRecents = prefs[Keys.RECENT_FILES]
+            if (!rawRecents.isNullOrBlank()) {
+                val decodedRecents = runCatching { json.decodeFromString<List<RecentFileItem>>(rawRecents) }
+                    .getOrNull() ?: emptyList()
+                val activeRecents = filterActiveRecentFiles(decodedRecents)
+                if (activeRecents.size != decodedRecents.size) {
+                    if (activeRecents.isEmpty()) {
+                        prefs.remove(Keys.RECENT_FILES)
+                    } else {
+                        prefs[Keys.RECENT_FILES] = json.encodeToString(activeRecents)
+                    }
+                }
+            }
+
             prevVersion = prefs[Keys.LAST_INSTALLED_VERSION_CODE] ?: 0
             if (prevVersion != currentVersionCode) {
                 prefs[Keys.LAST_INSTALLED_VERSION_CODE] = currentVersionCode
@@ -327,9 +355,11 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun renameRecentFile(oldName: String, oldSizeBytes: Long, newName: String, newUriString: String? = null) {
         context.paperlyDataStore.edit { prefs ->
-            val current = prefs[Keys.RECENT_FILES]?.let {
-                runCatching { json.decodeFromString<List<RecentFileItem>>(it) }.getOrNull()
-            } ?: emptyList()
+            val current = filterActiveRecentFiles(
+                prefs[Keys.RECENT_FILES]?.let {
+                    runCatching { json.decodeFromString<List<RecentFileItem>>(it) }.getOrNull()
+                } ?: emptyList()
+            )
             val updated = current.map { item ->
                 if (item.name == oldName && (oldSizeBytes <= 0L || item.sizeBytes == oldSizeBytes)) {
                     item.copy(
@@ -340,20 +370,44 @@ class PreferencesRepository(private val context: Context) {
                     item
                 }
             }
-            prefs[Keys.RECENT_FILES] = json.encodeToString(updated)
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.RECENT_FILES)
+            } else {
+                prefs[Keys.RECENT_FILES] = json.encodeToString(updated)
+            }
         }
     }
 
     suspend fun addRecentFile(item: RecentFileItem) {
         context.paperlyDataStore.edit { prefs ->
-            val current = prefs[Keys.RECENT_FILES]?.let {
-                runCatching { json.decodeFromString<List<RecentFileItem>>(it) }.getOrNull()
-            } ?: emptyList()
+            val current = filterActiveRecentFiles(
+                prefs[Keys.RECENT_FILES]?.let {
+                    runCatching { json.decodeFromString<List<RecentFileItem>>(it) }.getOrNull()
+                } ?: emptyList()
+            )
             val updated = (listOf(item) + current.filterNot {
                 it.name == item.name && it.sizeBytes == item.sizeBytes
             }).take(15)
             prefs[Keys.RECENT_FILES] = json.encodeToString(updated)
         }
+    }
+
+    suspend fun pruneExpiredRecentFiles(nowMs: Long = System.currentTimeMillis()): Boolean {
+        var prunedAny = false
+        context.paperlyDataStore.edit { prefs ->
+            val raw = prefs[Keys.RECENT_FILES] ?: return@edit
+            val current = runCatching { json.decodeFromString<List<RecentFileItem>>(raw) }.getOrNull() ?: emptyList()
+            val active = filterActiveRecentFiles(current, nowMs = nowMs)
+            if (active.size != current.size) {
+                prunedAny = true
+                if (active.isEmpty()) {
+                    prefs.remove(Keys.RECENT_FILES)
+                } else {
+                    prefs[Keys.RECENT_FILES] = json.encodeToString(active)
+                }
+            }
+        }
+        return prunedAny
     }
 
     suspend fun getPdfFitMode(fileKey: String): com.example.viewmodel.PdfFitMode? {

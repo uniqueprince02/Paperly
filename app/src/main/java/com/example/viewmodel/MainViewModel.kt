@@ -89,6 +89,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -598,9 +599,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            prefsRepo.pruneExpiredRecentFiles()
+        }
+        viewModelScope.launch {
             recentFiles.collect { items ->
                 scheduleRecentPageCountResolution(items)
                 PaperlyQuickWidgetProvider.requestWidgetUpdate(getApplication())
+            }
+        }
+        viewModelScope.launch {
+            recentFiles.collectLatest { items ->
+                if (items.isEmpty()) return@collectLatest
+                val oldestOpenedMs = items.minOf { it.lastOpenedMs }
+                val waitMs = (oldestOpenedMs + PreferencesRepository.RECENT_FILES_RETENTION_MS - System.currentTimeMillis())
+                    .coerceAtLeast(1_000L)
+                delay(waitMs)
+                prefsRepo.pruneExpiredRecentFiles()
             }
         }
         viewModelScope.launch {
@@ -2918,6 +2932,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppForegrounded() {
+        viewModelScope.launch {
+            runCatching { prefsRepo.pruneExpiredRecentFiles() }
+        }
         onAppResumedForPendingUpdate()
         if (!isStartupMigrationCompleted) return
         val currentSettings = settings.value

@@ -106,13 +106,7 @@ class PdfWorkspaceViewModel(
     private val _state = MutableStateFlow(PdfUiState())
     val state: StateFlow<PdfUiState> = _state.asStateFlow()
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(24) {
-        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
-            if (evicted && !oldValue.isRecycled) {
-                oldValue.recycle()
-            }
-        }
-    }
+    private val bitmapCache = LruCache<String, Bitmap>(36)
 
     private val undoStack = ArrayDeque<List<PdfAnnotation>>()
     private val redoStack = ArrayDeque<List<PdfAnnotation>>()
@@ -305,6 +299,30 @@ class PdfWorkspaceViewModel(
                 }
             }
         }
+    }
+
+    fun currentDocumentKey(): String? = _state.value.currentFile?.absolutePath
+
+    fun getBestCachedBitmap(pageIndex: Int, preferredWidthPx: Int, darkMode: Boolean): Bitmap? {
+        val filePath = _state.value.currentFile?.absolutePath ?: return null
+        val exactKey = "${filePath}_${pageIndex}_${preferredWidthPx}_$darkMode"
+        bitmapCache.get(exactKey)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val prefix = "${filePath}_${pageIndex}_"
+        val suffix = "_$darkMode"
+        var bestBmp: Bitmap? = null
+        var bestScore = Int.MAX_VALUE
+        for ((k, bmp) in bitmapCache.snapshot()) {
+            if (k.startsWith(prefix) && k.endsWith(suffix) && !bmp.isRecycled) {
+                val diff = kotlin.math.abs(bmp.width - preferredWidthPx)
+                val penalty = if (bmp.width < preferredWidthPx / 2) diff + 10_000 else diff
+                if (penalty < bestScore) {
+                    bestScore = penalty
+                    bestBmp = bmp
+                }
+            }
+        }
+        return bestBmp
     }
 
     suspend fun getOrRenderPage(pageIndex: Int, widthPx: Int, darkMode: Boolean): Bitmap? {

@@ -81,4 +81,17 @@ class PdfFitCalculatorTest {
         assertEquals(384f * 2f, custom.widthDp, 0.1f)
         assertEquals(2f, custom.relativeToFitWidth, 0.01f)
     }
+
+    @Test
+    fun targetBitmapWidthPxBucketsPinchZoomIntoStableTiers() {
+        val w1 = PdfFitCalculator.targetBitmapWidthPx(pageWidthDp = 384f, density = 3f) // 1152px -> 1280
+        val w2 = PdfFitCalculator.targetBitmapWidthPx(pageWidthDp = 405f, density = 3f) // 1215px -> 1280
+        val w3 = PdfFitCalculator.targetBitmapWidthPx(pageWidthDp = 900f, density = 3f) // 2700px -> clamped 2400
+        val wMin = PdfFitCalculator.targetBitmapWidthPx(pageWidthDp = 80f, density = 1f) // 80px -> clamped 512
+
+        assertEquals(1280, w1)
+        assertEquals(w1, w2)
+        assertEquals(2400, w3)
+        assertEquals(512, wMin)
+    }
 }
