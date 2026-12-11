@@ -234,7 +234,7 @@ fun SettingsScreen(
                 isTablet = isTablet,
                 isLandscapeCompact = isLandscapeCompact
             )
-            val fadeEdgeHeightDp = GlassHeaderMetrics.FADE_EDGE_HEIGHT_DP.dp
+            val fadeEdgeHeightDp = 26.dp
             val bodyTopPaddingDp = if (headerBodyHeightPx > 0) {
                 with(density) { headerBodyHeightPx.toDp() } + 10.dp
             } else {
@@ -338,45 +338,6 @@ fun SettingsScreen(
                             enabled = dynamicSupported,
                             modifier = Modifier.testTag("settings_dynamic_color_switch")
                         )
-                    }
-
-                    if (dynamicSupported) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    mainVm.setMatchWallpaperUpdateColors(!settings.matchWallpaperUpdateColors)
-                                }
-                                .padding(vertical = 4.dp)
-                                .testTag("settings_match_wallpaper_update_colors_row"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f).padding(end = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Match wallpaper colours",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Tint the update dot, bubble, and card accents from your wallpaper",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = settings.matchWallpaperUpdateColors,
-                                onCheckedChange = { mainVm.setMatchWallpaperUpdateColors(it) },
-                                modifier = Modifier.testTag("settings_match_wallpaper_update_colors_switch")
-                            )
-                        }
                     }
                 }
 
@@ -1181,6 +1142,7 @@ fun SettingsScreen(
                     backdropLayer = backdropLayer,
                     fadeDirection = GlassFadeEdgeDirection.BOTTOM,
                     fadeHeight = fadeEdgeHeightDp,
+                    blurRadius = 34.dp,
                     backdropOffsetYPx = 0f,
                     showHairline = isScrolled,
                     modifier = Modifier.matchParentSize()

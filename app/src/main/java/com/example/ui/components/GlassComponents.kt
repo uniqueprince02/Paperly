@@ -105,8 +105,8 @@ object GlassHeaderMetrics {
     const val LANDSCAPE_COMPACT_TOP_GAP_DP = 2f
     const val HEADER_VERTICAL_PADDING_DP = 6f
     const val HEADER_HORIZONTAL_PADDING_DP = 20f
-    const val FADE_EDGE_HEIGHT_DP = 18f
-    const val BACKDROP_BLUR_RADIUS_DP = 20f
+    const val FADE_EDGE_HEIGHT_DP = 22f
+    const val BACKDROP_BLUR_RADIUS_DP = 28f
     const val SCROLL_HAIRLINE_THRESHOLD_DP = 4f
     const val HAIRLINE_MAX_ALPHA = 0.12f
 
@@ -229,7 +229,7 @@ private fun createPlatformBlurEffect(radiusPx: Float): RenderEffect {
 /**
  * Renders the translucent gradient glass surface behind a pinned header or bottom bar.
  * On Android 12+ (when Reduce Transparency & Power Saving are off), blurs the sibling
- * [backdropLayer] behind the bar (~20dp radius) and fades both blur and glass tint to 0%
+ * [backdropLayer] behind the bar (~28dp radius) and fades both blur and glass tint to 0%
  * alpha over [fadeHeight] with zero hard divider cut.
  */
 @Composable
@@ -257,11 +257,11 @@ fun GradientGlassOverlayBackdrop(
     val glassTint = when {
         canUseBackdropBlur && isDark -> {
             lerp(MaterialTheme.colorScheme.surfaceContainerLowest, Color(0xFF0D1422), 0.45f)
-                .copy(alpha = 0.68f)
+                .copy(alpha = 0.60f)
         }
         canUseBackdropBlur && !isDark -> {
             lerp(MaterialTheme.colorScheme.surface, Color(0xFFFDFCF9), 0.55f)
-                .copy(alpha = 0.72f)
+                .copy(alpha = 0.66f)
         }
         a11y.reduceTransparency -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)
         isDark -> {

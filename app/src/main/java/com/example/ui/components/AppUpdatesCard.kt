@@ -175,7 +175,7 @@ fun AppUpdatesGlassCard(
     val updatePalette = rememberUpdatePalette(
         isDark = isDark,
         reduceTransparency = reduceTransparency,
-        matchWallpaperColors = settings.matchWallpaperUpdateColors
+        matchWallpaperColors = true
     )
     val accent = updatePalette.cardAccent
     val onAccent = updatePalette.cardOnAccent

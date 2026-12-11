@@ -178,7 +178,6 @@ import com.example.ui.components.GlassHeaderMetrics
 import com.example.ui.components.GradientGlassOverlayBackdrop
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.NewUpdateSpeechBubble
-import com.example.ui.components.PaperlyLogo
 import com.example.ui.components.PaperlyWordmark
 import com.example.ui.components.QuickToolItem
 import com.example.ui.components.QuickToolsCatalog
@@ -312,7 +311,7 @@ fun HomeScreen(
     val updatePalette = rememberUpdatePalette(
         isDark = isDark,
         reduceTransparency = a11y.reduceTransparency,
-        matchWallpaperColors = settings.matchWallpaperUpdateColors
+        matchWallpaperColors = true
     )
 
     BackHandler(enabled = isSelectionMode) {
@@ -894,22 +893,15 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f).padding(end = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                PaperlyLogo(size = 48.dp)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    PaperlyWordmark(fontSize = 24.sp)
-                                    Text(
-                                        text = "Every document, made simple.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                PaperlyWordmark(fontSize = 24.sp)
+                                Text(
+                                    text = "Every document, made simple.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
