@@ -149,7 +149,9 @@ object PptxOoxmlWriter {
 
         // Ensure essential base package structure exists
         out["_rels/.rels"] = baseEntries["_rels/.rels"] ?: buildRootRelsXml().toByteArray(Charsets.UTF_8)
-        out.putIfAbsent("ppt/theme/theme1.xml", buildThemeXml(document.theme).toByteArray(Charsets.UTF_8))
+        if (document.structureModified || !out.containsKey("ppt/theme/theme1.xml")) {
+            out["ppt/theme/theme1.xml"] = buildThemeXml(document.theme).toByteArray(Charsets.UTF_8)
+        }
         out.putIfAbsent("ppt/slideMasters/slideMaster1.xml", buildSlideMasterXml().toByteArray(Charsets.UTF_8))
         out.putIfAbsent(
             "ppt/slideMasters/_rels/slideMaster1.xml.rels",
@@ -814,9 +816,23 @@ object PptxOoxmlWriter {
                 if (r.strikethrough) append(" strike=\"sngStrike\"")
                 if (r.baselineOffset != 0) append(" baseline=\"${r.baselineOffset}\"")
                 append(" dirty=\"0\">\n")
+                if (r.textOutlineColorArgb != null && r.textOutlineWidthPt > 0f) {
+                    val outW = (r.textOutlineWidthPt.coerceIn(0.4f, 8f) * EMU_PER_PT).roundToInt()
+                    append("                <a:ln w=\"$outW\">")
+                    appendSrgbFill(r.textOutlineColorArgb)
+                    append("</a:ln>\n")
+                }
                 append("                ")
                 appendSrgbFill(r.colorArgb)
                 append("\n")
+                if (r.shadow) {
+                    val shCol = r.shadowColorArgb ?: 0x96000000.toInt()
+                    val blurEmu = (r.shadowRadiusPt.coerceIn(0.6f, 10f) * EMU_PER_PT).roundToInt()
+                    val distEmu = (r.shadowRadiusPt.coerceIn(0.6f, 10f) * 0.8f * EMU_PER_PT).roundToInt()
+                    append("                <a:effectLst><a:outerShdw blurRad=\"$blurEmu\" dist=\"$distEmu\" dir=\"2700000\">")
+                    appendSrgbClr(shCol)
+                    append("</a:outerShdw></a:effectLst>\n")
+                }
                 r.highlightColorArgb?.let { hi ->
                     append("                <a:highlight>")
                     appendSrgbClr(hi)

@@ -35,9 +35,11 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FormatColorText
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -93,6 +95,8 @@ fun PptxBottomStripAndQuickBar(
     onQuickInsertTable: () -> Unit,
     onQuickToggleDraw: () -> Unit,
     onOpenLayoutPicker: () -> Unit,
+    onOpenStylePicker: () -> Unit,
+    onOpenThemePicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val thumbListState = rememberLazyListState()
@@ -318,7 +322,9 @@ fun PptxBottomStripAndQuickBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     QuickBarIcon(Icons.Default.Add, "New Slide", "pptx_quick_new_slide", onAddSlideClick)
+                    QuickBarIcon(Icons.Default.Palette, "Theme", "pptx_quick_theme", onOpenThemePicker)
                     QuickBarIcon(Icons.Default.Dashboard, "Layout", "pptx_quick_layout", onOpenLayoutPicker)
+                    QuickBarIcon(Icons.Default.FormatColorText, "Style", "pptx_quick_style", onOpenStylePicker)
                     QuickBarIcon(Icons.Default.TextFields, "Text Box", "pptx_quick_textbox", onQuickInsertTextBox)
                     QuickBarIcon(Icons.Default.AddPhotoAlternate, "Picture", "pptx_quick_picture", onQuickInsertPicture)
                     QuickBarIcon(Icons.Default.Category, "Shapes", "pptx_quick_shapes", onQuickInsertShape)

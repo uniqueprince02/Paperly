@@ -911,6 +911,16 @@ object OoxmlPptxParser {
             ?: defRPr?.let { firstChildByLocal(it, "effectLst") }?.let { firstChildByLocal(it, "outerShdw") }
         val hasShadow = outerShdw != null
         val shadowColorArgb = outerShdw?.let { extractColorChild(it, colorMap) }
+        val shadowRadiusPt = outerShdw?.getAttribute("blurRad")?.toFloatOrNull()
+            ?.let { (it / 12700f).coerceIn(0.6f, 10f) } ?: 2.5f
+
+        val lnEl = rPr?.let { firstChildByLocal(it, "ln") } ?: defRPr?.let { firstChildByLocal(it, "ln") }
+        val textOutlineColorArgb = if (lnEl != null && firstChildByLocal(lnEl, "noFill") == null) {
+            firstChildByLocal(lnEl, "solidFill")?.let { parseColorNode(it, colorMap) }
+        } else null
+        val textOutlineWidthPt = if (textOutlineColorArgb != null && lnEl != null) {
+            (lnEl.getAttribute("w").toFloatOrNull()?.let { it / 12700f } ?: 1.25f).coerceIn(0.4f, 8f)
+        } else 0f
 
         return SlideTextRun(
             text = text,
@@ -924,7 +934,10 @@ object OoxmlPptxParser {
             baselineOffset = baselineOffset,
             fontFamily = typeface,
             shadow = hasShadow,
-            shadowColorArgb = shadowColorArgb
+            shadowColorArgb = shadowColorArgb,
+            shadowRadiusPt = shadowRadiusPt,
+            textOutlineColorArgb = textOutlineColorArgb,
+            textOutlineWidthPt = textOutlineWidthPt
         )
     }
 

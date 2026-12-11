@@ -167,7 +167,10 @@ data class SlideTextRun(
     val baselineOffset: Int = 0,
     val fontFamily: String = "Sans",
     val shadow: Boolean = false,
-    val shadowColorArgb: Int? = null
+    val shadowColorArgb: Int? = null,
+    val shadowRadiusPt: Float = 2.5f,
+    val textOutlineColorArgb: Int? = null,
+    val textOutlineWidthPt: Float = 0f
 )
 
 data class SlideParagraph(
@@ -318,8 +321,8 @@ object PresentationThemes {
             backgroundColorArgb = 0xFFFAF6F2.toInt(),
             titleColorArgb = 0xFF1F1A17.toInt(),
             bodyColorArgb = 0xFF4A3F38.toInt(),
-            titleFontFamily = "Georgia",
-            bodyFontFamily = "Sans"
+            titleFontFamily = "Playfair Display",
+            bodyFontFamily = "Plus Jakarta Sans"
         ),
         PresentationThemeSpec(
             id = "midnight_slate",
@@ -329,52 +332,8 @@ object PresentationThemes {
             backgroundColorArgb = 0xFF0F172A.toInt(),
             titleColorArgb = 0xFFF8FAFC.toInt(),
             bodyColorArgb = 0xFFCBD5E1.toInt(),
-            titleFontFamily = "Sans",
-            bodyFontFamily = "Sans"
-        ),
-        PresentationThemeSpec(
-            id = "emerald_horizon",
-            name = "Emerald",
-            primaryColorArgb = 0xFF065F46.toInt(),
-            accentColorArgb = 0xFF10B981.toInt(),
-            backgroundColorArgb = 0xFFF2FBF7.toInt(),
-            titleColorArgb = 0xFF064E3B.toInt(),
-            bodyColorArgb = 0xFF1F3A32.toInt(),
-            titleFontFamily = "Sans",
-            bodyFontFamily = "Sans"
-        ),
-        PresentationThemeSpec(
-            id = "crimson_exec",
-            name = "Crimson",
-            primaryColorArgb = 0xFF991B1B.toInt(),
-            accentColorArgb = 0xFFDC2626.toInt(),
-            backgroundColorArgb = 0xFFFFFBFB.toInt(),
-            titleColorArgb = 0xFF450A0A.toInt(),
-            bodyColorArgb = 0xFF3F2E2E.toInt(),
-            titleFontFamily = "Georgia",
-            bodyFontFamily = "Sans"
-        ),
-        PresentationThemeSpec(
-            id = "ocean_blueprint",
-            name = "Blueprint",
-            primaryColorArgb = 0xFF0284C7.toInt(),
-            accentColorArgb = 0xFF0EA5E9.toInt(),
-            backgroundColorArgb = 0xFFF0F9FF.toInt(),
-            titleColorArgb = 0xFF0C4A6E.toInt(),
-            bodyColorArgb = 0xFF1E3A5F.toInt(),
-            titleFontFamily = "Sans",
-            bodyFontFamily = "Sans"
-        ),
-        PresentationThemeSpec(
-            id = "amber_studio",
-            name = "Amber Studio",
-            primaryColorArgb = 0xFFB45309.toInt(),
-            accentColorArgb = 0xFFF59E0B.toInt(),
-            backgroundColorArgb = 0xFFFFFBEB.toInt(),
-            titleColorArgb = 0xFF451A03.toInt(),
-            bodyColorArgb = 0xFF573B1A.toInt(),
-            titleFontFamily = "Sans",
-            bodyFontFamily = "Sans"
+            titleFontFamily = "Montserrat",
+            bodyFontFamily = "Inter"
         ),
         PresentationThemeSpec(
             id = "charcoal_pro",
@@ -384,8 +343,118 @@ object PresentationThemes {
             backgroundColorArgb = 0xFF18181B.toInt(),
             titleColorArgb = 0xFFFAFAFA.toInt(),
             bodyColorArgb = 0xFFD4D4D8.toInt(),
-            titleFontFamily = "Sans",
-            bodyFontFamily = "Sans"
+            titleFontFamily = "Poppins",
+            bodyFontFamily = "Inter"
+        ),
+        PresentationThemeSpec(
+            id = "sunset_canvas",
+            name = "Sunset",
+            primaryColorArgb = 0xFFFFB703.toInt(),
+            accentColorArgb = 0xFFFB8500.toInt(),
+            backgroundColorArgb = 0xFF9A3412.toInt(),
+            titleColorArgb = 0xFFFFFFFF.toInt(),
+            bodyColorArgb = 0xFFFFEDD5.toInt(),
+            titleFontFamily = "Fraunces",
+            bodyFontFamily = "Plus Jakarta Sans"
+        ),
+        PresentationThemeSpec(
+            id = "emerald_horizon",
+            name = "Emerald",
+            primaryColorArgb = 0xFF065F46.toInt(),
+            accentColorArgb = 0xFF10B981.toInt(),
+            backgroundColorArgb = 0xFFF2FBF7.toInt(),
+            titleColorArgb = 0xFF064E3B.toInt(),
+            bodyColorArgb = 0xFF1F3A32.toInt(),
+            titleFontFamily = "Poppins",
+            bodyFontFamily = "Inter"
+        ),
+        PresentationThemeSpec(
+            id = "emerald_dark",
+            name = "Forest Pine",
+            primaryColorArgb = 0xFF34D399.toInt(),
+            accentColorArgb = 0xFF10B981.toInt(),
+            backgroundColorArgb = 0xFF0A2E23.toInt(),
+            titleColorArgb = 0xFFECFDF5.toInt(),
+            bodyColorArgb = 0xFFA7F3D0.toInt(),
+            titleFontFamily = "Montserrat",
+            bodyFontFamily = "Inter"
+        ),
+        PresentationThemeSpec(
+            id = "ocean_blueprint",
+            name = "Blueprint",
+            primaryColorArgb = 0xFF0284C7.toInt(),
+            accentColorArgb = 0xFF0EA5E9.toInt(),
+            backgroundColorArgb = 0xFFF0F9FF.toInt(),
+            titleColorArgb = 0xFF0C4A6E.toInt(),
+            bodyColorArgb = 0xFF1E3A5F.toInt(),
+            titleFontFamily = "Inter",
+            bodyFontFamily = "Inter"
+        ),
+        PresentationThemeSpec(
+            id = "cobalt_blueprint",
+            name = "Cobalt Grid",
+            primaryColorArgb = 0xFF38BDF8.toInt(),
+            accentColorArgb = 0xFF7DD3FC.toInt(),
+            backgroundColorArgb = 0xFF0B2545.toInt(),
+            titleColorArgb = 0xFFFFFFFF.toInt(),
+            bodyColorArgb = 0xFFBAE6FD.toInt(),
+            titleFontFamily = "Oswald",
+            bodyFontFamily = "Inter"
+        ),
+        PresentationThemeSpec(
+            id = "royal_plum",
+            name = "Royal Plum",
+            primaryColorArgb = 0xFFC084FC.toInt(),
+            accentColorArgb = 0xFFE879F9.toInt(),
+            backgroundColorArgb = 0xFF1E1035.toInt(),
+            titleColorArgb = 0xFFFAF5FF.toInt(),
+            bodyColorArgb = 0xFFE9D5FF.toInt(),
+            titleFontFamily = "Playfair Display",
+            bodyFontFamily = "Inter"
+        ),
+        PresentationThemeSpec(
+            id = "crimson_exec",
+            name = "Crimson",
+            primaryColorArgb = 0xFF991B1B.toInt(),
+            accentColorArgb = 0xFFDC2626.toInt(),
+            backgroundColorArgb = 0xFFFFFBFB.toInt(),
+            titleColorArgb = 0xFF450A0A.toInt(),
+            bodyColorArgb = 0xFF3F2E2E.toInt(),
+            titleFontFamily = "Lora",
+            bodyFontFamily = "Inter"
+        ),
+        PresentationThemeSpec(
+            id = "amber_studio",
+            name = "Amber Studio",
+            primaryColorArgb = 0xFFB45309.toInt(),
+            accentColorArgb = 0xFFF59E0B.toInt(),
+            backgroundColorArgb = 0xFFFFFBEB.toInt(),
+            titleColorArgb = 0xFF451A03.toInt(),
+            bodyColorArgb = 0xFF573B1A.toInt(),
+            titleFontFamily = "Fraunces",
+            bodyFontFamily = "Plus Jakarta Sans"
+        ),
+        PresentationThemeSpec(
+            id = "sage_minimal",
+            name = "Sage Editorial",
+            primaryColorArgb = 0xFF3F6212.toInt(),
+            accentColorArgb = 0xFF65A30D.toInt(),
+            backgroundColorArgb = 0xFFF7F8F3.toInt(),
+            titleColorArgb = 0xFF1A2E05.toInt(),
+            bodyColorArgb = 0xFF365314.toInt(),
+            titleFontFamily = "Lora",
+            bodyFontFamily = "Plus Jakarta Sans"
+        ),
+        PresentationThemeSpec(
+            id = "nordic_mono",
+            name = "Nordic Noir",
+            primaryColorArgb = 0xFFE4E4E7.toInt(),
+            accentColorArgb = 0xFFA1A1AA.toInt(),
+            backgroundColorArgb = 0xFF09090B.toInt(),
+            titleColorArgb = 0xFFFFFFFF.toInt(),
+            bodyColorArgb = 0xFFD4D4D8.toInt(),
+            titleFontFamily = "JetBrains Mono",
+            bodyFontFamily = "Inter"
         )
     )
 }

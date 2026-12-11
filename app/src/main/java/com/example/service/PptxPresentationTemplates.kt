@@ -419,51 +419,217 @@ object PptxPresentationTemplates {
         return recomputeSlideSummary(slide)
     }
 
-    fun applyThemeToSlide(slide: PptxSlide, theme: PresentationThemeSpec): PptxSlide {
-        val updatedElements = slide.elements.map { el ->
-            when (el) {
-                is SlideVisualElement.ShapeElement -> {
-                    val isTitlePh = el.placeholderType == "title" || el.placeholderType == "ctrTitle"
-                    val isBodyPh = el.placeholderType == "body" || el.placeholderType == "subTitle"
-                    val updatedText = el.textBody?.let { tb ->
-                        tb.copy(
-                            paragraphs = tb.paragraphs.map { p ->
-                                p.copy(
-                                    runs = p.runs.map { r ->
-                                        r.copy(
-                                            colorArgb = when {
-                                                isTitlePh -> theme.titleColorArgb
-                                                isBodyPh -> theme.bodyColorArgb
-                                                else -> r.colorArgb
-                                            },
-                                            fontFamily = if (isTitlePh) theme.titleFontFamily else if (isBodyPh) theme.bodyFontFamily else r.fontFamily
-                                        )
+    fun applyThemeToSlide(
+        slide: PptxSlide,
+        theme: PresentationThemeSpec,
+        applyFonts: Boolean = true
+    ): PptxSlide {
+        val subtleCardFill = blendArgb(theme.backgroundColorArgb, theme.primaryColorArgb, 0.09f)
+        val borderColor = blendArgb(theme.backgroundColorArgb, theme.bodyColorArgb, 0.28f)
+
+        fun restyleShape(
+            el: SlideVisualElement.ShapeElement,
+            isMaster: Boolean
+        ): SlideVisualElement.ShapeElement {
+            if (el.isInkStroke) return el
+
+            val firstRun = el.textBody?.paragraphs?.firstOrNull()?.runs?.firstOrNull()
+            val maxSizePt = el.textBody?.paragraphs?.flatMap { it.runs }?.maxOfOrNull { it.fontSizePt } ?: 16f
+            val isTitleRole = el.placeholderType == "title" ||
+                el.placeholderType == "ctrTitle" ||
+                (el.placeholderType == null && el.textBody != null && (maxSizePt >= 23f || (el.yFrac < 0.25f && el.hFrac < 0.26f && maxSizePt >= 16f)))
+            val isSubtitleRole = el.placeholderType == "subTitle"
+
+            // Adapt fills cleanly for theme changes without touching ImageFill
+            val nextFill: SlideFill? = when (val f = el.fill) {
+                null -> null
+                is SlideFill.ImageFill -> f
+                is SlideFill.LinearGradient -> f
+                is SlideFill.Solid -> {
+                    when {
+                        // Decorative accent divider bar with no text
+                        el.textBody == null && (el.hFrac <= 0.04f || el.wFrac <= 0.04f) ->
+                            SlideFill.Solid(theme.primaryColorArgb)
+                        // Subtle neutral card/panel fill -> adapt to new theme surface card
+                        isNeutralTintColor(f.colorArgb) ->
+                            SlideFill.Solid(subtleCardFill)
+                        else -> f
+                    }
+                }
+            }
+
+            val nextStroke: SlideStroke? = el.stroke?.let { st ->
+                if (el.kind == SlideShapeKind.LINE) {
+                    st.copy(colorArgb = theme.accentColorArgb)
+                } else if (isNeutralTintColor(st.colorArgb)) {
+                    st.copy(colorArgb = borderColor)
+                } else {
+                    st
+                }
+            }
+
+            // Compute actual surface color under text inside this shape
+            val effectiveBgArgb: Int? = when (nextFill) {
+                null -> theme.backgroundColorArgb
+                is SlideFill.Solid -> nextFill.colorArgb
+                is SlideFill.LinearGradient -> nextFill.colors.firstOrNull() ?: theme.backgroundColorArgb
+                is SlideFill.ImageFill -> null // Keep existing text color over embedded photo fills unless illegible
+            }
+
+            val updatedText = el.textBody?.let { tb ->
+                tb.copy(
+                    paragraphs = tb.paragraphs.map { p ->
+                        val nextBulletColor = if (p.bulletColorArgb != null && effectiveBgArgb != null) {
+                            pickReadableTextColor(effectiveBgArgb, theme.primaryColorArgb, theme.accentColorArgb)
+                        } else {
+                            p.bulletColorArgb
+                        }
+                        p.copy(
+                            bulletColorArgb = nextBulletColor,
+                            runs = p.runs.map { r ->
+                                val nextColor = when {
+                                    effectiveBgArgb == null -> r.colorArgb
+                                    nextFill == null -> when {
+                                        isTitleRole -> theme.titleColorArgb
+                                        isSubtitleRole -> blendArgb(theme.bodyColorArgb, theme.backgroundColorArgb, 0.16f)
+                                        isMaster -> blendArgb(theme.bodyColorArgb, theme.backgroundColorArgb, 0.28f)
+                                        else -> theme.bodyColorArgb
                                     }
+                                    else -> {
+                                        val preferred = if (isTitleRole) theme.titleColorArgb else theme.bodyColorArgb
+                                        pickReadableTextColor(effectiveBgArgb, preferred, r.colorArgb)
+                                    }
+                                }
+                                val nextFont = if (applyFonts) {
+                                    if (isTitleRole) theme.titleFontFamily else theme.bodyFontFamily
+                                } else {
+                                    r.fontFamily
+                                }
+                                r.copy(
+                                    colorArgb = nextColor,
+                                    fontFamily = nextFont
                                 )
                             }
                         )
                     }
-                    el.copy(textBody = updatedText)
+                )
+            }
+
+            return el.copy(
+                fill = nextFill,
+                stroke = nextStroke,
+                textBody = updatedText
+            )
+        }
+
+        // Preserve all PictureElements & content shapes on masterElements, but drop opaque full-canvas old backgrounds
+        val updatedMasterElements = slide.masterElements.mapNotNull { el ->
+            when (el) {
+                is SlideVisualElement.PictureElement -> el
+                is SlideVisualElement.ShapeElement -> {
+                    val isFullCanvasBg = el.textBody == null && el.wFrac >= 0.80f && el.hFrac >= 0.80f && el.fill !is SlideFill.ImageFill
+                    if (isFullCanvasBg) null else restyleShape(el, isMaster = true)
                 }
-                else -> el
+                is SlideVisualElement.TableElement -> el
             }
         }
+
+        val evenRowBg = blendArgb(theme.backgroundColorArgb, theme.primaryColorArgb, 0.08f)
+        val oddRowBg = theme.backgroundColorArgb
+        val updatedElements = slide.elements.map { el ->
+            when (el) {
+                is SlideVisualElement.PictureElement -> el
+                is SlideVisualElement.ShapeElement -> restyleShape(el, isMaster = false)
+                is SlideVisualElement.TableElement -> {
+                    val nextRows = el.rows.mapIndexed { rIdx, row ->
+                        row.map { cell ->
+                            val cellFill = when {
+                                rIdx == 0 -> theme.primaryColorArgb
+                                rIdx % 2 == 1 -> evenRowBg
+                                else -> oddRowBg
+                            }
+                            val cellTextColor = if (rIdx == 0) {
+                                pickReadableTextColor(cellFill, Color.WHITE, 0xFF0F172A.toInt())
+                            } else {
+                                pickReadableTextColor(cellFill, theme.bodyColorArgb, theme.titleColorArgb)
+                            }
+                            cell.copy(
+                                fillColorArgb = cellFill,
+                                borderColorArgb = borderColor,
+                                paragraphs = cell.paragraphs.map { p ->
+                                    p.copy(
+                                        runs = p.runs.map { r ->
+                                            r.copy(
+                                                colorArgb = cellTextColor,
+                                                fontFamily = if (applyFonts) theme.bodyFontFamily else r.fontFamily
+                                            )
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    el.copy(rows = nextRows)
+                }
+            }
+        }
+
         return recomputeSlideSummary(
             slide.copy(
                 background = SlideFill.Solid(theme.backgroundColorArgb),
+                masterElements = updatedMasterElements,
                 elements = updatedElements
             )
         )
     }
 
-    fun applyThemeToDocument(doc: PresentationDocument, theme: PresentationThemeSpec): PresentationDocument {
-        val updatedSlides = doc.slides.map { applyThemeToSlide(it, theme) }
+    fun applyThemeToDocument(
+        doc: PresentationDocument,
+        theme: PresentationThemeSpec,
+        applyFonts: Boolean = true
+    ): PresentationDocument {
+        val updatedSlides = doc.slides.map { applyThemeToSlide(it, theme, applyFonts = applyFonts) }
         return doc.copy(
             slides = updatedSlides,
             theme = theme,
             dirtySlideIds = doc.dirtySlideIds + updatedSlides.map { it.id },
             structureModified = true
         )
+    }
+
+    internal fun relativeLuminance(argb: Int): Double {
+        fun linearize(channel: Int): Double {
+            val srgb = (channel and 0xFF) / 255.0
+            return if (srgb <= 0.03928) srgb / 12.92 else Math.pow((srgb + 0.055) / 1.055, 2.4)
+        }
+        val r = linearize(argb ushr 16)
+        val g = linearize(argb ushr 8)
+        val b = linearize(argb)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    internal fun contrastRatio(fgArgb: Int, bgArgb: Int): Double {
+        val l1 = relativeLuminance(fgArgb)
+        val l2 = relativeLuminance(bgArgb)
+        val lighter = max(l1, l2)
+        val darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private fun isNeutralTintColor(argb: Int): Boolean {
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        val spread = max(r, max(g, b)) - min(r, min(g, b))
+        return spread <= 28
+    }
+
+    private fun pickReadableTextColor(bgArgb: Int, primaryChoice: Int, secondaryChoice: Int): Int {
+        if (contrastRatio(primaryChoice, bgArgb) >= 4.5) return primaryChoice
+        if (contrastRatio(secondaryChoice, bgArgb) >= 4.5) return secondaryChoice
+        val white = 0xFFFFFFFF.toInt()
+        val darkInk = 0xFF111827.toInt()
+        return if (contrastRatio(white, bgArgb) >= contrastRatio(darkInk, bgArgb)) white else darkInk
     }
 
     fun updateSlideSize(doc: PresentationDocument, newWidthPt: Float, newHeightPt: Float): PresentationDocument {

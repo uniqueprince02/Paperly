@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FlipToBack
 import androidx.compose.material.icons.filled.FlipToFront
+import androidx.compose.material.icons.filled.FormatColorText
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -606,6 +607,9 @@ fun PptxInteractiveCanvas(
                                     editingTextElement = selectedElement
                                     editingTextDraft = PptxElementMutator.extractEditableText(selectedElement)
                                 }
+                                PillMiniButton(Icons.Default.FormatColorText, "Style") {
+                                    onQuickAction("STYLE", selectedElement.id)
+                                }
                             }
                             PillMiniButton(Icons.Default.ContentCut, "Cut") { onQuickAction("CUT", selectedElement.id) }
                             PillMiniButton(Icons.Default.ContentCopy, "Copy") { onQuickAction("COPY", selectedElement.id) }
@@ -629,16 +633,35 @@ fun PptxInteractiveCanvas(
             onDismissRequest = { editingTextElement = null },
             title = { Text("Edit Text") },
             text = {
-                OutlinedTextField(
-                    value = editingTextDraft,
-                    onValueChange = { editingTextDraft = it },
-                    placeholder = { Text("Enter text (new lines create paragraphs)") },
-                    minLines = 3,
-                    maxLines = 8,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("pptx_inline_text_input")
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editingTextDraft,
+                        onValueChange = { editingTextDraft = it },
+                        placeholder = { Text("Enter text (new lines create paragraphs)") },
+                        minLines = 3,
+                        maxLines = 8,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pptx_inline_text_input")
+                    )
+                    TextButton(
+                        onClick = {
+                            onCommitShapeText(targetShape.id, editingTextDraft)
+                            editingTextElement = null
+                            onQuickAction("STYLE", targetShape.id)
+                        },
+                        modifier = Modifier.testTag("pptx_edit_text_open_style")
+                    ) {
+                        Icon(
+                            Icons.Default.FormatColorText,
+                            contentDescription = null,
+                            tint = BurntOrange,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Font, Color, Shadow, Stroke & Border", color = BurntOrange)
+                    }
+                }
             },
             confirmButton = {
                 Button(

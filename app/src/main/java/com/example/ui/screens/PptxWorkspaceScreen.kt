@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Print
@@ -142,6 +143,8 @@ import com.example.ui.screens.pptx.PptxSaveStatus
 import com.example.ui.screens.pptx.PptxShapeGallerySheet
 import com.example.ui.screens.pptx.PptxSlideSorterScreen
 import com.example.ui.screens.pptx.PptxTableSizeDialog
+import com.example.ui.screens.pptx.PptxTextStyleSheet
+import com.example.ui.screens.pptx.PptxThemePickerSheet
 import com.example.ui.screens.pptx.PptxUndoController
 import com.example.ui.theme.BurntOrange
 import com.example.viewmodel.MainViewModel
@@ -205,6 +208,8 @@ fun PptxWorkspaceScreen(
     var showChangeLayoutSheet by remember { mutableStateOf(false) }
     var showShapeGallery by remember { mutableStateOf(false) }
     var showTableSizeDialog by remember { mutableStateOf(false) }
+    var showTextStyleSheet by remember { mutableStateOf(false) }
+    var showThemePickerSheet by remember { mutableStateOf(false) }
     var linkDialogElement by remember { mutableStateOf<SlideVisualElement?>(null) }
     var cropPictureTarget by remember { mutableStateOf<SlideVisualElement.PictureElement?>(null) }
     var isReplacingPicture by remember { mutableStateOf(false) }
@@ -595,6 +600,19 @@ fun PptxWorkspaceScreen(
             "OPEN_NOTES" -> showNotesSheet = true
             "OPEN_SEARCH" -> showSearchBar = !showSearchBar
             "OPEN_SORTER" -> isSlideSorterOpen = true
+            "OPEN_THEME_PICKER" -> showThemePickerSheet = true
+            "OPEN_TEXT_STYLE" -> {
+                val targetShape = (selectedElement as? SlideVisualElement.ShapeElement)
+                    ?: currentSlide?.elements?.firstOrNull {
+                        it is SlideVisualElement.ShapeElement && !it.isInkStroke && it.textBody != null
+                    } as? SlideVisualElement.ShapeElement
+                if (targetShape != null) {
+                    selectedElementId = targetShape.id
+                    showTextStyleSheet = true
+                } else {
+                    mainVm.showToast("Tap or insert a text box first to customize its style.", MessageType.INFO)
+                }
+            }
             "RESET_ZOOM" -> {
                 zoomScale = 1f
                 panOffset = Offset.Zero
@@ -839,6 +857,103 @@ fun PptxWorkspaceScreen(
                 }
             },
             onDismiss = { cropPictureTarget = null }
+        )
+    }
+
+    val styleShapeTarget = selectedElement as? SlideVisualElement.ShapeElement
+    if (showTextStyleSheet && styleShapeTarget != null) {
+        val slideBgArgb = when (val bg = currentSlide?.background) {
+            is SlideFill.Solid -> bg.colorArgb
+            is SlideFill.LinearGradient -> bg.colors.firstOrNull() ?: 0xFFFFFFFF.toInt()
+            else -> 0xFFFFFFFF.toInt()
+        }
+        PptxTextStyleSheet(
+            shape = styleShapeTarget,
+            slideBackgroundColorArgb = slideBgArgb,
+            onUpdateTextStyle = { sizeDelta, togB, togI, togU, togS, fam, col, hi, align, bulletK ->
+                applyMutation { doc ->
+                    PptxElementMutator.replaceElementOnSlide(doc, effectiveSlideIndex, styleShapeTarget.id) { el ->
+                        if (el !is SlideVisualElement.ShapeElement) el
+                        else PptxElementMutator.mutateShapeTextStyle(
+                            shape = el,
+                            runTransform = { r ->
+                                r.copy(
+                                    fontSizePt = if (sizeDelta != null) (r.fontSizePt + sizeDelta).coerceIn(8f, 96f) else r.fontSizePt,
+                                    bold = if (togB) !r.bold else r.bold,
+                                    italic = if (togI) !r.italic else r.italic,
+                                    underline = if (togU) !r.underline else r.underline,
+                                    strikethrough = if (togS) !r.strikethrough else r.strikethrough,
+                                    fontFamily = fam ?: r.fontFamily,
+                                    colorArgb = col ?: r.colorArgb,
+                                    highlightColorArgb = when (hi) {
+                                        null -> r.highlightColorArgb
+                                        -1 -> null
+                                        else -> hi
+                                    }
+                                )
+                            },
+                            paraTransform = { p ->
+                                p.copy(
+                                    align = align ?: p.align,
+                                    bulletKind = bulletK ?: p.bulletKind,
+                                    bullet = when (bulletK) {
+                                        com.example.model.SlideBulletKind.NONE -> null
+                                        com.example.model.SlideBulletKind.BULLET -> "•"
+                                        com.example.model.SlideBulletKind.NUMBERED -> null
+                                        null -> p.bullet
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+            },
+            onUpdateTextEffects = { sh, shCol, shRad, outCol, clearOut, outW ->
+                applyMutation { doc ->
+                    PptxElementMutator.replaceElementOnSlide(doc, effectiveSlideIndex, styleShapeTarget.id) { el ->
+                        if (el !is SlideVisualElement.ShapeElement) el
+                        else PptxElementMutator.mutateShapeTextStyle(
+                            shape = el,
+                            runTransform = { r ->
+                                r.copy(
+                                    shadow = sh ?: r.shadow,
+                                    shadowColorArgb = shCol ?: r.shadowColorArgb,
+                                    shadowRadiusPt = shRad ?: r.shadowRadiusPt,
+                                    textOutlineColorArgb = if (clearOut) null else (outCol ?: r.textOutlineColorArgb),
+                                    textOutlineWidthPt = if (clearOut) 0f else (outW ?: r.textOutlineWidthPt)
+                                )
+                            }
+                        )
+                    }
+                }
+            },
+            onUpdateBoxAppearance = { fill, clearFill, stroke, clearStroke, kind, roundFrac ->
+                applyMutation { doc ->
+                    PptxElementMutator.replaceElementOnSlide(doc, effectiveSlideIndex, styleShapeTarget.id) { el ->
+                        if (el !is SlideVisualElement.ShapeElement) el
+                        else el.copy(
+                            fill = if (clearFill) null else (fill ?: el.fill),
+                            stroke = if (clearStroke) null else (stroke ?: el.stroke),
+                            kind = kind ?: el.kind,
+                            roundRadiusFrac = roundFrac ?: el.roundRadiusFrac
+                        )
+                    }
+                }
+            },
+            onDismiss = { showTextStyleSheet = false }
+        )
+    }
+
+    if (showThemePickerSheet && document != null) {
+        PptxThemePickerSheet(
+            currentTheme = document!!.theme,
+            onApplyTheme = { theme, applyFonts ->
+                applyMutation { doc ->
+                    PptxPresentationTemplates.applyThemeToDocument(doc, theme, applyFonts = applyFonts)
+                }
+                showThemePickerSheet = false
+            },
+            onDismiss = { showThemePickerSheet = false }
         )
     }
 
@@ -1114,7 +1229,16 @@ fun PptxWorkspaceScreen(
                                     )
                                 }
                             } else {
-                                // View mode: Edit button right in header
+                                // View mode: Edit & Theme buttons right in header
+                                IconButton(
+                                    onClick = { showThemePickerSheet = true },
+                                    enabled = slides.isNotEmpty(),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("pptx_header_theme_button")
+                                ) {
+                                    Icon(Icons.Default.Palette, contentDescription = "Change Presentation Theme", tint = Color.White)
+                                }
                                 IconButton(
                                     onClick = {
                                         activeSlideIdx = effectiveSlideIndex
@@ -1199,6 +1323,15 @@ fun PptxWorkspaceScreen(
                                         onClick = {
                                             showOverflowMenu = false
                                             performSave(saveAsCopy = true)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Change Theme") },
+                                        leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                        enabled = slides.isNotEmpty(),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showThemePickerSheet = true
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1461,6 +1594,26 @@ fun PptxWorkspaceScreen(
                                     }
                                 }
                             },
+                            onUpdateTextEffects = { sh, shCol, shRad, outCol, clearOut, outW ->
+                                val targetId = (selectedElement as? SlideVisualElement.ShapeElement)?.id ?: return@PptxRibbonDrawer
+                                applyMutation { doc ->
+                                    PptxElementMutator.replaceElementOnSlide(doc, effectiveSlideIndex, targetId) { el ->
+                                        if (el !is SlideVisualElement.ShapeElement) el
+                                        else PptxElementMutator.mutateShapeTextStyle(
+                                            shape = el,
+                                            runTransform = { r ->
+                                                r.copy(
+                                                    shadow = sh ?: r.shadow,
+                                                    shadowColorArgb = shCol ?: r.shadowColorArgb,
+                                                    shadowRadiusPt = shRad ?: r.shadowRadiusPt,
+                                                    textOutlineColorArgb = if (clearOut) null else (outCol ?: r.textOutlineColorArgb),
+                                                    textOutlineWidthPt = if (clearOut) 0f else (outW ?: r.textOutlineWidthPt)
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            },
                             onUpdatePictureOpacity = { op ->
                                 val targetId = (selectedElement as? SlideVisualElement.PictureElement)?.id ?: return@PptxRibbonDrawer
                                 applyMutation { doc ->
@@ -1582,7 +1735,9 @@ fun PptxWorkspaceScreen(
                                 drawTool = PptxDrawTool.NONE
                             }
                         },
-                        onOpenLayoutPicker = { handleRibbonOrQuickAction("LAYOUT_PICKER") }
+                        onOpenLayoutPicker = { handleRibbonOrQuickAction("LAYOUT_PICKER") },
+                        onOpenStylePicker = { handleRibbonOrQuickAction("OPEN_TEXT_STYLE") },
+                        onOpenThemePicker = { handleRibbonOrQuickAction("OPEN_THEME_PICKER") }
                     )
                 }
             }
@@ -1690,6 +1845,10 @@ fun PptxWorkspaceScreen(
                                 "ANIMATE" -> {
                                     activeTab = PptxEditorTab.ANIMATIONS
                                     isRibbonOpen = true
+                                }
+                                "STYLE" -> {
+                                    selectedElementId = id
+                                    showTextStyleSheet = true
                                 }
                             }
                         }

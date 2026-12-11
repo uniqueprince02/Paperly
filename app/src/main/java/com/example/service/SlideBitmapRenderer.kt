@@ -536,6 +536,7 @@ object SlideBitmapRenderer {
     private data class BuiltParagraphLayout(
         val paragraph: SlideParagraph,
         val layout: StaticLayout,
+        val strokeLayout: StaticLayout?,
         val leftIndentPx: Float,
         val spaceBeforePx: Float,
         val spaceAfterPx: Float
@@ -580,6 +581,9 @@ object SlideBitmapRenderer {
                 }
             }
 
+            val hasAnyStroke = p.runs.any { it.textOutlineColorArgb != null && it.textOutlineWidthPt > 0f }
+            val strokeSsb = if (hasAnyStroke) SpannableStringBuilder() else null
+
             if (resolvedPrefix != null) {
                 val start = ssb.length
                 ssb.append(resolvedPrefix)
@@ -588,6 +592,12 @@ object SlideBitmapRenderer {
                 val bulletColor = p.bulletColorArgb ?: firstRun?.colorArgb ?: Color.DKGRAY
                 ssb.setSpan(AbsoluteSizeSpan(bulletSizePx, false), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 ssb.setSpan(ForegroundColorSpan(bulletColor), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (strokeSsb != null) {
+                    val sStart = strokeSsb.length
+                    strokeSsb.append(resolvedPrefix)
+                    strokeSsb.setSpan(AbsoluteSizeSpan(bulletSizePx, false), sStart, strokeSsb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    strokeSsb.setSpan(ForegroundColorSpan(Color.TRANSPARENT), sStart, strokeSsb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
 
             for (run in p.runs) {
@@ -602,31 +612,8 @@ object SlideBitmapRenderer {
                     ssb.setSpan(BackgroundColorSpan(run.highlightColorArgb), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
 
-                val style = when {
-                    run.bold && run.italic -> Typeface.BOLD_ITALIC
-                    run.bold -> Typeface.BOLD
-                    run.italic -> Typeface.ITALIC
-                    else -> Typeface.NORMAL
-                }
-                val isHeavyDisplay = run.fontFamily.contains("black", ignoreCase = true) ||
-                    run.fontFamily.contains("heavy", ignoreCase = true) ||
-                    run.fontFamily.contains("impact", ignoreCase = true)
-                if (isHeavyDisplay) {
-                    val heavyTf = Typeface.create("sans-serif-black", if (run.italic) Typeface.ITALIC else Typeface.NORMAL)
-                    ssb.setSpan(CustomTypefaceSpan(heavyTf), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                } else {
-                    if (style != Typeface.NORMAL) {
-                        ssb.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    }
-                    val family = when {
-                        run.fontFamily.contains("serif", ignoreCase = true) &&
-                            !run.fontFamily.contains("sans", ignoreCase = true) -> "serif"
-                        run.fontFamily.contains("mono", ignoreCase = true) ||
-                            run.fontFamily.contains("courier", ignoreCase = true) -> "monospace"
-                        else -> "sans-serif"
-                    }
-                    ssb.setSpan(TypefaceSpan(family), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
+                val resolvedTf = SlideFontRegistry.resolveTypeface(run.fontFamily, run.bold, run.italic)
+                ssb.setSpan(CustomTypefaceSpan(resolvedTf), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 if (run.underline) {
                     ssb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
@@ -638,11 +625,42 @@ object SlideBitmapRenderer {
                 } else if (run.baselineOffset < 0) {
                     ssb.setSpan(SubscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                if (run.shadow) {
-                    val shColor = run.shadowColorArgb ?: Color.argb(140, 0, 0, 0)
-                    val shOffset = (1.6f * scale).coerceAtLeast(1f)
-                    val shRadius = (2.2f * scale).coerceAtLeast(1.2f)
+                val hasRunStroke = run.textOutlineColorArgb != null && run.textOutlineWidthPt > 0f
+                if (run.shadow && !hasRunStroke) {
+                    val shColor = run.shadowColorArgb ?: Color.argb(150, 0, 0, 0)
+                    val shRadius = (run.shadowRadiusPt.coerceIn(0.6f, 10f) * scale).coerceAtLeast(1.2f)
+                    val shOffset = (shRadius * 0.7f).coerceAtLeast(1f)
                     ssb.setSpan(TextShadowSpan(shRadius, shOffset, shOffset, shColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+
+                if (strokeSsb != null) {
+                    val sStart = strokeSsb.length
+                    strokeSsb.append(run.text)
+                    val sEnd = strokeSsb.length
+                    strokeSsb.setSpan(AbsoluteSizeSpan(sizePx, false), sStart, sEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    strokeSsb.setSpan(CustomTypefaceSpan(resolvedTf), sStart, sEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (run.baselineOffset > 0) {
+                        strokeSsb.setSpan(SuperscriptSpan(), sStart, sEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    } else if (run.baselineOffset < 0) {
+                        strokeSsb.setSpan(SubscriptSpan(), sStart, sEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    if (hasRunStroke) {
+                        val strokePx = (run.textOutlineWidthPt * scale * 2.1f).coerceAtLeast(1.5f)
+                        strokeSsb.setSpan(
+                            TextStrokeSpan(run.textOutlineColorArgb!!, strokePx),
+                            sStart,
+                            sEnd,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                        if (run.shadow) {
+                            val shColor = run.shadowColorArgb ?: Color.argb(150, 0, 0, 0)
+                            val shRadius = (run.shadowRadiusPt.coerceIn(0.6f, 10f) * scale).coerceAtLeast(1.2f)
+                            val shOffset = (shRadius * 0.7f).coerceAtLeast(1f)
+                            strokeSsb.setSpan(TextShadowSpan(shRadius, shOffset, shOffset, shColor), sStart, sEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                    } else {
+                        strokeSsb.setSpan(ForegroundColorSpan(Color.TRANSPARENT), sStart, sEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                 }
             }
 
@@ -661,11 +679,13 @@ object SlideBitmapRenderer {
                 val firstPx = (marginPx + indentPx).roundToInt().coerceIn(0, (availW * 0.6f).roundToInt())
                 val restPx = marginPx.roundToInt().coerceIn(0, (availW * 0.6f).roundToInt())
                 ssb.setSpan(LeadingMarginSpan.Standard(firstPx, restPx), 0, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                strokeSsb?.setSpan(LeadingMarginSpan.Standard(firstPx, restPx), 0, strokeSsb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             if (ssb.contains('\t')) {
                 val stepPx = (36f * scale).roundToInt().coerceAtLeast(24)
                 for (t in 1..6) {
                     ssb.setSpan(TabStopSpan.Standard(stepPx * t), 0, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    strokeSsb?.setSpan(TabStopSpan.Standard(stepPx * t), 0, strokeSsb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
             val layoutAlign = when (p.align) {
@@ -681,6 +701,18 @@ object SlideBitmapRenderer {
                 builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
             }
             val layout = builder.build()
+
+            val strokeLayout = if (strokeSsb != null && strokeSsb.isNotEmpty()) {
+                val strokeBuilder = StaticLayout.Builder.obtain(strokeSsb, 0, strokeSsb.length, basePaint, availW)
+                    .setAlignment(layoutAlign)
+                    .setLineSpacing(0f, p.lineSpacingMult.coerceIn(0.8f, 2.5f))
+                    .setIncludePad(false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && p.align == SlideTextAlign.JUSTIFY) {
+                    strokeBuilder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                }
+                strokeBuilder.build()
+            } else null
+
             val beforePx = p.spaceBeforePt * scale
             val afterPx = p.spaceAfterPt * scale
             totalHeight += beforePx + layout.height + afterPx
@@ -688,6 +720,7 @@ object SlideBitmapRenderer {
                 BuiltParagraphLayout(
                     paragraph = p,
                     layout = layout,
+                    strokeLayout = strokeLayout,
                     leftIndentPx = leftTranslatePx,
                     spaceBeforePx = beforePx,
                     spaceAfterPx = afterPx
@@ -705,6 +738,7 @@ object SlideBitmapRenderer {
             cursorY += item.spaceBeforePx
             canvas.save()
             canvas.translate(contentLeft + item.leftIndentPx, cursorY)
+            item.strokeLayout?.draw(canvas)
             item.layout.draw(canvas)
             canvas.restore()
             cursorY += item.layout.height + item.spaceAfterPx
@@ -838,6 +872,19 @@ object SlideBitmapRenderer {
     ) : CharacterStyle() {
         override fun updateDrawState(tp: TextPaint) {
             tp.setShadowLayer(radius, dx, dy, shadowColor)
+        }
+    }
+
+    private class TextStrokeSpan(
+        private val strokeColor: Int,
+        private val strokeWidthPx: Float
+    ) : CharacterStyle() {
+        override fun updateDrawState(tp: TextPaint) {
+            tp.style = Paint.Style.STROKE
+            tp.strokeWidth = strokeWidthPx
+            tp.strokeJoin = Paint.Join.ROUND
+            tp.strokeCap = Paint.Cap.ROUND
+            tp.color = strokeColor
         }
     }
 

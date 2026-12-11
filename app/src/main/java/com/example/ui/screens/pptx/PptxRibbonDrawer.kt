@@ -58,6 +58,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.FormatColorText
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.VerticalAlignCenter
 import androidx.compose.material.icons.filled.VerticalAlignTop
@@ -98,31 +101,12 @@ import com.example.model.SlideTransitionType
 import com.example.model.SlideVerticalAlign
 import com.example.model.SlideVisualElement
 import com.example.ui.theme.BurntOrange
+import com.example.ui.theme.PresentationFonts
 import kotlin.math.roundToInt
 
-private val PaletteColors = listOf(
-    AndroidColor.BLACK,
-    AndroidColor.WHITE,
-    0xFF1E3A8A.toInt(),
-    0xFFC4501B.toInt(),
-    0xFFDC2626.toInt(),
-    0xFF059669.toInt(),
-    0xFFD97706.toInt(),
-    0xFF7C3AED.toInt(),
-    0xFF0284C7.toInt(),
-    0xFF64748B.toInt()
-)
+private val PaletteColors = RichSlideColors
 
-private val HighlightColors = listOf<Int?>(
-    null,
-    0xFFFFFF00.toInt(),
-    0xFF86EFAC.toInt(),
-    0xFF7DD3FC.toInt(),
-    0xFFFCA5A5.toInt(),
-    0xFFFDE047.toInt()
-)
-
-private val FontFamilies = listOf("Sans", "Calibri", "Serif", "Georgia", "Monospace")
+private val HighlightColors = RichHighlightColors
 
 @Composable
 fun PptxRibbonDrawer(
@@ -159,6 +143,14 @@ fun PptxRibbonDrawer(
         stroke: SlideStroke?,
         clearStroke: Boolean,
         opacity: Float?
+    ) -> Unit,
+    onUpdateTextEffects: (
+        shadow: Boolean?,
+        shadowColorArgb: Int?,
+        shadowRadiusPt: Float?,
+        textOutlineColorArgb: Int?,
+        clearTextOutline: Boolean,
+        textOutlineWidthPt: Float?
     ) -> Unit,
     onUpdatePictureOpacity: (Float) -> Unit,
     onUpdatePictureStroke: (SlideStroke?, Boolean) -> Unit,
@@ -269,7 +261,9 @@ fun PptxRibbonDrawer(
                             hasSelected = selectedElement != null,
                             canPaste = clipboardElement != null,
                             onAction = onAction,
-                            onUpdateStyle = onUpdateShapeTextStyle
+                            onUpdateStyle = onUpdateShapeTextStyle,
+                            onUpdateTextEffects = onUpdateTextEffects,
+                            onUpdateVisual = onUpdateShapeVisual
                         )
 
                         PptxEditorTab.INSERT -> InsertTabContent(onAction = onAction)
@@ -288,7 +282,8 @@ fun PptxRibbonDrawer(
                             document = document,
                             onApplyTheme = onApplyTheme,
                             onSetSlideBackground = onSetSlideBackground,
-                            onSetSlideSize = onSetSlideSize
+                            onSetSlideSize = onSetSlideSize,
+                            onOpenThemePicker = { onAction("OPEN_THEME_PICKER") }
                         )
 
                         PptxEditorTab.TRANSITIONS -> TransitionsTabContent(
@@ -346,7 +341,9 @@ private fun HomeTabContent(
     hasSelected: Boolean,
     canPaste: Boolean,
     onAction: (String) -> Unit,
-    onUpdateStyle: (Float?, Boolean, Boolean, Boolean, Boolean, String?, Int?, Int?, SlideTextAlign?, SlideVerticalAlign?, SlideBulletKind?, Float?) -> Unit
+    onUpdateStyle: (Float?, Boolean, Boolean, Boolean, Boolean, String?, Int?, Int?, SlideTextAlign?, SlideVerticalAlign?, SlideBulletKind?, Float?) -> Unit,
+    onUpdateTextEffects: (Boolean?, Int?, Float?, Int?, Boolean, Float?) -> Unit,
+    onUpdateVisual: (SlideFill?, Boolean, SlideStroke?, Boolean, Float?) -> Unit
 ) {
     val firstParagraph = selectedShape?.textBody?.paragraphs?.firstOrNull()
     val firstRun = firstParagraph?.runs?.firstOrNull()
@@ -358,6 +355,7 @@ private fun HomeTabContent(
     ) {
         RibbonPillButton(Icons.Default.Add, "New Slide") { onAction("ADD_SLIDE") }
         RibbonPillButton(Icons.Default.Dashboard, "Layout") { onAction("LAYOUT_PICKER") }
+        RibbonPillButton(Icons.Default.Palette, "Theme") { onAction("OPEN_THEME_PICKER") }
         if (hasSelected) {
             RibbonPillButton(Icons.Default.ContentCut, "Cut") { onAction("CUT_ELEMENT") }
             RibbonPillButton(Icons.Default.ContentCopy, "Copy") { onAction("COPY_ELEMENT") }
@@ -369,7 +367,16 @@ private fun HomeTabContent(
     }
 
     if (selectedShape != null) {
-        RibbonSectionLabel("Font (${firstRun?.fontSizePt?.roundToInt() ?: 18} pt)")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RibbonSectionLabel("Font (${firstRun?.fontSizePt?.roundToInt() ?: 18} pt • ${firstRun?.fontFamily ?: "Sans"})")
+            RibbonPillButton(Icons.Default.Tune, "All Text Styles", active = true) {
+                onAction("OPEN_TEXT_STYLE")
+            }
+        }
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -400,15 +407,21 @@ private fun HomeTabContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FontFamilies.forEach { fam ->
+            PresentationFonts.options.forEach { fontOpt ->
                 FilterChip(
-                    selected = firstRun?.fontFamily?.equals(fam, ignoreCase = true) == true,
-                    onClick = { onUpdateStyle(null, false, false, false, false, fam, null, null, null, null, null, null) },
-                    label = { Text(fam, style = MaterialTheme.typography.labelSmall) },
+                    selected = firstRun?.fontFamily?.equals(fontOpt.id, ignoreCase = true) == true,
+                    onClick = { onUpdateStyle(null, false, false, false, false, fontOpt.id, null, null, null, null, null, null) },
+                    label = {
+                        Text(
+                            text = fontOpt.displayName,
+                            fontFamily = fontOpt.composeFontFamily,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = BurntOrange,
                         selectedLabelColor = Color.White,
-                        labelColor = Color.White.copy(alpha = 0.8f)
+                        labelColor = Color.White.copy(alpha = 0.85f)
                     )
                 )
             }
@@ -442,6 +455,52 @@ private fun HomeTabContent(
                         }
                     }
                 }
+            }
+        }
+
+        val hasShadow = firstRun?.shadow == true
+        val hasStroke = firstRun?.textOutlineColorArgb != null && (firstRun.textOutlineWidthPt > 0f)
+        val hasBorder = selectedShape.stroke != null
+        RibbonSectionLabel("Shadow, Text Stroke & Box Border")
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = hasShadow,
+                onClick = {
+                    onUpdateTextEffects(!hasShadow, firstRun?.shadowColorArgb ?: 0x99000000.toInt(), firstRun?.shadowRadiusPt ?: 2.5f, null, false, null)
+                },
+                label = { Text(if (hasShadow) "Shadow: On" else "Shadow") },
+                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BurntOrange, selectedLabelColor = Color.White, labelColor = Color.White)
+            )
+            FilterChip(
+                selected = hasStroke,
+                onClick = {
+                    if (hasStroke) {
+                        onUpdateTextEffects(null, null, null, null, true, 0f)
+                    } else {
+                        onUpdateTextEffects(null, null, null, AndroidColor.WHITE, false, 1.8f)
+                    }
+                },
+                label = { Text(if (hasStroke) "Stroke: On" else "Text Stroke") },
+                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BurntOrange, selectedLabelColor = Color.White, labelColor = Color.White)
+            )
+            FilterChip(
+                selected = hasBorder,
+                onClick = {
+                    if (hasBorder) {
+                        onUpdateVisual(null, false, null, true, null)
+                    } else {
+                        onUpdateVisual(null, false, SlideStroke(0xFFC4501B.toInt(), 2f, false), false, null)
+                    }
+                },
+                label = { Text(if (hasBorder) "Border: On" else "Text Border") },
+                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BurntOrange, selectedLabelColor = Color.White, labelColor = Color.White)
+            )
+            RibbonPillButton(Icons.Default.FormatColorText, "Customize Effects") {
+                onAction("OPEN_TEXT_STYLE")
             }
         }
 
@@ -483,7 +542,7 @@ private fun HomeTabContent(
         }
     } else {
         Text(
-            text = "Tap any text box or shape on the slide to format font, size, color, alignment, and bullets.",
+            text = "Tap any text box or shape on the slide to format fonts, colors, shadows, strokes & borders.",
             style = MaterialTheme.typography.bodySmall,
             color = Color.White.copy(alpha = 0.65f)
         )
@@ -567,9 +626,17 @@ private fun DesignTabContent(
     document: PresentationDocument,
     onApplyTheme: (PresentationThemeSpec) -> Unit,
     onSetSlideBackground: (Int) -> Unit,
-    onSetSlideSize: (Boolean) -> Unit
+    onSetSlideSize: (Boolean) -> Unit,
+    onOpenThemePicker: () -> Unit
 ) {
-    RibbonSectionLabel("Presentation Themes (Applies to Deck)")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RibbonSectionLabel("Presentation Themes (Keeps Content & Images)")
+        RibbonPillButton(Icons.Default.Palette, "Browse All") { onOpenThemePicker() }
+    }
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)

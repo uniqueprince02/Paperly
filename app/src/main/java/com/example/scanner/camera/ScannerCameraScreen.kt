@@ -27,7 +27,10 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -103,15 +106,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -122,6 +133,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
@@ -140,6 +152,8 @@ import com.example.scanner.viewmodel.ScannerUiState
 import com.example.scanner.viewmodel.ScannerViewModel
 import com.example.ui.theme.BurntOrange
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -513,12 +527,35 @@ private fun LiveCameraCaptureView(
         }
     }
 
+    val scope = rememberCoroutineScope()
+    val shutterSoundPlayer = remember(context) { ScannerShutterSoundPlayer(context) }
+    DisposableEffect(shutterSoundPlayer) {
+        onDispose { shutterSoundPlayer.release() }
+    }
+
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var focusRingPos by remember { mutableStateOf<Offset?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
     var isPreviewStreaming by remember { mutableStateOf(false) }
     var showModePanel by remember { mutableStateOf(false) }
+    var shutterSoundEnabled by rememberSaveable { mutableStateOf(true) }
+    var shutterFlashTarget by remember { mutableFloatStateOf(0f) }
+    var shutterPressedPulse by remember { mutableStateOf(false) }
+
+    val shutterFlashAlpha by animateFloatAsState(
+        targetValue = shutterFlashTarget,
+        animationSpec = tween(durationMillis = if (shutterFlashTarget > 0f) 55 else 180),
+        label = "cameraShutterFlash"
+    )
+    val shutterScale by animateFloatAsState(
+        targetValue = if (shutterPressedPulse) 0.88f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "cameraShutterScale"
+    )
 
     DisposableEffect(previewView, lifecycleOwner) {
         val streamObserver = Observer<PreviewView.StreamState> { st ->
@@ -535,6 +572,16 @@ private fun LiveCameraCaptureView(
         if (isCapturing) return
         isCapturing = true
         onShutterHaptic()
+        if (shutterSoundEnabled) {
+            shutterSoundPlayer.play()
+        }
+        scope.launch {
+            shutterPressedPulse = true
+            shutterFlashTarget = 0.42f
+            delay(85)
+            shutterFlashTarget = 0f
+            shutterPressedPulse = false
+        }
         val destFile = scannerVm.createCaptureTempFile()
         val outputOptions = ImageCapture.OutputFileOptions.Builder(destFile).build()
         cap.takePicture(
@@ -835,7 +882,16 @@ private fun LiveCameraCaptureView(
             }
         }
 
-        // Top Bar: Close, Guidance Pill, Front/Back Switch
+        // Soft white flash feedback when capturing
+        if (shutterFlashAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = shutterFlashAlpha))
+            )
+        }
+
+        // Top Bar: Liquid Glass Close, Guidance Pill, Front/Back Switch
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -849,15 +905,12 @@ private fun LiveCameraCaptureView(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
+                LiquidGlassCameraCircleButton(
                     onClick = onClose,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                        .testTag("camera_close_button")
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
-                }
+                    contentDescription = "Close scanner",
+                    icon = Icons.Default.Close,
+                    modifier = Modifier.testTag("camera_close_button")
+                )
 
                 val activeType = uiState.scanCategoryMode.forcedType ?: uiState.detectedObjectType
                 val isDetectedLock = uiState.smartScanEnabled && uiState.liveQuad != null
@@ -878,13 +931,10 @@ private fun LiveCameraCaptureView(
                     else -> uiState.guidance.message
                 }
 
-                Surface(
-                    color = if (isDetectedLock) Color(0xCC24150E) else Color.Black.copy(alpha = 0.68f),
+                LiquidGlassCameraSurface(
                     shape = RoundedCornerShape(99.dp),
-                    border = BorderStroke(
-                        width = if (isDetectedLock) 1.5.dp else 1.dp,
-                        color = if (isDetectedLock) BurntOrange else Color.White.copy(alpha = 0.2f)
-                    ),
+                    accentHighlighted = isDetectedLock,
+                    elevation = 10.dp,
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .padding(horizontal = 8.dp)
@@ -894,7 +944,7 @@ private fun LiveCameraCaptureView(
                         .testTag("camera_type_mode_pill")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -908,6 +958,7 @@ private fun LiveCameraCaptureView(
                             text = pillLabel,
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -915,41 +966,38 @@ private fun LiveCameraCaptureView(
                         Icon(
                             imageVector = if (showModePanel) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                             contentDescription = "Pro Scan options",
-                            tint = Color.White.copy(alpha = 0.78f),
+                            tint = Color.White.copy(alpha = 0.82f),
                             modifier = Modifier.size(16.dp)
                         )
                     }
                 }
 
                 if (uiState.hasFrontCamera) {
-                    IconButton(
+                    LiquidGlassCameraCircleButton(
                         onClick = { scannerVm.toggleFrontBackCamera() },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                    ) {
-                        Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White)
-                    }
+                        contentDescription = "Switch camera",
+                        icon = Icons.Default.Cameraswitch
+                    )
                 } else {
                     Spacer(Modifier.size(48.dp))
                 }
             }
 
-            // Expandable Pro Scan On/Off + Auto-Identify Category Selector
+            // Expandable Liquid Glass Pro Scan Settings Panel
             AnimatedVisibility(
                 visible = showModePanel,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
-                Surface(
-                    color = Color(0xE6181310),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                LiquidGlassCameraSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    accentHighlighted = false,
+                    elevation = 16.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -969,7 +1017,7 @@ private fun LiveCameraCaptureView(
                                     } else {
                                         "Off — capture full photo manually without edge lock"
                                     },
-                                    color = Color.White.copy(alpha = 0.72f),
+                                    color = Color.White.copy(alpha = 0.74f),
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
@@ -978,7 +1026,9 @@ private fun LiveCameraCaptureView(
                                 onCheckedChange = { scannerVm.setSmartScanEnabled(it) },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = BurntOrange
+                                    checkedTrackColor = BurntOrange,
+                                    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                                    uncheckedTrackColor = Color.White.copy(alpha = 0.16f)
                                 ),
                                 modifier = Modifier.testTag("camera_smart_scan_switch")
                             )
@@ -1004,12 +1054,43 @@ private fun LiveCameraCaptureView(
                                         border = FilterChipDefaults.filterChipBorder(
                                             enabled = true,
                                             selected = uiState.scanCategoryMode == mode,
-                                            borderColor = Color.White.copy(alpha = 0.22f)
+                                            borderColor = Color.White.copy(alpha = 0.24f)
                                         ),
                                         label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
                                     )
                                 }
                             }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Camera Shutter Sound",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Plays crisp shutter click when capturing a scan",
+                                    color = Color.White.copy(alpha = 0.74f),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            Switch(
+                                checked = shutterSoundEnabled,
+                                onCheckedChange = { shutterSoundEnabled = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = BurntOrange,
+                                    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                                    uncheckedTrackColor = Color.White.copy(alpha = 0.16f)
+                                ),
+                                modifier = Modifier.testTag("camera_shutter_sound_switch")
+                            )
                         }
 
                         Row(
@@ -1026,7 +1107,7 @@ private fun LiveCameraCaptureView(
                                 )
                                 Text(
                                     text = "Bottom-right badge on exported scans",
-                                    color = Color.White.copy(alpha = 0.72f),
+                                    color = Color.White.copy(alpha = 0.74f),
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
@@ -1035,7 +1116,9 @@ private fun LiveCameraCaptureView(
                                 onCheckedChange = onToggleWatermark,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
-                                    checkedTrackColor = BurntOrange
+                                    checkedTrackColor = BurntOrange,
+                                    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                                    uncheckedTrackColor = Color.White.copy(alpha = 0.16f)
                                 ),
                                 modifier = Modifier.testTag("camera_watermark_switch")
                             )
@@ -1049,176 +1132,358 @@ private fun LiveCameraCaptureView(
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = MaterialTheme.shapes.medium,
+                LiquidGlassCameraSurface(
+                    shape = RoundedCornerShape(18.dp),
+                    accentHighlighted = false,
+                    elevation = 8.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
+                        .padding(horizontal = 4.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Tip: Pro Scan detects Documents, Books & ID Cards automatically. Tap Smart to turn Off anytime.",
-                            color = Color.White.copy(alpha = 0.92f),
+                            text = "Tip: Pro Scan detects Documents, Books & ID Cards automatically. Tap the top pill to customize.",
+                            color = Color.White.copy(alpha = 0.94f),
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = { scannerVm.dismissFirstTimeTip() }) {
-                            Text("Got it", color = BurntOrange)
+                            Text("Got it", color = BurntOrange, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
 
-        // Bottom One-Thumb Controls
+        // Bottom Floating Liquid Glass Dock + Optional Zoom Pill
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.62f))
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Secondary toggles row reachable with one thumb (Pro Scan On/Off + Flash + Grid + Auto + Batch)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            AnimatedVisibility(
+                visible = uiState.zoomRatio > 1.05f,
+                enter = fadeIn(),
+                exit = fadeOut()
             ) {
-                CameraToggleChip(
-                    icon = Icons.Default.DocumentScanner,
-                    label = if (uiState.smartScanEnabled) "Pro On" else "Pro Off",
-                    active = uiState.smartScanEnabled,
-                    enabled = true,
+                LiquidGlassCameraSurface(
+                    shape = RoundedCornerShape(99.dp),
+                    accentHighlighted = false,
+                    elevation = 6.dp,
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("camera_smart_toggle_chip"),
-                    onClick = { scannerVm.toggleSmartScan() }
-                )
-                CameraToggleChip(
-                    icon = if (uiState.flashEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                    label = if (uiState.flashEnabled) "Flash On" else "Flash",
-                    active = uiState.flashEnabled,
-                    enabled = uiState.hasFlashUnit,
-                    modifier = Modifier.weight(1f),
-                    onClick = { scannerVm.toggleFlash() }
-                )
-                CameraToggleChip(
-                    icon = if (uiState.showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
-                    label = "Grid",
-                    active = uiState.showGrid,
-                    enabled = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { scannerVm.toggleGrid() }
-                )
-                CameraToggleChip(
-                    icon = Icons.Default.AutoMode,
-                    label = if (uiState.autoCaptureEnabled && uiState.smartScanEnabled) "Auto On" else "Auto",
-                    active = uiState.autoCaptureEnabled && uiState.smartScanEnabled,
-                    enabled = uiState.smartScanEnabled,
-                    modifier = Modifier.weight(1f),
-                    onClick = { scannerVm.toggleAutoCapture() }
-                )
-                CameraToggleChip(
-                    icon = Icons.Default.Layers,
-                    label = if (uiState.batchModeEnabled) "Batch On" else "Batch",
-                    active = uiState.batchModeEnabled,
-                    enabled = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { scannerVm.toggleBatchMode() }
-                )
-            }
-
-            // Primary Shutter Row: Gallery | Big Shutter | Review Stack
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onPickFromGallery,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .background(Color.White.copy(alpha = 0.16f), CircleShape)
-                        .testTag("camera_gallery_button")
+                        .clip(RoundedCornerShape(99.dp))
+                        .clickable { scannerVm.setZoomRatio(1f) }
+                        .testTag("camera_zoom_pill")
                 ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Upload from gallery", tint = Color.White)
-                }
-
-                // Large circular shutter button with optional auto-capture progress ring
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(80.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = !isCapturing && !uiState.isBusy) { triggerCapture() }
-                        .testTag("camera_shutter_button")
-                ) {
-                    val progress = uiState.autoCaptureProgress
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.35f),
-                            style = Stroke(width = 4.dp.toPx())
-                        )
-                        if (progress > 0.01f) {
-                            drawArc(
-                                color = BurntOrange,
-                                startAngle = -90f,
-                                sweepAngle = progress * 360f,
-                                useCenter = false,
-                                style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .background(Color.White, CircleShape)
-                            .border(3.dp, BurntOrange, CircleShape)
+                    Text(
+                        text = String.format(Locale.US, "%.1fx • Tap to reset", uiState.zoomRatio),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
+            }
 
-                if (uiState.pages.isNotEmpty()) {
-                    Surface(
-                        color = BurntOrange,
-                        shape = RoundedCornerShape(99.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(99.dp))
-                            .clickable { scannerVm.navigateToStep(ScannerStep.ENHANCE) }
-                            .testTag("camera_review_pages_button")
+            LiquidGlassCameraSurface(
+                shape = RoundedCornerShape(28.dp),
+                accentHighlighted = false,
+                elevation = 18.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Secondary toggles row reachable with one thumb (Pro Scan On/Off + Flash + Grid + Auto + Batch)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        CameraToggleChip(
+                            icon = Icons.Default.DocumentScanner,
+                            label = if (uiState.smartScanEnabled) "Pro On" else "Pro Off",
+                            active = uiState.smartScanEnabled,
+                            enabled = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("camera_smart_toggle_chip"),
+                            onClick = { scannerVm.toggleSmartScan() }
+                        )
+                        CameraToggleChip(
+                            icon = if (uiState.flashEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                            label = if (uiState.flashEnabled) "Flash On" else "Flash",
+                            active = uiState.flashEnabled,
+                            enabled = uiState.hasFlashUnit,
+                            modifier = Modifier.weight(1f),
+                            onClick = { scannerVm.toggleFlash() }
+                        )
+                        CameraToggleChip(
+                            icon = if (uiState.showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
+                            label = "Grid",
+                            active = uiState.showGrid,
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = { scannerVm.toggleGrid() }
+                        )
+                        CameraToggleChip(
+                            icon = Icons.Default.AutoMode,
+                            label = if (uiState.autoCaptureEnabled && uiState.smartScanEnabled) "Auto On" else "Auto",
+                            active = uiState.autoCaptureEnabled && uiState.smartScanEnabled,
+                            enabled = uiState.smartScanEnabled,
+                            modifier = Modifier.weight(1f),
+                            onClick = { scannerVm.toggleAutoCapture() }
+                        )
+                        CameraToggleChip(
+                            icon = Icons.Default.Layers,
+                            label = if (uiState.batchModeEnabled) "Batch On" else "Batch",
+                            active = uiState.batchModeEnabled,
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = { scannerVm.toggleBatchMode() }
+                        )
+                    }
+
+                    // Primary Shutter Row: Liquid Glass Gallery | Luminous Shutter | Next Pages Pill
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LiquidGlassCameraSurface(
+                            shape = CircleShape,
+                            accentHighlighted = false,
+                            elevation = 8.dp,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onPickFromGallery)
+                                .testTag("camera_gallery_button")
                         ) {
-                            BadgedBox(
-                                badge = {
-                                    Badge(containerColor = Color.White, contentColor = BurntOrange) {
-                                        Text("${uiState.pages.size}")
-                                    }
-                                }
-                            ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = "Review scanned pages",
-                                    tint = Color.White
+                                    Icons.Default.PhotoLibrary,
+                                    contentDescription = "Upload from gallery",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
-                            Text("Next", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+
+                        // Large Liquid Glass circular shutter button with auto-capture progress arc & capture pulse
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(82.dp)
+                                .scale(shutterScale)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.22f),
+                                            Color.White.copy(alpha = 0.08f)
+                                        )
+                                    ),
+                                    CircleShape
+                                )
+                                .border(
+                                    width = 1.25.dp,
+                                    brush = Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.55f),
+                                            Color.White.copy(alpha = 0.14f)
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                                .clickable(enabled = !isCapturing && !uiState.isBusy) { triggerCapture() }
+                                .testTag("camera_shutter_button")
+                        ) {
+                            val progress = uiState.autoCaptureProgress
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.32f),
+                                    style = Stroke(width = 3.5.dp.toPx())
+                                )
+                                if (progress > 0.01f) {
+                                    drawArc(
+                                        color = BurntOrange,
+                                        startAngle = -90f,
+                                        sweepAngle = progress * 360f,
+                                        useCenter = false,
+                                        style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .shadow(8.dp, CircleShape, ambientColor = BurntOrange.copy(alpha = 0.35f))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.White,
+                                                Color(0xFFF3EFEA)
+                                            )
+                                        ),
+                                        CircleShape
+                                    )
+                                    .border(3.dp, BurntOrange, CircleShape)
+                            )
+                        }
+
+                        if (uiState.pages.isNotEmpty()) {
+                            Surface(
+                                color = BurntOrange,
+                                shape = RoundedCornerShape(99.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.55f),
+                                            Color.White.copy(alpha = 0.14f)
+                                        )
+                                    )
+                                ),
+                                shadowElevation = 10.dp,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .clickable { scannerVm.navigateToStep(ScannerStep.ENHANCE) }
+                                    .testTag("camera_review_pages_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(containerColor = Color.White, contentColor = BurntOrange) {
+                                                Text("${uiState.pages.size}")
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = "Review scanned pages",
+                                            tint = Color.White
+                                        )
+                                    }
+                                    Text("Next", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.size(54.dp))
                         }
                     }
-                } else {
-                    Spacer(Modifier.size(52.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassCameraSurface(
+    shape: Shape,
+    accentHighlighted: Boolean,
+    elevation: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val fillBrush = remember(accentHighlighted) {
+        if (accentHighlighted) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xCC331B0E),
+                    Color(0xDD1A0E08)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xA61D2433),
+                    Color(0xCC0D111A)
+                )
+            )
+        }
+    }
+    val rimBrush = remember(accentHighlighted) {
+        if (accentHighlighted) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    BurntOrange.copy(alpha = 0.92f),
+                    BurntOrange.copy(alpha = 0.42f)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.36f),
+                    Color.White.copy(alpha = 0.08f),
+                    Color.White.copy(alpha = 0.16f)
+                )
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .shadow(
+                elevation = elevation,
+                shape = shape,
+                ambientColor = if (accentHighlighted) BurntOrange.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.55f),
+                spotColor = if (accentHighlighted) BurntOrange.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.55f)
+            )
+            .clip(shape)
+            .background(fillBrush, shape)
+            .drawBehind {
+                // Specular upper glass sheen
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (accentHighlighted) 0.14f else 0.12f),
+                        0.45f to Color.White.copy(alpha = 0.03f),
+                        1f to Color.Transparent
+                    )
+                )
+            }
+            .border(
+                width = if (accentHighlighted) 1.5.dp else 1.dp,
+                brush = rimBrush,
+                shape = shape
+            )
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun LiquidGlassCameraCircleButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    LiquidGlassCameraSurface(
+        shape = CircleShape,
+        accentHighlighted = false,
+        elevation = 8.dp,
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = contentDescription, tint = Color.White)
         }
     }
 }
@@ -1232,20 +1497,40 @@ private fun CameraToggleChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        color = when {
-            !enabled -> Color.White.copy(alpha = 0.06f)
-            active -> BurntOrange
-            else -> Color.White.copy(alpha = 0.14f)
-        },
-        shape = RoundedCornerShape(14.dp),
+    val bgBrush = when {
+        !enabled -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.05f), Color.White.copy(alpha = 0.03f))
+        )
+        active -> Brush.verticalGradient(
+            listOf(BurntOrange.copy(alpha = 0.96f), BurntOrange.copy(alpha = 0.78f))
+        )
+        else -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.08f))
+        )
+    }
+    val borderBrush = when {
+        !enabled -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.04f))
+        )
+        active -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.50f), BurntOrange.copy(alpha = 0.45f))
+        )
+        else -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.08f))
+        )
+    }
+
+    Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgBrush, RoundedCornerShape(16.dp))
+            .border(1.dp, borderBrush, RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -1259,6 +1544,7 @@ private fun CameraToggleChip(
                 text = label,
                 color = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
