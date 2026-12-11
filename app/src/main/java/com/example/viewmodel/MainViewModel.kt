@@ -60,6 +60,8 @@ import com.example.service.ReleaseChangelogEntry
 import com.example.service.ReservedPaperlyName
 import com.example.service.SpreadsheetService
 import com.example.service.TextCodeService
+import com.example.service.HomeBubbleVisitState
+import com.example.service.UpdateCheckCadence
 import com.example.service.UpdateCheckResult
 import com.example.service.UpdateCheckerService
 import com.example.service.UpdateErrorKind
@@ -75,6 +77,9 @@ import com.example.ui.navigation.SpreadsheetWorkspaceRoute
 import com.example.ui.navigation.TextCodeWorkspaceRoute
 import com.example.ui.navigation.ToolsHubRoute
 import com.example.util.SupportConstants
+import com.example.widget.PaperlyQuickWidgetProvider
+import com.example.widget.PaperlyWidgetActions
+import com.example.widget.ParsedWidgetIntent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -85,6 +90,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -99,6 +105,10 @@ sealed interface MainNavEvent {
     data class OpenWorkspace(val docType: DocType) : MainNavEvent
     data class OpenTools(val tool: String) : MainNavEvent
     data object OpenPageComposer : MainNavEvent
+    data object OpenHome : MainNavEvent
+    data object OpenScanner : MainNavEvent
+    data class OpenPptTemplates(val openGalleryImmediately: Boolean = false) : MainNavEvent
+    data object LaunchSingleFilePicker : MainNavEvent
 }
 
 data class PendingExport(
@@ -281,19 +291,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _installedVersionCode = MutableStateFlow(
         AppUpdaterInstaller.getInstalledVersion(application).versionCode
     )
-    private val _optimisticSeenBubbleVersionCode = MutableStateFlow(0)
 
     val updateState: StateFlow<UpdateState> = combine(
         prefsRepo.cachedAvailableUpdateFlow,
-        prefsRepo.lastSeenBubbleVersionCodeFlow,
-        _optimisticSeenBubbleVersionCode,
         settings,
         _installedVersionCode
-    ) { cached, storedSeenCode, optimisticSeenCode, currentSettings, installedCode ->
+    ) { cached, currentSettings, installedCode ->
         UpdateStateReducer.computeState(
             cachedUpdate = cached,
             installedVersionCode = installedCode,
-            lastSeenBubbleVersionCode = maxOf(storedSeenCode, optimisticSeenCode),
             bubbleEnabled = currentSettings.showUpdateBubbleOnHome
         )
     }.stateIn(
@@ -313,6 +319,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingPermissionInstallApk: File? = null
     private var lastUpdateCheckAttempt: AppUpdateUiState.Available? = null
 
+    @Volatile
+    private var isStartupMigrationCompleted: Boolean = false
+
+    @Volatile
+    private var isSilentUpdateCheckRunning: Boolean = false
+
     private val _activeSession = MutableStateFlow<ActiveDocumentSession?>(null)
     val activeSession: StateFlow<ActiveDocumentSession?> = _activeSession.asStateFlow()
 
@@ -327,6 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sessionHistory = ArrayDeque<ActiveDocumentSession>()
     private var handledColdCreateIntentSignature: String? = null
+    private var handledColdWidgetIntentSignature: String? = null
 
     private val _progress = MutableStateFlow<OperationProgress?>(null)
     val progress: StateFlow<OperationProgress?> = _progress.asStateFlow()
@@ -459,7 +472,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 migration.previousInstalledVersionCode != installed.versionCode
 
             if (versionChanged) {
-                _optimisticSeenBubbleVersionCode.value = 0
                 prefsRepo.clearUpdateCacheAndPending()
                 withContext(Dispatchers.IO) {
                     UpdateCheckerService.cleanupOldUpdates(
@@ -495,7 +507,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _appUpdateState.value = avail
                         }
                     } else {
-                        _optimisticSeenBubbleVersionCode.value = 0
                         prefsRepo.clearUpdateCacheAndPending()
                     }
                 }
@@ -510,7 +521,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 restorePendingDownloadIfPresent(pendingDl, installed)
             }
 
-            if (currentSettings.autoCheckUpdatesOnLaunch) {
+            isStartupMigrationCompleted = true
+            if (UpdateCheckCadence.shouldRunSilentForegroundCheck(
+                    autoCheckEnabled = currentSettings.autoCheckUpdatesOnLaunch,
+                    lastCheckedAtMs = currentSettings.lastUpdateCheckMs,
+                    nowMs = System.currentTimeMillis(),
+                    isOnline = UpdateCheckerService.isOnline(getApplication()),
+                    checkInFlight = isSilentUpdateCheckRunning
+                )
+            ) {
                 checkForAppUpdatesSilently()
             }
         }
@@ -532,7 +551,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             is AppUpdateUiState.ReadyToInstall -> st.versionCode
                             else -> installed.versionCode
                         }
-                        _optimisticSeenBubbleVersionCode.value = 0
                         lastUpdateCheckAttempt = null
                         prefsRepo.clearUpdateCacheAndPending()
                         withContext(Dispatchers.IO) {
@@ -582,7 +600,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             recentFiles.collect { items ->
                 scheduleRecentPageCountResolution(items)
+                PaperlyQuickWidgetProvider.requestWidgetUpdate(getApplication())
             }
+        }
+        viewModelScope.launch {
+            settings
+                .map { it.hideProtectedPdfsInRecentsAndScreenshots }
+                .distinctUntilChanged()
+                .collect {
+                    PaperlyQuickWidgetProvider.requestWidgetUpdate(getApplication())
+                }
         }
         viewModelScope.launch {
             combine(_deviceDocuments, favoriteDocIds) { docs, favs ->
@@ -1348,6 +1375,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         uris = parsed.uris,
                         isColdExternalLaunch = !isWarmNewIntent
                     )
+                }
+            }
+        }
+    }
+
+    fun handleWidgetIntent(
+        intent: Intent?,
+        isWarmNewIntent: Boolean = false
+    ) {
+        val parsed = PaperlyWidgetActions.parse(intent) ?: return
+        if (!isWarmNewIntent) {
+            val sig = PaperlyWidgetActions.computeSignature(intent)
+            if (sig.isNotBlank() && sig == handledColdWidgetIntentSignature) {
+                return
+            }
+            handledColdWidgetIntentSignature = sig
+        }
+        if (_openedExternally.value) {
+            switchFromExternalToHome()
+        }
+        when (parsed) {
+            ParsedWidgetIntent.OpenHome -> {
+                _navEvents.trySend(MainNavEvent.OpenHome)
+            }
+            ParsedWidgetIntent.OpenFile -> {
+                _navEvents.trySend(MainNavEvent.LaunchSingleFilePicker)
+            }
+            ParsedWidgetIntent.Scan -> {
+                _navEvents.trySend(MainNavEvent.OpenScanner)
+            }
+            ParsedWidgetIntent.PageComposer -> {
+                _navEvents.trySend(MainNavEvent.OpenPageComposer)
+            }
+            ParsedWidgetIntent.NewSlides -> {
+                _navEvents.trySend(MainNavEvent.OpenPptTemplates(openGalleryImmediately = false))
+            }
+            ParsedWidgetIntent.NewDoc -> {
+                createNewDocx()
+            }
+            ParsedWidgetIntent.MergePdf -> {
+                _navEvents.trySend(MainNavEvent.OpenTools("MERGE"))
+            }
+            ParsedWidgetIntent.ImagesToPdf -> {
+                _navEvents.trySend(MainNavEvent.OpenTools("IMAGES_TO_PDF"))
+            }
+            ParsedWidgetIntent.UnlockPdf -> {
+                _navEvents.trySend(MainNavEvent.OpenTools("UNLOCK_PDF"))
+            }
+            ParsedWidgetIntent.OpenTools -> {
+                _navEvents.trySend(MainNavEvent.OpenTools("QUICK_TOOLS"))
+            }
+            is ParsedWidgetIntent.OpenRecent -> {
+                val uri = runCatching { Uri.parse(parsed.uriString) }.getOrNull()
+                if (uri != null) {
+                    openSingleUri(
+                        uri = uri,
+                        isExternalOpen = false,
+                        isColdExternalLaunch = false,
+                        pushPreviousSession = false
+                    )
+                } else {
+                    showToast("${parsed.displayName ?: "Recent file"} could not be opened.", MessageType.ERROR)
+                    _navEvents.trySend(MainNavEvent.OpenHome)
                 }
             }
         }
@@ -2640,6 +2730,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefsRepo.updateSettings { it.copy(useDynamicColor = enabled) }
     }
 
+    fun setMatchWallpaperUpdateColors(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.updateSettings { it.copy(matchWallpaperUpdateColors = enabled) }
+    }
+
     fun cycleThemeMode() {
         val next = when (settings.value.themeMode) {
             ThemeMode.SYSTEM -> ThemeMode.LIGHT
@@ -2815,7 +2909,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launch
         }
         prefsRepo.setGithubRepo(normalized)
-        _optimisticSeenBubbleVersionCode.value = 0
         lastUpdateCheckAttempt = null
         prefsRepo.clearUpdateCacheAndPending()
         _appUpdateState.value = AppUpdateUiState.Idle
@@ -2824,56 +2917,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun checkForAppUpdatesSilently() {
-        viewModelScope.launch {
-            val savedRepo = runCatching { prefsRepo.githubRepoFlow.first() }.getOrDefault("")
-            val targetRepo = savedRepo.ifBlank { SupportConstants.GITHUB_REPO }
-            if (targetRepo.isBlank()) return@launch
-            val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
-            _installedVersionCode.value = installed.versionCode
-            val (cachedEtag, cachedJson) = runCatching { prefsRepo.getCachedUpdateHttpMeta() }
-                .getOrDefault(null to null)
+    fun onAppForegrounded() {
+        onAppResumedForPendingUpdate()
+        if (!isStartupMigrationCompleted) return
+        val currentSettings = settings.value
+        if (UpdateCheckCadence.shouldRunSilentForegroundCheck(
+                autoCheckEnabled = currentSettings.autoCheckUpdatesOnLaunch,
+                lastCheckedAtMs = currentSettings.lastUpdateCheckMs,
+                nowMs = System.currentTimeMillis(),
+                isOnline = UpdateCheckerService.isOnline(getApplication()),
+                checkInFlight = isSilentUpdateCheckRunning
+            )
+        ) {
+            checkForAppUpdatesSilently()
+        }
+    }
 
-            runCatching {
-                UpdateCheckerService.checkForUpdateWithCaching(
-                    context = getApplication(),
-                    repoInput = targetRepo,
-                    currentVersionName = installed.versionName,
-                    currentVersionCode = installed.versionCode,
-                    cachedEtag = cachedEtag,
-                    cachedReleaseJson = cachedJson
-                )
-            }.onSuccess { result ->
-                when (result) {
-                    is UpdateCheckResult.Available -> {
-                        val checkedAt = System.currentTimeMillis()
-                        prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
-                        prefsRepo.saveCachedAvailableUpdate(
-                            UpdateStateReducer.fromCheckAvailable(result, checkedAt)
-                        )
-                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = checkedAt) }
-                        val available = result.toUiAvailable()
-                        lastUpdateCheckAttempt = available
-                        // Keep paused/ready downloads intact rather than overwriting progress on background checks
-                        if (_appUpdateState.value is AppUpdateUiState.Idle || _appUpdateState.value is AppUpdateUiState.NotAvailable) {
-                            _appUpdateState.value = available
+    fun checkForAppUpdatesSilently() {
+        if (isSilentUpdateCheckRunning) return
+        isSilentUpdateCheckRunning = true
+        viewModelScope.launch {
+            try {
+                val savedRepo = runCatching { prefsRepo.githubRepoFlow.first() }.getOrDefault("")
+                val targetRepo = savedRepo.ifBlank { SupportConstants.GITHUB_REPO }
+                if (targetRepo.isBlank()) return@launch
+                val installed = AppUpdaterInstaller.getInstalledVersion(getApplication())
+                _installedVersionCode.value = installed.versionCode
+                val (cachedEtag, cachedJson) = runCatching { prefsRepo.getCachedUpdateHttpMeta() }
+                    .getOrDefault(null to null)
+
+                runCatching {
+                    UpdateCheckerService.checkForUpdateWithCaching(
+                        context = getApplication(),
+                        repoInput = targetRepo,
+                        currentVersionName = installed.versionName,
+                        currentVersionCode = installed.versionCode,
+                        cachedEtag = cachedEtag,
+                        cachedReleaseJson = cachedJson
+                    )
+                }.onSuccess { result ->
+                    when (result) {
+                        is UpdateCheckResult.Available -> {
+                            val checkedAt = System.currentTimeMillis()
+                            prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                            prefsRepo.saveCachedAvailableUpdate(
+                                UpdateStateReducer.fromCheckAvailable(result, checkedAt)
+                            )
+                            prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = checkedAt) }
+                            val available = result.toUiAvailable()
+                            lastUpdateCheckAttempt = available
+                            // Keep paused/ready downloads intact rather than overwriting progress on background checks
+                            if (_appUpdateState.value is AppUpdateUiState.Idle || _appUpdateState.value is AppUpdateUiState.NotAvailable) {
+                                _appUpdateState.value = available
+                            }
                         }
-                    }
-                    is UpdateCheckResult.NotAvailable -> {
-                        _optimisticSeenBubbleVersionCode.value = 0
-                        lastUpdateCheckAttempt = null
-                        prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
-                        prefsRepo.saveCachedAvailableUpdate(null)
-                        prefsRepo.setLastSeenBubbleVersionCode(0)
-                        prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
-                        if (_appUpdateState.value is AppUpdateUiState.Available) {
-                            _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
+                        is UpdateCheckResult.NotAvailable -> {
+                            lastUpdateCheckAttempt = null
+                            prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
+                            prefsRepo.saveCachedAvailableUpdate(null)
+                            prefsRepo.savePendingUpdateDownload(null)
+                            prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                            withContext(Dispatchers.IO) {
+                                UpdateCheckerService.cleanupOldUpdates(
+                                    context = getApplication(),
+                                    keepFilePath = null,
+                                    maxAgeDays = 0L
+                                )
+                            }
+                            if (_appUpdateState.value is AppUpdateUiState.Available ||
+                                _appUpdateState.value is AppUpdateUiState.ReadyToInstall
+                            ) {
+                                _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
+                            }
                         }
+                        is UpdateCheckResult.Error -> Unit // Never show scary popup or wipe cached update when silent check is offline
                     }
-                    is UpdateCheckResult.Error -> Unit // Never show scary popup or wipe cached update when silent check is offline
                 }
+                refreshReleaseChangelogs(silent = true, repoOverride = targetRepo)
+            } finally {
+                isSilentUpdateCheckRunning = false
             }
-            refreshReleaseChangelogs(silent = true, repoOverride = targetRepo)
         }
     }
 
@@ -2907,22 +3030,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun markUpdateBubbleSeen(versionCode: Int) {
-        if (versionCode <= 0) return
-        if (versionCode > _optimisticSeenBubbleVersionCode.value) {
-            _optimisticSeenBubbleVersionCode.value = versionCode
-        }
-        viewModelScope.launch {
-            prefsRepo.setLastSeenBubbleVersionCode(versionCode)
-        }
-    }
-
     fun prepareOpenSettingsFromUpdateIndicator() {
-        val state = updateState.value
-        if (state.shouldShowHomeBubble && state.remoteVersionCode > 0) {
-            markUpdateBubbleSeen(state.remoteVersionCode)
-        }
-        if (state.showNotificationDot) {
+        if (updateState.value.showNotificationDot) {
             val currentUi = _appUpdateState.value
             if (currentUi is AppUpdateUiState.Idle ||
                 currentUi is AppUpdateUiState.NotAvailable ||
@@ -2982,11 +3091,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         onUpdateAvailable(available)
                     }
                     is UpdateCheckResult.NotAvailable -> {
-                        _optimisticSeenBubbleVersionCode.value = 0
                         prefsRepo.saveCachedUpdateHttpMeta(result.etag, result.rawReleaseJson)
                         prefsRepo.saveCachedAvailableUpdate(null)
-                        prefsRepo.setLastSeenBubbleVersionCode(0)
+                        prefsRepo.savePendingUpdateDownload(null)
                         prefsRepo.updateSettings { it.copy(lastUpdateCheckMs = System.currentTimeMillis()) }
+                        withContext(Dispatchers.IO) {
+                            UpdateCheckerService.cleanupOldUpdates(
+                                context = getApplication(),
+                                keepFilePath = null,
+                                maxAgeDays = 0L
+                            )
+                        }
                         lastUpdateCheckAttempt = null
                         _appUpdateState.value = AppUpdateUiState.NotAvailable(result.message)
                     }
@@ -3049,11 +3164,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissAvailableUpdate() {
         val current = _appUpdateState.value
-        val state = updateState.value
-        val versionToMark = (current as? AppUpdateUiState.Available)?.versionCode ?: state.remoteVersionCode
-        if (versionToMark > 0) {
-            markUpdateBubbleSeen(versionToMark)
-        }
         if (current is AppUpdateUiState.Available && !current.mandatory) {
             _appUpdateState.value = AppUpdateUiState.Idle
         }
@@ -3354,7 +3464,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (effectiveRemoteCode > 0 && effectiveRemoteCode <= installed.versionCode) {
             pendingPermissionInstallApk = null
             lastUpdateCheckAttempt = null
-            _optimisticSeenBubbleVersionCode.value = 0
             val cleanVer = installed.versionName.trim().removePrefix("v").removePrefix("V")
             _appUpdateState.value = AppUpdateUiState.NotAvailable("You have the latest version (v$cleanVer)")
             viewModelScope.launch {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paperly_widget_surface">#FF1E1916</color>
+    <color name="paperly_widget_tile">#FF2B2420</color>
+    <color name="paperly_widget_accent_container">#FF4A210E</color>
+    <color name="paperly_widget_on_accent_container">#FFFFD6C4</color>
+    <color name="paperly_widget_accent">#FFF07C47</color>
+    <color name="paperly_widget_on_accent">#FF280D02</color>
+    <color name="paperly_widget_text_primary">#FFFAF5EF</color>
+    <color name="paperly_widget_text_secondary">#FFB8ACA3</color>
+    <color name="paperly_widget_outline">#FF3E352F</color>
+    <color name="paperly_widget_badge_bg">#FF1E3752</color>
+    <color name="paperly_widget_badge_text">#FFD0E4F7</color>
+</resources>

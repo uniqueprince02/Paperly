@@ -26,9 +26,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -193,7 +195,12 @@ fun NewUpdateSpeechBubble(
     reduceTransparency: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    pointUp: Boolean = false
+    pointUp: Boolean = false,
+    palette: UpdatePalette = rememberUpdatePalette(
+        isDark = isDark,
+        reduceTransparency = reduceTransparency,
+        matchWallpaperColors = true
+    )
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val cornerRadiusDp = 16.dp
@@ -217,8 +224,8 @@ fun NewUpdateSpeechBubble(
         )
     }
 
-    val textColor = if (isDark) Color.White else Color(0xFF102A4C)
-    val cornerDotColor = if (isDark) Color.White.copy(alpha = 0.94f) else Color(0xFF255EB8)
+    val textColor = palette.bubbleContentColor
+    val cornerDotColor = palette.bubbleSmallDotColor
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
@@ -241,54 +248,38 @@ fun NewUpdateSpeechBubble(
                 }
                 drawPath(
                     path = shadowPath,
-                    color = if (isDark) Color.Black.copy(alpha = 0.34f) else Color(0xFF183668).copy(alpha = 0.14f)
+                    color = palette.bubbleShadowColor
                 )
                 drawPath(
                     path = mainPath,
-                    color = if (isDark) Color(0xFF6BA2FF).copy(alpha = 0.18f) else Color(0xFF3E75CC).copy(alpha = 0.12f),
+                    color = palette.bubbleGlowColor,
                     style = Stroke(width = glowStrokePx)
                 )
 
                 if (reduceTransparency) {
                     drawPath(
                         path = mainPath,
-                        color = if (isDark) Color(0xFF28477B) else Color(0xFFE1EDFF)
+                        color = palette.bubbleSolidContainer
                     )
                 } else {
                     drawPath(
                         path = mainPath,
-                        brush = if (isDark) {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF5683CC).copy(alpha = 0.72f),
-                                    Color(0xFF27477D).copy(alpha = 0.84f)
-                                )
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                palette.bubbleContainerTop,
+                                palette.bubbleContainerBottom
                             )
-                        } else {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFFF4F8FF).copy(alpha = 0.94f),
-                                    Color(0xFFD5E6FF).copy(alpha = 0.90f)
-                                )
-                            )
-                        }
+                        )
                     )
                 }
 
                 drawPath(
                     path = mainPath,
                     brush = Brush.verticalGradient(
-                        colors = if (isDark) {
-                            listOf(
-                                Color.White.copy(alpha = 0.68f),
-                                Color(0xFF9AC2FF).copy(alpha = 0.28f)
-                            )
-                        } else {
-                            listOf(
-                                Color.White.copy(alpha = 0.98f),
-                                Color(0xFF8DB6F5).copy(alpha = 0.72f)
-                            )
-                        }
+                        colors = listOf(
+                            palette.bubbleBorderTop,
+                            palette.bubbleBorderBottom
+                        )
                     ),
                     style = Stroke(width = borderWidthPx)
                 )
@@ -301,7 +292,8 @@ fun NewUpdateSpeechBubble(
             )
             .semantics {
                 role = Role.Button
-                contentDescription = "New update available. Tap to open App Updates in Settings."
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = "New update available"
             }
             .testTag("home_new_update_bubble")
     ) {

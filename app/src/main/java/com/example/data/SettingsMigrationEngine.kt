@@ -19,7 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object SettingsMigrationEngine {
 
-    const val CURRENT_SCHEMA_VERSION = 4
+    const val CURRENT_SCHEMA_VERSION = 5
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -96,7 +96,15 @@ object SettingsMigrationEngine {
             didChange = true
         }
 
-        // Future step-by-step migrations go cleanly here (e.g., if (currentVersion < 5) { ... })
+        // v4 -> v5: Add wallpaper color matching flag for update indicators defaulting to true
+        if (currentVersion < 5) {
+            mutable.putIfAbsent("matchWallpaperUpdateColors", JsonPrimitive(true))
+            mutable["schemaVersion"] = JsonPrimitive(5)
+            currentVersion = 5
+            didChange = true
+        }
+
+        // Future step-by-step migrations go cleanly here (e.g., if (currentVersion < 6) { ... })
         val effectiveVersion = maxOf(currentVersion, CURRENT_SCHEMA_VERSION)
         val mergedJsonObj = JsonObject(mutable)
         val decoded = runCatching {

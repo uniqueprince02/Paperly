@@ -10,4 +10,16 @@
     <color name="paperly_splash_light">#FFFAF7F2</color>
     <color name="paperly_splash_dark">#FF14110F</color>
     <color name="paperly_burnt_orange">#FFC4501B</color>
+
+    <color name="paperly_widget_surface">#FFFAF7F2</color>
+    <color name="paperly_widget_tile">#FFF1EAE0</color>
+    <color name="paperly_widget_accent_container">#FFFCE6DB</color>
+    <color name="paperly_widget_on_accent_container">#FF9E3C0E</color>
+    <color name="paperly_widget_accent">#FFC4501B</color>
+    <color name="paperly_widget_on_accent">#FFFFFFFF</color>
+    <color name="paperly_widget_text_primary">#FF1F1A17</color>
+    <color name="paperly_widget_text_secondary">#FF6B6058</color>
+    <color name="paperly_widget_outline">#FFE0D5C8</color>
+    <color name="paperly_widget_badge_bg">#FFE5EFF8</color>
+    <color name="paperly_widget_badge_text">#FF38608A</color>
 </resources>

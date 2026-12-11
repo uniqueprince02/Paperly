@@ -62,6 +62,7 @@ object IncomingIntentParser {
     fun isExternalDocumentIntent(intent: Intent?): Boolean {
         if (intent == null) return false
         if (shouldIgnoreHistoryLaunch(intent.flags)) return false
+        if (intent.action == "com.example.paperly.action.WIDGET_LAUNCH") return false
         val hasPinned = !intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_PATH).isNullOrBlank() ||
             !intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_URI).isNullOrBlank()
         if (hasPinned) return true
@@ -75,6 +76,7 @@ object IncomingIntentParser {
     fun parse(intent: Intent?): ParsedExternalIntent {
         if (intent == null) return ParsedExternalIntent.Ignore
         if (shouldIgnoreHistoryLaunch(intent.flags)) return ParsedExternalIntent.Ignore
+        if (intent.action == "com.example.paperly.action.WIDGET_LAUNCH") return ParsedExternalIntent.Ignore
 
         val pinnedPath = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_PATH)
         val pinnedUri = intent.getStringExtra(FileActionsService.EXTRA_PINNED_DOC_URI)

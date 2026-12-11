@@ -177,6 +177,88 @@
         <receiver
             android:name=".service.UpdateInstallStatusReceiver"
             android:exported="false" />
+
+        <activity
+            android:name=".widget.PaperlyWidgetConfigActivity"
+            android:exported="true"
+            android:label="@string/widget_customize_action"
+            android:theme="@style/Theme.Paperly">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widget.PaperlyQuickWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_paperly_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/paperly_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.ScanWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_scan_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/paperly_widget_scan_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.PageComposerWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_composer_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/paperly_widget_composer_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SlidesWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_slides_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/paperly_widget_slides_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.OpenFileWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_open_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/paperly_widget_open_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MergePdfWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_merge_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/paperly_widget_merge_info" />
+        </receiver>
     </application>
 
 </manifest>

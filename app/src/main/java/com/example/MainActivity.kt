@@ -93,6 +93,7 @@ import com.example.ui.screens.TextCodeWorkspaceScreen
 import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.screens.pptx.PptCreatorScreen
 import com.example.ui.theme.PaperlyTheme
+import com.example.widget.PaperlyWidgetActions
 
 class MainActivity : ComponentActivity() {
 
@@ -104,15 +105,22 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         applyPaperlyTaskDescription()
 
-        val initialExternalLaunch = IncomingIntentParser.isExternalDocumentIntent(intent)
+        val isWidgetLaunch = PaperlyWidgetActions.isWidgetIntent(intent)
+        val initialExternalLaunch = !isWidgetLaunch && IncomingIntentParser.isExternalDocumentIntent(intent)
         if (savedInstanceState == null) {
-            if (initialExternalLaunch) {
-                mainVm.handleIncomingIntent(intent, isWarmNewIntent = false)
+            when {
+                initialExternalLaunch -> {
+                    mainVm.handleIncomingIntent(intent, isWarmNewIntent = false)
+                }
+                isWidgetLaunch -> {
+                    mainVm.markLaunchSplashCompleted()
+                    mainVm.handleWidgetIntent(intent, isWarmNewIntent = false)
+                }
             }
         } else {
             val wasInExternalRoot = savedInstanceState.getBoolean(KEY_WAS_IN_EXTERNAL_ROOT, false)
             val coldIntentConsumed = savedInstanceState.getBoolean(KEY_COLD_INTENT_CONSUMED, false)
-            if (wasInExternalRoot || coldIntentConsumed) {
+            if (wasInExternalRoot || coldIntentConsumed || isWidgetLaunch) {
                 mainVm.markLaunchSplashCompleted()
             }
             if (wasInExternalRoot && initialExternalLaunch && mainVm.activeSession.value == null) {
@@ -132,7 +140,8 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         val isExternalRoot = mainVm.openedExternally.value && !isCurrentlyOnHome
-        val coldConsumed = IncomingIntentParser.isExternalDocumentIntent(intent) ||
+        val coldConsumed = (!PaperlyWidgetActions.isWidgetIntent(intent) &&
+            IncomingIntentParser.isExternalDocumentIntent(intent)) ||
             mainVm.openedExternally.value
         outState.putBoolean(KEY_WAS_IN_EXTERNAL_ROOT, isExternalRoot)
         outState.putBoolean(KEY_COLD_INTENT_CONSUMED, coldConsumed)
@@ -143,11 +152,15 @@ class MainActivity : ComponentActivity() {
         if (IncomingIntentParser.shouldIgnoreHistoryLaunch(intent.flags)) return
         setIntent(intent)
         mainVm.markLaunchSplashCompleted()
-        mainVm.handleIncomingIntent(
-            intent = intent,
-            isWarmNewIntent = true,
-            isCurrentlyOnHome = isCurrentlyOnHome
-        )
+        if (PaperlyWidgetActions.isWidgetIntent(intent)) {
+            mainVm.handleWidgetIntent(intent, isWarmNewIntent = true)
+        } else {
+            mainVm.handleIncomingIntent(
+                intent = intent,
+                isWarmNewIntent = true,
+                isCurrentlyOnHome = isCurrentlyOnHome
+            )
+        }
     }
 
     private fun applyPaperlyTaskDescription() {
@@ -300,7 +313,7 @@ fun PaperlyRootApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 mainVm.refreshStorageAndScan()
-                mainVm.onAppResumedForPendingUpdate()
+                mainVm.onAppForegrounded()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -433,6 +446,8 @@ fun PaperlyRootApp(
         mainVm.navEvents.collect { event ->
             when (event) {
                 is MainNavEvent.OpenWorkspace -> {
+                    activeOptionsTarget = null
+                    activeRenameTarget = null
                     val destRoute = when (event.docType) {
                         DocType.PDF -> PdfWorkspaceRoute
                         DocType.DOCX -> DocxWorkspaceRoute
@@ -445,10 +460,41 @@ fun PaperlyRootApp(
                     navController.navigate(destRoute)
                 }
                 is MainNavEvent.OpenTools -> {
-                    navController.navigate(ToolsHubRoute(event.tool))
+                    activeOptionsTarget = null
+                    activeRenameTarget = null
+                    navController.popBackStack(HomeRoute, inclusive = false)
+                    navController.navigate(ToolsHubRoute(event.tool)) { launchSingleTop = true }
                 }
                 MainNavEvent.OpenPageComposer -> {
-                    navController.navigate(PageComposerRoute)
+                    activeOptionsTarget = null
+                    activeRenameTarget = null
+                    navController.popBackStack(HomeRoute, inclusive = false)
+                    navController.navigate(PageComposerRoute) { launchSingleTop = true }
+                }
+                MainNavEvent.OpenHome -> {
+                    activeOptionsTarget = null
+                    activeRenameTarget = null
+                    navController.popBackStack(HomeRoute, inclusive = false)
+                }
+                MainNavEvent.OpenScanner -> {
+                    activeOptionsTarget = null
+                    activeRenameTarget = null
+                    navController.popBackStack(HomeRoute, inclusive = false)
+                    navController.navigate(ScannerRoute()) { launchSingleTop = true }
+                }
+                is MainNavEvent.OpenPptTemplates -> {
+                    activeOptionsTarget = null
+                    activeRenameTarget = null
+                    navController.popBackStack(HomeRoute, inclusive = false)
+                    navController.navigate(PptTemplatesRoute(openGalleryImmediately = event.openGalleryImmediately)) {
+                        launchSingleTop = true
+                    }
+                }
+                MainNavEvent.LaunchSingleFilePicker -> {
+                    activeOptionsTarget = null
+                    activeRenameTarget = null
+                    navController.popBackStack(HomeRoute, inclusive = false)
+                    openSinglePicker.launch(arrayOf("*/*"))
                 }
             }
         }
@@ -661,8 +707,6 @@ fun PaperlyRootApp(
                             },
                             showSettingsUpdateDot = showSettingsUpdateDot,
                             showUpdateBubble = canShowUpdateBubble && updateState.shouldShowHomeBubble,
-                            updateBubbleVersionCode = updateState.remoteVersionCode,
-                            onUpdateBubbleDismissed = { vCode -> mainVm.markUpdateBubbleSeen(vCode) },
                             onOpenSettingsFromBubble = {
                                 mainVm.prepareOpenSettingsFromUpdateIndicator()
                                 navController.navigate(SettingsRoute(scrollToUpdates = true))

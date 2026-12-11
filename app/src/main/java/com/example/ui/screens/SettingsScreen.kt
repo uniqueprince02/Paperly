@@ -339,6 +339,45 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_dynamic_color_switch")
                         )
                     }
+
+                    if (dynamicSupported) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    mainVm.setMatchWallpaperUpdateColors(!settings.matchWallpaperUpdateColors)
+                                }
+                                .padding(vertical = 4.dp)
+                                .testTag("settings_match_wallpaper_update_colors_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Match wallpaper colours",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Tint the update dot, bubble, and card accents from your wallpaper",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.matchWallpaperUpdateColors,
+                                onCheckedChange = { mainVm.setMatchWallpaperUpdateColors(it) },
+                                modifier = Modifier.testTag("settings_match_wallpaper_update_colors_switch")
+                            )
+                        }
+                    }
                 }
 
                 // 2. Default PDF Compression

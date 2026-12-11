@@ -121,8 +121,16 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun saveCachedUpdateHttpMeta(etag: String?, rawReleaseJson: String?) {
         context.paperlyDataStore.edit { prefs ->
-            if (!etag.isNullOrBlank()) prefs[Keys.UPDATE_ETAG] = etag
-            if (!rawReleaseJson.isNullOrBlank()) prefs[Keys.UPDATE_CACHED_JSON] = rawReleaseJson
+            if (!etag.isNullOrBlank()) {
+                prefs[Keys.UPDATE_ETAG] = etag
+            } else {
+                prefs.remove(Keys.UPDATE_ETAG)
+            }
+            if (!rawReleaseJson.isNullOrBlank()) {
+                prefs[Keys.UPDATE_CACHED_JSON] = rawReleaseJson
+            } else {
+                prefs.remove(Keys.UPDATE_CACHED_JSON)
+            }
         }
     }
 
@@ -133,10 +141,6 @@ class PreferencesRepository(private val context: Context) {
         } else {
             runCatching { json.decodeFromString<CachedRemoteUpdate>(raw) }.getOrNull()
         }
-    }
-
-    val lastSeenBubbleVersionCodeFlow: Flow<Int> = context.paperlyDataStore.data.map { prefs ->
-        (prefs[Keys.LAST_SEEN_BUBBLE_VERSION_CODE] ?: 0).coerceAtLeast(0)
     }
 
     suspend fun getCachedAvailableUpdate(): CachedRemoteUpdate? {
@@ -151,19 +155,6 @@ class PreferencesRepository(private val context: Context) {
                 prefs.remove(Keys.CACHED_AVAILABLE_UPDATE)
             } else {
                 prefs[Keys.CACHED_AVAILABLE_UPDATE] = json.encodeToString(update)
-            }
-        }
-    }
-
-    suspend fun setLastSeenBubbleVersionCode(versionCode: Int) {
-        context.paperlyDataStore.edit { prefs ->
-            if (versionCode <= 0) {
-                prefs.remove(Keys.LAST_SEEN_BUBBLE_VERSION_CODE)
-            } else {
-                val existing = (prefs[Keys.LAST_SEEN_BUBBLE_VERSION_CODE] ?: 0).coerceAtLeast(0)
-                if (versionCode > existing) {
-                    prefs[Keys.LAST_SEEN_BUBBLE_VERSION_CODE] = versionCode
-                }
             }
         }
     }

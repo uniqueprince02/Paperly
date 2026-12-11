@@ -68,9 +68,10 @@ enum class HomeSortField(val label: String) {
 
 @Serializable
 data class AppSettings(
-    val schemaVersion: Int = 4,
+    val schemaVersion: Int = 5,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = true,
+    val matchWallpaperUpdateColors: Boolean = true,
     val defaultCompression: CompressionMode = CompressionMode.BALANCED,
     val defaultOcrLanguage: OcrLanguage = OcrLanguage.ENGLISH,
     val defaultPageSize: PdfPageSize = PdfPageSize.A4,

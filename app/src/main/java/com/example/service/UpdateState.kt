@@ -40,7 +40,7 @@ data class CachedRemoteUpdate(
 
 /**
  * Single shared source of truth for update availability, Home notification dot,
- * Home "New update" bubble visibility, and Settings update indicators.
+ * Home "New update" bubble eligibility, and Settings update indicators.
  */
 data class UpdateState(
     val available: Boolean = false,
@@ -48,7 +48,6 @@ data class UpdateState(
     val remoteVersionCode: Int = 0,
     val installedVersionCode: Int = 0,
     val notes: String = "",
-    val lastSeenBubbleVersionCode: Int = 0,
     val bubbleEnabled: Boolean = true,
     val releaseUrl: String = "",
     val apkDownloadUrl: String? = null,
@@ -61,8 +60,8 @@ data class UpdateState(
     val checkedAtMs: Long = 0L
 ) {
     /**
-     * Dot persists until an update is installed or no longer newer.
-     * Tapping "Later" or auto-hiding the bubble never clears this dot.
+     * Dot persists until an update is installed or is no longer newer than the installed build.
+     * Tapping "Later" or auto-hiding/swiping the bubble never clears this dot.
      */
     val showNotificationDot: Boolean
         get() = available &&
@@ -72,12 +71,12 @@ data class UpdateState(
             remoteVersionName.isNotBlank()
 
     /**
-     * Bubble appears once per newly discovered remote versionCode when enabled in Settings.
+     * Bubble is eligible to show on every visit to Home as long as a newer version is available
+     * and the user has enabled "Show update bubble on Home". Per-visit auto-hide/swipe dismissal
+     * is scoped strictly to the active Home visit and resets when Home returns to the foreground.
      */
     val shouldShowHomeBubble: Boolean
-        get() = showNotificationDot &&
-            bubbleEnabled &&
-            remoteVersionCode > lastSeenBubbleVersionCode
+        get() = showNotificationDot && bubbleEnabled
 }
 
 object UpdateStateReducer {
@@ -85,7 +84,6 @@ object UpdateStateReducer {
     fun computeState(
         cachedUpdate: CachedRemoteUpdate?,
         installedVersionCode: Int,
-        lastSeenBubbleVersionCode: Int,
         bubbleEnabled: Boolean,
         androidApiLevel: Int = android.os.Build.VERSION.SDK_INT.takeIf { it > 0 } ?: 24
     ): UpdateState {
@@ -102,7 +100,6 @@ object UpdateStateReducer {
                 remoteVersionCode = 0,
                 installedVersionCode = installedVersionCode,
                 notes = "",
-                lastSeenBubbleVersionCode = 0,
                 bubbleEnabled = bubbleEnabled
             )
         }
@@ -112,7 +109,6 @@ object UpdateStateReducer {
             remoteVersionCode = validCached.remoteVersionCode,
             installedVersionCode = installedVersionCode,
             notes = validCached.notes,
-            lastSeenBubbleVersionCode = lastSeenBubbleVersionCode.coerceAtLeast(0),
             bubbleEnabled = bubbleEnabled,
             releaseUrl = validCached.releaseUrl,
             apkDownloadUrl = validCached.apkDownloadUrl,
@@ -149,4 +145,62 @@ object UpdateStateReducer {
             checkedAtMs = checkedAtMs
         )
     }
+}
+
+/**
+ * Pure foreground update-check cadence rules (cold start and app resume).
+ */
+object UpdateCheckCadence {
+
+    const val SILENT_CHECK_COOLDOWN_MS: Long = 6L * 60L * 60L * 1000L
+
+    fun shouldRunSilentForegroundCheck(
+        autoCheckEnabled: Boolean,
+        lastCheckedAtMs: Long,
+        nowMs: Long,
+        isOnline: Boolean,
+        checkInFlight: Boolean = false
+    ): Boolean {
+        if (!autoCheckEnabled || !isOnline || checkInFlight) return false
+        if (lastCheckedAtMs <= 0L) return true
+        if (nowMs < lastCheckedAtMs) return true
+        return (nowMs - lastCheckedAtMs) >= SILENT_CHECK_COOLDOWN_MS
+    }
+}
+
+/**
+ * Pure per-visit visibility state machine for the Home "New update" speech bubble.
+ * Resets automatically whenever Home leaves and returns to the RESUMED foreground state.
+ */
+data class HomeBubbleVisitState(
+    val isResumed: Boolean = false,
+    val dismissedThisVisit: Boolean = false,
+    val visitToken: Int = 0
+) {
+    fun onResume(): HomeBubbleVisitState = copy(
+        isResumed = true,
+        dismissedThisVisit = false,
+        visitToken = visitToken + 1
+    )
+
+    fun onPauseOrStop(): HomeBubbleVisitState = copy(
+        isResumed = false,
+        dismissedThisVisit = false
+    )
+
+    fun dismissForCurrentVisit(): HomeBubbleVisitState = copy(
+        dismissedThisVisit = true
+    )
+
+    fun isVisible(
+        bubbleEligible: Boolean,
+        hostReady: Boolean,
+        isHeaderVisibleAtTop: Boolean,
+        isKeyboardVisible: Boolean
+    ): Boolean = bubbleEligible &&
+        hostReady &&
+        isResumed &&
+        isHeaderVisibleAtTop &&
+        !isKeyboardVisible &&
+        !dismissedThisVisit
 }

@@ -9,4 +9,26 @@
     <string name="tool_shortcuts">Tools</string>
     <string name="settings_title">Settings</string>
     <string name="privacy_note">Everything stays on your device. Paperly processes all documents, images, and OCR locally with zero server uploads.</string>
+    <string name="widget_paperly_name">Paperly Quick Actions</string>
+    <string name="widget_paperly_description">Open documents, scan pages, create slides, and jump to tools straight from your home screen.</string>
+    <string name="widget_action_open">Open</string>
+    <string name="widget_action_open_file">Open File</string>
+    <string name="widget_action_scan">Scan</string>
+    <string name="widget_action_composer">Composer</string>
+    <string name="widget_action_slides">Slides</string>
+    <string name="widget_action_tools">Tools</string>
+    <string name="widget_customize_action">Customize widget</string>
+    <string name="widget_recent_heading">Recent</string>
+    <string name="widget_recent_empty">Tap Open to browse your documents</string>
+
+    <string name="widget_scan_name">Paperly Scan</string>
+    <string name="widget_scan_description">One-tap document camera and OCR scanner widget.</string>
+    <string name="widget_composer_name">Paperly Page Composer</string>
+    <string name="widget_composer_description">Jump straight into Page Composer to arrange and build pages.</string>
+    <string name="widget_slides_name">Paperly New Slides</string>
+    <string name="widget_slides_description">Create presentations and browse PowerPoint templates.</string>
+    <string name="widget_open_name">Paperly Open File</string>
+    <string name="widget_open_description">Browse and open PDF, Word, Excel, PowerPoint, and text files.</string>
+    <string name="widget_merge_name">Paperly Merge PDF</string>
+    <string name="widget_merge_description">Combine multiple PDF documents right from your home screen.</string>
 </resources>

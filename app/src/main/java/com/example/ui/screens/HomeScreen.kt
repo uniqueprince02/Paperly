@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -102,6 +104,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -160,9 +163,13 @@ import com.example.model.HomeDocViewMode
 import com.example.model.HomeSortField
 import com.example.model.RecentFileItem
 import com.example.model.ThemeMode
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.service.DocumentFilterEngine
 import com.example.service.FileHelperService
 import com.example.service.FilterChipSpec
+import com.example.service.HomeBubbleVisitState
 import com.example.ui.components.DocumentTypeIcon
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FileDeleteConfirmDialog
@@ -177,15 +184,18 @@ import com.example.ui.components.QuickToolItem
 import com.example.ui.components.QuickToolsCatalog
 import com.example.ui.components.UpdateBubbleLayoutCalculator
 import com.example.ui.components.UpdateNotificationDot
+import com.example.ui.components.UpdatePalette
 import com.example.ui.components.isPaperlyDarkTheme
 import com.example.ui.components.liquidGlassSurface
 import com.example.ui.components.rememberGlassAccessibilityPrefs
+import com.example.ui.components.rememberUpdatePalette
 import com.example.ui.responsive.HomeHeaderLayoutMode
 import com.example.ui.responsive.ResponsiveLayoutRules
 import com.example.viewmodel.MainViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
@@ -224,8 +234,6 @@ fun HomeScreen(
     onChangeHomeSort: (HomeSortField, Boolean) -> Unit = { _, _ -> },
     showSettingsUpdateDot: Boolean = false,
     showUpdateBubble: Boolean = false,
-    updateBubbleVersionCode: Int = 0,
-    onUpdateBubbleDismissed: (Int) -> Unit = {},
     onOpenSettingsFromBubble: () -> Unit = {},
     docPageCounts: Map<String, DocumentPageCountState> = emptyMap(),
     onOpenDeviceFileOptions: (DeviceDocumentItem) -> Unit = {},
@@ -301,6 +309,11 @@ fun HomeScreen(
 
     val isDark = isPaperlyDarkTheme(settings.themeMode)
     val a11y = rememberGlassAccessibilityPrefs()
+    val updatePalette = rememberUpdatePalette(
+        isDark = isDark,
+        reduceTransparency = a11y.reduceTransparency,
+        matchWallpaperColors = settings.matchWallpaperUpdateColors
+    )
 
     BackHandler(enabled = isSelectionMode) {
         selectedDocIds = emptySet()
@@ -314,7 +327,7 @@ fun HomeScreen(
         val density = LocalDensity.current
         var overlayLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var gearLayoutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        var bubbleRectInOverlay by remember { mutableStateOf<Rect?>(null) }
+        val bubbleOverlayBridge = remember { HomeBubbleOverlayBridge() }
         var headerBodyHeightPx by remember { mutableIntStateOf(0) }
         var bottomBarBodyHeightPx by remember { mutableIntStateOf(0) }
         var bottomOverlayTopYPx by remember { mutableFloatStateOf(0f) }
@@ -329,6 +342,7 @@ fun HomeScreen(
                 null
             }
         }
+        bubbleOverlayBridge.gearRectProvider = { gearRectInOverlay }
 
         val hairlineThresholdPx = with(density) { GlassHeaderMetrics.SCROLL_HAIRLINE_THRESHOLD_DP.dp.toPx() }
         val bubbleScrollHideThresholdPx = with(density) { 48.dp.toPx() }
@@ -347,17 +361,6 @@ fun HomeScreen(
                     listState.firstVisibleItemScrollOffset < bubbleScrollHideThresholdPx
             }
         }
-        val canDisplayBubbleNow = showUpdateBubble &&
-            updateBubbleVersionCode > 0 &&
-            gearRectInOverlay != null &&
-            isHeaderVisibleAtTop
-
-        LaunchedEffect(canDisplayBubbleNow, updateBubbleVersionCode) {
-            if (canDisplayBubbleNow) {
-                delay(8_000L)
-                onUpdateBubbleDismissed(updateBubbleVersionCode)
-            }
-        }
 
         val backdropLayer = if (!a11y.disableBackdropBlur && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             rememberGraphicsLayer()
@@ -371,18 +374,18 @@ fun HomeScreen(
                 .onGloballyPositioned { coords ->
                     overlayLayoutCoords = coords
                 }
-                .pointerInput(canDisplayBubbleNow, updateBubbleVersionCode) {
-                    if (!canDisplayBubbleNow) return@pointerInput
+                .pointerInput(bubbleOverlayBridge) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (!bubbleOverlayBridge.isVisible) continue
                             val downChange = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
                             if (downChange != null) {
                                 val pos = downChange.position
-                                val insideBubble = bubbleRectInOverlay?.contains(pos) == true
-                                val insideGear = gearRectInOverlay.contains(pos)
+                                val insideBubble = bubbleOverlayBridge.bubbleRect?.contains(pos) == true
+                                val insideGear = bubbleOverlayBridge.gearRectProvider()?.contains(pos) == true
                                 if (!insideBubble && !insideGear) {
-                                    onUpdateBubbleDismissed(updateBubbleVersionCode)
+                                    bubbleOverlayBridge.onOutsideTap()
                                 }
                             }
                         }
@@ -945,6 +948,8 @@ fun HomeScreen(
                                         )
                                         if (showSettingsUpdateDot) {
                                             UpdateNotificationDot(
+                                                fillColor = updatePalette.dotColor,
+                                                ringColor = updatePalette.dotRingColor,
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
                                                     .testTag("settings_update_notification_dot")
@@ -1034,120 +1039,20 @@ fun HomeScreen(
                 }
             }
 
-            LaunchedEffect(canDisplayBubbleNow) {
-                if (!canDisplayBubbleNow) {
-                    bubbleRectInOverlay = null
-                }
-            }
-
-            val rectForBubble = gearRectInOverlay
-            val bubbleSafeTopPx = topSafeInsetPx + with(density) { 4.dp.toPx() }
-            val bubbleIconVisualInsetPx = with(density) { 12.dp.toPx() }
-            val bubbleGapPx = with(density) { 4.dp.toPx() }
-            val estimatedBubbleHeightPx = with(density) { 36.dp.toPx() }
-            val bubblePointsUpEstimate = if (rectForBubble != null) {
-                ((rectForBubble.top + bubbleIconVisualInsetPx) - bubbleGapPx - bubbleSafeTopPx) < estimatedBubbleHeightPx
-            } else {
-                false
-            }
-
-            AnimatedVisibility(
-                visible = canDisplayBubbleNow,
-                enter = if (a11y.reduceMotion) {
-                    fadeIn(tween(200))
-                } else {
-                    fadeIn(tween(200)) + scaleIn(
-                        animationSpec = tween(200),
-                        initialScale = 0.88f,
-                        transformOrigin = TransformOrigin(0.85f, if (bubblePointsUpEstimate) 0f else 1f)
-                    )
-                },
-                exit = fadeOut(tween(150)),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                val rect = gearRectInOverlay
-                if (rect != null) {
-                    val containerW = this@BoxWithConstraints.constraints.maxWidth.toFloat()
-                    val edgeMarginPx = with(density) { 12.dp.toPx() }
-                    val cornerRadiusPx = with(density) { 16.dp.toPx() }
-                    val tailWidthPx = with(density) { 12.dp.toPx() }
-                    val gearCenterX = (rect.left + rect.right) / 2f
-                    val gearVisualTop = rect.top + bubbleIconVisualInsetPx
-                    val gearVisualBottom = rect.bottom - bubbleIconVisualInsetPx
-
-                    var tailCenterXInBubble by remember {
-                        mutableFloatStateOf(with(density) { 82.dp.toPx() })
-                    }
-                    var bubblePointsUp by remember(bubblePointsUpEstimate) {
-                        mutableStateOf(bubblePointsUpEstimate)
-                    }
-
-                    Layout(
-                        modifier = Modifier.fillMaxSize(),
-                        content = {
-                            NewUpdateSpeechBubble(
-                                tailCenterXPx = tailCenterXInBubble,
-                                isDark = isDark,
-                                reduceTransparency = a11y.reduceTransparency,
-                                pointUp = bubblePointsUp,
-                                onClick = onOpenSettingsFromBubble,
-                                modifier = Modifier.onGloballyPositioned { bCoords ->
-                                    val root = overlayLayoutCoords
-                                    if (root != null && root.isAttached && bCoords.isAttached) {
-                                        val tl = root.localPositionOf(bCoords, Offset.Zero)
-                                        val bWidth = bCoords.size.width.toFloat()
-                                        val bHeight = bCoords.size.height.toFloat()
-                                        bubbleRectInOverlay = Rect(tl, Size(bWidth, bHeight))
-                                        val placement = UpdateBubbleLayoutCalculator.computePlacement(
-                                            containerWidthPx = containerW,
-                                            gearCenterXPx = gearCenterX,
-                                            gearIconVisualTopPx = gearVisualTop,
-                                            bubbleWidthPx = bWidth,
-                                            bubbleHeightPx = bHeight,
-                                            edgeMarginPx = edgeMarginPx,
-                                            safeTopMarginPx = bubbleSafeTopPx,
-                                            gapAboveIconPx = bubbleGapPx,
-                                            cornerRadiusPx = cornerRadiusPx,
-                                            tailWidthPx = tailWidthPx,
-                                            gearIconVisualBottomPx = gearVisualBottom,
-                                            allowBelowFallback = true
-                                        )
-                                        if (abs(tailCenterXInBubble - placement.tailCenterXInBubblePx) > 0.5f) {
-                                            tailCenterXInBubble = placement.tailCenterXInBubblePx
-                                        }
-                                        if (bubblePointsUp != placement.pointsUp) {
-                                            bubblePointsUp = placement.pointsUp
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    ) { measurables, layoutConstraints ->
-                        val childConstraints = layoutConstraints.copy(minWidth = 0, minHeight = 0)
-                        val placeable = measurables.first().measure(childConstraints)
-                        val placement = UpdateBubbleLayoutCalculator.computePlacement(
-                            containerWidthPx = containerW,
-                            gearCenterXPx = gearCenterX,
-                            gearIconVisualTopPx = gearVisualTop,
-                            bubbleWidthPx = placeable.width.toFloat(),
-                            bubbleHeightPx = placeable.height.toFloat(),
-                            edgeMarginPx = edgeMarginPx,
-                            safeTopMarginPx = bubbleSafeTopPx,
-                            gapAboveIconPx = bubbleGapPx,
-                            cornerRadiusPx = cornerRadiusPx,
-                            tailWidthPx = tailWidthPx,
-                            gearIconVisualBottomPx = gearVisualBottom,
-                            allowBelowFallback = true
-                        )
-                        layout(layoutConstraints.maxWidth, layoutConstraints.maxHeight) {
-                            placeable.place(
-                                x = placement.bubbleLeftPx.roundToInt(),
-                                y = placement.bubbleTopPx.roundToInt()
-                            )
-                        }
-                    }
-                }
-            }
+            HomeUpdateBubbleHost(
+                bubbleEligible = showUpdateBubble,
+                isHeaderVisibleAtTopProvider = { isHeaderVisibleAtTop },
+                overlayLayoutCoordsProvider = { overlayLayoutCoords },
+                gearRectProvider = { gearRectInOverlay },
+                containerWidthPx = this@BoxWithConstraints.constraints.maxWidth.toFloat(),
+                topSafeInsetPx = topSafeInsetPx,
+                isDark = isDark,
+                reduceTransparency = a11y.reduceTransparency,
+                reduceMotion = a11y.reduceMotion,
+                palette = updatePalette,
+                bridge = bubbleOverlayBridge,
+                onOpenSettingsFromBubble = onOpenSettingsFromBubble
+            )
         }
     }
 
@@ -1163,6 +1068,228 @@ fun HomeScreen(
             },
             onDismiss = { showPermanentDeleteDialog = false }
         )
+    }
+}
+
+private class HomeBubbleOverlayBridge {
+    var isVisible: Boolean = false
+    var bubbleRect: Rect? = null
+    var gearRectProvider: () -> Rect? = { null }
+    var onOutsideTap: () -> Unit = {}
+}
+
+@Composable
+private fun HomeUpdateBubbleHost(
+    bubbleEligible: Boolean,
+    isHeaderVisibleAtTopProvider: () -> Boolean,
+    overlayLayoutCoordsProvider: () -> LayoutCoordinates?,
+    gearRectProvider: () -> Rect?,
+    containerWidthPx: Float,
+    topSafeInsetPx: Float,
+    isDark: Boolean,
+    reduceTransparency: Boolean,
+    reduceMotion: Boolean,
+    palette: UpdatePalette,
+    bridge: HomeBubbleOverlayBridge,
+    onOpenSettingsFromBubble: () -> Unit
+) {
+    val density = LocalDensity.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var visitState by remember {
+        mutableStateOf(
+            HomeBubbleVisitState(
+                isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            )
+        )
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    visitState = visitState.onResume()
+                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    visitState = visitState.onPauseOrStop()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val gearRect = gearRectProvider()
+    val isHeaderVisibleAtTop = isHeaderVisibleAtTopProvider()
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val canDisplayBubbleNow = visitState.isVisible(
+        bubbleEligible = bubbleEligible,
+        hostReady = gearRect != null,
+        isHeaderVisibleAtTop = isHeaderVisibleAtTop,
+        isKeyboardVisible = imeVisible
+    )
+
+    bridge.isVisible = canDisplayBubbleNow
+    bridge.onOutsideTap = {
+        visitState = visitState.dismissForCurrentVisit()
+    }
+
+    LaunchedEffect(canDisplayBubbleNow) {
+        if (!canDisplayBubbleNow) {
+            bridge.bubbleRect = null
+        }
+    }
+
+    LaunchedEffect(canDisplayBubbleNow, visitState.visitToken) {
+        if (canDisplayBubbleNow) {
+            delay(10_000L)
+            visitState = visitState.dismissForCurrentVisit()
+        }
+    }
+
+    val bubbleSafeTopPx = topSafeInsetPx + with(density) { 4.dp.toPx() }
+    val bubbleIconVisualInsetPx = with(density) { 12.dp.toPx() }
+    val bubbleGapPx = with(density) { 4.dp.toPx() }
+    val estimatedBubbleHeightPx = with(density) { 36.dp.toPx() }
+    val bubblePointsUpEstimate = if (gearRect != null) {
+        ((gearRect.top + bubbleIconVisualInsetPx) - bubbleGapPx - bubbleSafeTopPx) < estimatedBubbleHeightPx
+    } else {
+        false
+    }
+
+    var dragOffsetX by remember(visitState.visitToken, canDisplayBubbleNow) { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember(visitState.visitToken, canDisplayBubbleNow) { mutableFloatStateOf(0f) }
+    val swipeDismissThresholdPx = with(density) { 28.dp.toPx() }
+
+    AnimatedVisibility(
+        visible = canDisplayBubbleNow,
+        enter = if (reduceMotion) {
+            fadeIn(tween(200))
+        } else {
+            fadeIn(tween(200)) + scaleIn(
+                animationSpec = tween(200),
+                initialScale = 0.88f,
+                transformOrigin = TransformOrigin(0.85f, if (bubblePointsUpEstimate) 0f else 1f)
+            )
+        },
+        exit = fadeOut(tween(150)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val rect = gearRectProvider()
+        if (rect != null) {
+            val edgeMarginPx = with(density) { 12.dp.toPx() }
+            val cornerRadiusPx = with(density) { 16.dp.toPx() }
+            val tailWidthPx = with(density) { 12.dp.toPx() }
+            val gearCenterX = (rect.left + rect.right) / 2f
+            val gearVisualTop = rect.top + bubbleIconVisualInsetPx
+            val gearVisualBottom = rect.bottom - bubbleIconVisualInsetPx
+
+            var tailCenterXInBubble by remember {
+                mutableFloatStateOf(with(density) { 82.dp.toPx() })
+            }
+            var bubblePointsUp by remember(bubblePointsUpEstimate) {
+                mutableStateOf(bubblePointsUpEstimate)
+            }
+
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                content = {
+                    NewUpdateSpeechBubble(
+                        tailCenterXPx = tailCenterXInBubble,
+                        isDark = isDark,
+                        reduceTransparency = reduceTransparency,
+                        pointUp = bubblePointsUp,
+                        palette = palette,
+                        onClick = {
+                            visitState = visitState.dismissForCurrentVisit()
+                            onOpenSettingsFromBubble()
+                        },
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = dragOffsetX
+                                translationY = dragOffsetY
+                            }
+                            .pointerInput(visitState.visitToken) {
+                                detectDragGestures(
+                                    onDragEnd = {
+                                        if (hypot(dragOffsetX, dragOffsetY) >= swipeDismissThresholdPx) {
+                                            visitState = visitState.dismissForCurrentVisit()
+                                        } else {
+                                            dragOffsetX = 0f
+                                            dragOffsetY = 0f
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragOffsetX = 0f
+                                        dragOffsetY = 0f
+                                    }
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetX += dragAmount.x
+                                    dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(-120f, 36f)
+                                    if (hypot(dragOffsetX, dragOffsetY) >= swipeDismissThresholdPx) {
+                                        visitState = visitState.dismissForCurrentVisit()
+                                    }
+                                }
+                            }
+                            .onGloballyPositioned { bCoords ->
+                                val root = overlayLayoutCoordsProvider()
+                                if (root != null && root.isAttached && bCoords.isAttached) {
+                                    val tl = root.localPositionOf(bCoords, Offset.Zero)
+                                    val bWidth = bCoords.size.width.toFloat()
+                                    val bHeight = bCoords.size.height.toFloat()
+                                    bridge.bubbleRect = Rect(tl, Size(bWidth, bHeight))
+                                    val placement = UpdateBubbleLayoutCalculator.computePlacement(
+                                        containerWidthPx = containerWidthPx,
+                                        gearCenterXPx = gearCenterX,
+                                        gearIconVisualTopPx = gearVisualTop,
+                                        bubbleWidthPx = bWidth,
+                                        bubbleHeightPx = bHeight,
+                                        edgeMarginPx = edgeMarginPx,
+                                        safeTopMarginPx = bubbleSafeTopPx,
+                                        gapAboveIconPx = bubbleGapPx,
+                                        cornerRadiusPx = cornerRadiusPx,
+                                        tailWidthPx = tailWidthPx,
+                                        gearIconVisualBottomPx = gearVisualBottom,
+                                        allowBelowFallback = true
+                                    )
+                                    if (abs(tailCenterXInBubble - placement.tailCenterXInBubblePx) > 0.5f) {
+                                        tailCenterXInBubble = placement.tailCenterXInBubblePx
+                                    }
+                                    if (bubblePointsUp != placement.pointsUp) {
+                                        bubblePointsUp = placement.pointsUp
+                                    }
+                                }
+                            }
+                    )
+                }
+            ) { measurables, layoutConstraints ->
+                val childConstraints = layoutConstraints.copy(minWidth = 0, minHeight = 0)
+                val placeable = measurables.first().measure(childConstraints)
+                val placement = UpdateBubbleLayoutCalculator.computePlacement(
+                    containerWidthPx = containerWidthPx,
+                    gearCenterXPx = gearCenterX,
+                    gearIconVisualTopPx = gearVisualTop,
+                    bubbleWidthPx = placeable.width.toFloat(),
+                    bubbleHeightPx = placeable.height.toFloat(),
+                    edgeMarginPx = edgeMarginPx,
+                    safeTopMarginPx = bubbleSafeTopPx,
+                    gapAboveIconPx = bubbleGapPx,
+                    cornerRadiusPx = cornerRadiusPx,
+                    tailWidthPx = tailWidthPx,
+                    gearIconVisualBottomPx = gearVisualBottom,
+                    allowBelowFallback = true
+                )
+                layout(layoutConstraints.maxWidth, layoutConstraints.maxHeight) {
+                    placeable.place(
+                        x = placement.bubbleLeftPx.roundToInt(),
+                        y = placement.bubbleTopPx.roundToInt()
+                    )
+                }
+            }
+        }
     }
 }
 

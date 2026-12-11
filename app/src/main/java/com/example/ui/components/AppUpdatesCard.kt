@@ -88,20 +88,19 @@ import com.example.viewmodel.AppUpdateUiState
 import java.io.File
 import java.util.Date
 
-val PaperlyUpdateDotOrange = Color(0xFFC4501B)
-
 @Composable
 fun UpdateNotificationDot(
     modifier: Modifier = Modifier,
     size: Dp = 9.dp,
     ringWidth: Dp = 2.dp,
+    fillColor: Color = PaperlyUpdateDotOrange,
     ringColor: Color = MaterialTheme.colorScheme.surface
 ) {
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(PaperlyUpdateDotOrange)
+            .background(fillColor)
             .border(ringWidth, ringColor, CircleShape)
             .clearAndSetSemantics {}
     )
@@ -109,12 +108,19 @@ fun UpdateNotificationDot(
 
 @Composable
 fun NewUpdatePill(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    palette: UpdatePalette? = null
 ) {
+    val containerColor = palette?.pillContainerColor ?: PaperlyUpdateDotOrange.copy(alpha = 0.14f)
+    val borderColor = palette?.pillBorderColor ?: PaperlyUpdateDotOrange.copy(alpha = 0.40f)
+    val contentColor = palette?.pillContentColor ?: PaperlyUpdateDotOrange
+    val dotColor = palette?.dotColor ?: PaperlyUpdateDotOrange
+    val dotRingColor = palette?.dotRingColor ?: MaterialTheme.colorScheme.surface
+
     Surface(
-        color = PaperlyUpdateDotOrange.copy(alpha = 0.14f),
+        color = containerColor,
         shape = RoundedCornerShape(99.dp),
-        border = BorderStroke(1.dp, PaperlyUpdateDotOrange.copy(alpha = 0.40f)),
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
     ) {
         Row(
@@ -124,13 +130,15 @@ fun NewUpdatePill(
         ) {
             UpdateNotificationDot(
                 size = 8.dp,
-                ringWidth = 1.5.dp
+                ringWidth = 1.5.dp,
+                fillColor = dotColor,
+                ringColor = dotRingColor
             )
             Text(
                 text = "New",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = PaperlyUpdateDotOrange,
+                color = contentColor,
                 maxLines = 1,
                 softWrap = false
             )
@@ -164,7 +172,13 @@ fun AppUpdatesGlassCard(
     onOpenWhatsNew: () -> Unit
 ) {
     val context = LocalContext.current
-    val accent = MaterialTheme.colorScheme.primary
+    val updatePalette = rememberUpdatePalette(
+        isDark = isDark,
+        reduceTransparency = reduceTransparency,
+        matchWallpaperColors = settings.matchWallpaperUpdateColors
+    )
+    val accent = updatePalette.cardAccent
+    val onAccent = updatePalette.cardOnAccent
     val installedVersion = remember(context) { AppUpdaterInstaller.getInstalledVersion(context) }
     val versionName = installedVersion.versionName.trim().removePrefix("v").removePrefix("V").ifBlank { "1.0" }
     val installedVersionCode = installedVersion.versionCode
@@ -212,6 +226,8 @@ fun AppUpdatesGlassCard(
                             )
                             if (hasUpdateDot) {
                                 UpdateNotificationDot(
+                                    fillColor = updatePalette.dotColor,
+                                    ringColor = updatePalette.dotRingColor,
                                     modifier = Modifier.testTag("settings_app_updates_dot")
                                 )
                             }
@@ -233,6 +249,7 @@ fun AppUpdatesGlassCard(
                         }
                         if (hasUpdateDot && updateState !is AppUpdateUiState.Available) {
                             NewUpdatePill(
+                                palette = updatePalette,
                                 modifier = Modifier
                                     .align(Alignment.CenterVertically)
                                     .testTag("settings_new_update_pill")
@@ -323,7 +340,10 @@ fun AppUpdatesGlassCard(
                         )
                         Button(
                             onClick = onCheckForUpdates,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = onAccent
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -412,6 +432,7 @@ fun AppUpdatesGlassCard(
                                         modifier = Modifier.align(Alignment.CenterVertically)
                                     )
                                     NewUpdatePill(
+                                        palette = updatePalette,
                                         modifier = Modifier
                                             .align(Alignment.CenterVertically)
                                             .testTag("settings_new_update_pill")
@@ -461,7 +482,10 @@ fun AppUpdatesGlassCard(
                         ) {
                             Button(
                                 onClick = { onDownloadUpdate(updateState) },
-                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = onAccent
+                                ),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("settings_download_update_button")
@@ -552,7 +576,10 @@ fun AppUpdatesGlassCard(
                             if (updateState.isPaused) {
                                 Button(
                                     onClick = onResumeDownload,
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accent,
+                                        contentColor = onAccent
+                                    ),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("settings_resume_download_button")
@@ -637,7 +664,10 @@ fun AppUpdatesGlassCard(
                                             updateState.compatibilityWarning.orEmpty()
                                         )
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accent,
+                                        contentColor = onAccent
+                                    ),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("settings_resolve_sig_mismatch_button")
@@ -647,7 +677,10 @@ fun AppUpdatesGlassCard(
                             } else {
                                 Button(
                                     onClick = { onInstallApk(updateState.apkFile) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accent,
+                                        contentColor = onAccent
+                                    ),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("settings_install_update_button")
@@ -698,7 +731,10 @@ fun AppUpdatesGlassCard(
                         }
                         Button(
                             onClick = onOpenWhatsNew,
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = onAccent
+                            ),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text("What's new")
@@ -746,7 +782,10 @@ fun AppUpdatesGlassCard(
                         ) {
                             Button(
                                 onClick = onCheckForUpdates,
-                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = onAccent
+                                ),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("settings_retry_updates_button")
@@ -782,7 +821,7 @@ fun AppUpdatesGlassCard(
         // Toggle 3: Home update bubble (default on)
         UpdaterToggleRow(
             title = "Show update bubble on Home",
-            subtitle = "Briefly highlights the Settings icon once when a newer release is found",
+            subtitle = "Shows when you return to Home until the update is installed",
             checked = settings.showUpdateBubbleOnHome,
             onCheckedChange = onToggleShowBubbleOnHome,
             testTag = "settings_show_update_bubble_switch"

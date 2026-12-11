@@ -2,9 +2,12 @@ package com.example
 
 import com.example.data.SettingsMigrationEngine
 import com.example.service.CachedRemoteUpdate
+import com.example.service.HomeBubbleVisitState
+import com.example.service.UpdateCheckCadence
 import com.example.service.UpdateCheckResult
 import com.example.service.UpdateStateReducer
 import com.example.ui.components.UpdateBubbleLayoutCalculator
+import com.example.ui.components.UpdateColorContrast
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,7 +40,6 @@ class UpdateNotificationStateTest {
         val emptyState = UpdateStateReducer.computeState(
             cachedUpdate = null,
             installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 0,
             bubbleEnabled = true,
             androidApiLevel = 34
         )
@@ -52,7 +54,6 @@ class UpdateNotificationStateTest {
         val equalState = UpdateStateReducer.computeState(
             cachedUpdate = sameCached,
             installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 0,
             bubbleEnabled = true,
             androidApiLevel = 34
         )
@@ -63,7 +64,6 @@ class UpdateNotificationStateTest {
         val lowerState = UpdateStateReducer.computeState(
             cachedUpdate = sameCached?.copy(remoteVersionCode = 11800),
             installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 0,
             bubbleEnabled = true,
             androidApiLevel = 34
         )
@@ -82,7 +82,6 @@ class UpdateNotificationStateTest {
         val state = UpdateStateReducer.computeState(
             cachedUpdate = missingUrl,
             installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 0,
             bubbleEnabled = true,
             androidApiLevel = 34
         )
@@ -96,7 +95,6 @@ class UpdateNotificationStateTest {
                 minAndroid = 35
             ),
             installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 0,
             bubbleEnabled = true,
             androidApiLevel = 34
         )
@@ -105,50 +103,39 @@ class UpdateNotificationStateTest {
     }
 
     @Test
-    fun newerVersionFound_showsDotAndBubbleOncePerVersion() {
+    fun newerVersionFound_remainsEligibleAcrossVisitsUntilInstalled() {
         val cached = UpdateStateReducer.fromCheckAvailable(sampleAvailable(), checkedAtMs = 5000L)
         assertNotNull(cached)
 
-        val initial = UpdateStateReducer.computeState(
+        val state = UpdateStateReducer.computeState(
             cachedUpdate = cached,
             installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 0,
             bubbleEnabled = true,
             androidApiLevel = 34
         )
-        assertTrue(initial.available)
-        assertTrue(initial.showNotificationDot)
-        assertTrue(initial.shouldShowHomeBubble)
-        assertEquals("1.19.0", initial.remoteVersionName)
-        assertEquals(11900, initial.remoteVersionCode)
+        assertTrue(state.available)
+        assertTrue(state.showNotificationDot)
+        assertTrue(state.shouldShowHomeBubble)
+        assertEquals("1.19.0", state.remoteVersionName)
+        assertEquals(11900, state.remoteVersionCode)
 
-        // After 8s auto-hide OR tap Later OR tap bubble: dot stays across relaunches, bubble hides
-        val afterSeen = UpdateStateReducer.computeState(
-            cachedUpdate = cached,
-            installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 11900,
-            bubbleEnabled = true,
-            androidApiLevel = 34
-        )
-        assertTrue(afterSeen.available)
-        assertTrue(afterSeen.showNotificationDot)
-        assertFalse(afterSeen.shouldShowHomeBubble)
+        // Simulating multiple Home visits while the update is not yet installed:
+        var visit = HomeBubbleVisitState().onResume()
+        assertTrue(visit.isVisible(state.shouldShowHomeBubble, hostReady = true, isHeaderVisibleAtTop = true, isKeyboardVisible = false))
 
-        // Strictly newer version arrives later (12000 > 11900): bubble reappears once
-        val newerCached = UpdateStateReducer.fromCheckAvailable(
-            sampleAvailable(versionName = "1.20.0", versionCode = 12000),
-            checkedAtMs = 9000L
-        )
-        val newerState = UpdateStateReducer.computeState(
-            cachedUpdate = newerCached,
-            installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 11900,
-            bubbleEnabled = true,
-            androidApiLevel = 34
-        )
-        assertTrue(newerState.available)
-        assertTrue(newerState.showNotificationDot)
-        assertTrue(newerState.shouldShowHomeBubble)
+        // Auto-hide or swipe dismisses ONLY for this visit
+        visit = visit.dismissForCurrentVisit()
+        assertFalse(visit.isVisible(state.shouldShowHomeBubble, hostReady = true, isHeaderVisibleAtTop = true, isKeyboardVisible = false))
+
+        // Navigating to Settings / Viewer / background -> returning to Home resets dismissal
+        visit = visit.onPauseOrStop()
+        assertFalse(visit.isVisible(state.shouldShowHomeBubble, hostReady = true, isHeaderVisibleAtTop = true, isKeyboardVisible = false))
+        visit = visit.onResume()
+        assertTrue(visit.isVisible(state.shouldShowHomeBubble, hostReady = true, isHeaderVisibleAtTop = true, isKeyboardVisible = false))
+
+        // Keyboard open hides bubble cleanly without permanently dismissing the visit
+        assertFalse(visit.isVisible(state.shouldShowHomeBubble, hostReady = true, isHeaderVisibleAtTop = true, isKeyboardVisible = true))
+        assertTrue(visit.isVisible(state.shouldShowHomeBubble, hostReady = true, isHeaderVisibleAtTop = true, isKeyboardVisible = false))
     }
 
     @Test
@@ -157,14 +144,12 @@ class UpdateNotificationStateTest {
         val postInstall = UpdateStateReducer.computeState(
             cachedUpdate = cached,
             installedVersionCode = 11900,
-            lastSeenBubbleVersionCode = 11900,
             bubbleEnabled = true,
             androidApiLevel = 34
         )
         assertFalse(postInstall.available)
         assertFalse(postInstall.showNotificationDot)
         assertFalse(postInstall.shouldShowHomeBubble)
-        assertEquals(0, postInstall.lastSeenBubbleVersionCode)
     }
 
     @Test
@@ -173,7 +158,6 @@ class UpdateNotificationStateTest {
         val state = UpdateStateReducer.computeState(
             cachedUpdate = cached,
             installedVersionCode = 11802,
-            lastSeenBubbleVersionCode = 0,
             bubbleEnabled = false,
             androidApiLevel = 34
         )
@@ -195,7 +179,164 @@ class UpdateNotificationStateTest {
     }
 
     @Test
-    fun v2SettingsMigration_defaultsShowUpdateBubbleOnHomeToTrue() {
+    fun foregroundCheckCadence_respectsToggleOnlineAndSixHourCooldown() {
+        val t0 = 1_700_000_000_000L
+        val twoHoursLater = t0 + 2L * 3600_000L
+        val sixHoursLater = t0 + 6L * 3600_000L
+
+        assertFalse(
+            UpdateCheckCadence.shouldRunSilentForegroundCheck(
+                autoCheckEnabled = false,
+                lastCheckedAtMs = 0L,
+                nowMs = t0,
+                isOnline = true
+            )
+        )
+        assertFalse(
+            UpdateCheckCadence.shouldRunSilentForegroundCheck(
+                autoCheckEnabled = true,
+                lastCheckedAtMs = 0L,
+                nowMs = t0,
+                isOnline = false
+            )
+        )
+        assertTrue(
+            UpdateCheckCadence.shouldRunSilentForegroundCheck(
+                autoCheckEnabled = true,
+                lastCheckedAtMs = 0L,
+                nowMs = t0,
+                isOnline = true
+            )
+        )
+        assertFalse(
+            UpdateCheckCadence.shouldRunSilentForegroundCheck(
+                autoCheckEnabled = true,
+                lastCheckedAtMs = t0,
+                nowMs = twoHoursLater,
+                isOnline = true
+            )
+        )
+        assertTrue(
+            UpdateCheckCadence.shouldRunSilentForegroundCheck(
+                autoCheckEnabled = true,
+                lastCheckedAtMs = t0,
+                nowMs = sixHoursLater,
+                isOnline = true
+            )
+        )
+    }
+
+    @Test
+    fun wallpaperColorResolver_matchesDynamicColorsAndEnforcesMinimumContrast() {
+        // Blue Material You light palette
+        val blueLight = UpdateColorContrast.resolveUpdateColorsPure(
+            isDark = false,
+            reduceTransparency = false,
+            supportsDynamicColor = true,
+            matchWallpaperColors = true,
+            dynamicPrimaryArgb = 0xFF1A5FD1.toInt(),
+            dynamicOnPrimaryArgb = 0xFFFFFFFF.toInt(),
+            dynamicSecondaryContainerArgb = 0xFFD6E4FF.toInt(),
+            dynamicOnSecondaryContainerArgb = 0xFF0A1D3D.toInt(),
+            dynamicSurfaceArgb = 0xFFFBF9FF.toInt(),
+            dynamicOnSurfaceArgb = 0xFF1A1B20.toInt(),
+            dynamicSurfaceContainerHighArgb = 0xFFEAE7F2.toInt(),
+            hostSurfaceArgb = 0xFFFBF9FF.toInt()
+        )
+        assertTrue(blueLight.isDynamic)
+        assertFalse(blueLight.usedSurfaceContrastFallback)
+        assertEquals(0xFF1A5FD1.toInt(), blueLight.dotArgb)
+        assertTrue(
+            UpdateColorContrast.contrastRatio(
+                blueLight.bubbleContentArgb,
+                UpdateColorContrast.compositeOver(blueLight.bubbleContainerBottomArgb, 0xFFFBF9FF.toInt())
+            ) >= 4.5f
+        )
+
+        // Green Material You dark palette
+        val greenDark = UpdateColorContrast.resolveUpdateColorsPure(
+            isDark = true,
+            reduceTransparency = false,
+            supportsDynamicColor = true,
+            matchWallpaperColors = true,
+            dynamicPrimaryArgb = 0xFF7AD99E.toInt(),
+            dynamicOnPrimaryArgb = 0xFF00391D.toInt(),
+            dynamicSecondaryContainerArgb = 0xFF284735.toInt(),
+            dynamicOnSecondaryContainerArgb = 0xFFDDF5E4.toInt(),
+            dynamicSurfaceArgb = 0xFF101511.toInt(),
+            dynamicOnSurfaceArgb = 0xFFE2E6E0.toInt(),
+            dynamicSurfaceContainerHighArgb = 0xFF262B27.toInt(),
+            hostSurfaceArgb = 0xFF101511.toInt()
+        )
+        assertTrue(greenDark.isDynamic)
+        assertFalse(greenDark.usedSurfaceContrastFallback)
+        assertEquals(0xFF7AD99E.toInt(), greenDark.dotArgb)
+        assertTrue(
+            UpdateColorContrast.contrastRatio(
+                greenDark.bubbleContentArgb,
+                UpdateColorContrast.compositeOver(greenDark.bubbleContainerTopArgb, 0xFF101511.toInt())
+            ) >= 4.5f
+        )
+
+        // Low-contrast dynamic secondary pair falls back cleanly to onSurface on surface-tinted container
+        val lowContrastFallback = UpdateColorContrast.resolveUpdateColorsPure(
+            isDark = false,
+            reduceTransparency = false,
+            supportsDynamicColor = true,
+            matchWallpaperColors = true,
+            dynamicPrimaryArgb = 0xFF4267B2.toInt(),
+            dynamicOnPrimaryArgb = 0xFFFFFFFF.toInt(),
+            dynamicSecondaryContainerArgb = 0xFFAAC0D8.toInt(),
+            dynamicOnSecondaryContainerArgb = 0xFF748CA6.toInt(),
+            dynamicSurfaceArgb = 0xFFFDFCFE.toInt(),
+            dynamicOnSurfaceArgb = 0xFF1A1B1E.toInt(),
+            dynamicSurfaceContainerHighArgb = 0xFFECEEF4.toInt(),
+            hostSurfaceArgb = 0xFFFDFCFE.toInt()
+        )
+        assertTrue(lowContrastFallback.usedSurfaceContrastFallback)
+        assertTrue(
+            UpdateColorContrast.contrastRatio(
+                lowContrastFallback.bubbleContentArgb,
+                UpdateColorContrast.compositeOver(lowContrastFallback.bubbleContainerTopArgb, 0xFFFDFCFE.toInt())
+            ) >= 4.5f
+        )
+
+        // Toggle Off or Android 10/11 uses Paperly orange dot + fallback glass blue-navy bubble >= 4.5:1
+        val toggleOff = UpdateColorContrast.resolveUpdateColorsPure(
+            isDark = true,
+            reduceTransparency = false,
+            supportsDynamicColor = true,
+            matchWallpaperColors = false,
+            hostSurfaceArgb = 0xFF12100E.toInt()
+        )
+        assertFalse(toggleOff.isDynamic)
+        assertEquals(0xFFC4501B.toInt(), toggleOff.dotArgb)
+        assertTrue(
+            UpdateColorContrast.contrastRatio(
+                toggleOff.bubbleContentArgb,
+                UpdateColorContrast.compositeOver(toggleOff.bubbleContainerTopArgb, 0xFF12100E.toInt())
+            ) >= 4.5f
+        )
+
+        val preAndroid12 = UpdateColorContrast.resolveUpdateColorsPure(
+            isDark = false,
+            reduceTransparency = false,
+            supportsDynamicColor = false,
+            matchWallpaperColors = true,
+            hostSurfaceArgb = 0xFFFAF7F4.toInt()
+        )
+        assertFalse(preAndroid12.isDynamic)
+        assertEquals(0xFFC4501B.toInt(), preAndroid12.dotArgb)
+        assertTrue(
+            UpdateColorContrast.contrastRatio(
+                preAndroid12.bubbleContentArgb,
+                UpdateColorContrast.compositeOver(preAndroid12.bubbleContainerBottomArgb, 0xFFFAF7F4.toInt())
+            ) >= 4.5f
+        )
+    }
+
+    @Test
+    fun settingsMigration_defaultsShowBubbleAndMatchWallpaperToTrue() {
         val v2Json = """
             {
               "schemaVersion": 2,
@@ -209,11 +350,22 @@ class UpdateNotificationStateTest {
         assertTrue(res.settings.autoCheckUpdatesOnLaunch)
         assertFalse(res.settings.downloadUpdatesOnWifiOnly)
         assertTrue(res.settings.showUpdateBubbleOnHome)
+        assertTrue(res.settings.matchWallpaperUpdateColors)
+
+        val v4ExplicitFalse = """
+            {
+              "schemaVersion": 4,
+              "useDynamicColor": false
+            }
+        """.trimIndent()
+        val v5Res = SettingsMigrationEngine.migrateRawSettings(v4ExplicitFalse)
+        assertTrue(v5Res.didMigrate)
+        assertFalse(v5Res.settings.useDynamicColor)
+        assertTrue(v5Res.settings.matchWallpaperUpdateColors)
     }
 
     @Test
     fun bubbleLayoutCalculator_clampsEdgesAlignsTailInLtrAndRtlAndRespectsTopSafeMargin() {
-        // LTR: gear at Home header position (1080 - 60px padding - 72px half button = 948px)
         val ltrPlacement = UpdateBubbleLayoutCalculator.computePlacement(
             containerWidthPx = 1080f,
             gearCenterXPx = 948f,
@@ -230,7 +382,6 @@ class UpdateNotificationStateTest {
         assertEquals(132f - 9f - 108f, ltrPlacement.bubbleTopPx, 0.5f)
         assertEquals(948f - ltrPlacement.bubbleLeftPx, ltrPlacement.tailCenterXInBubblePx, 0.5f)
 
-        // RTL: gear mirrored at left side (60px padding + 72px half button = 132px)
         val rtlPlacement = UpdateBubbleLayoutCalculator.computePlacement(
             containerWidthPx = 1080f,
             gearCenterXPx = 132f,
@@ -246,7 +397,6 @@ class UpdateNotificationStateTest {
         assertEquals(36f, rtlPlacement.bubbleLeftPx, 0.5f)
         assertEquals(132f - 36f, rtlPlacement.tailCenterXInBubblePx, 0.5f)
 
-        // Large 200% font scale taller bubble clamps cleanly below status bar safeTopMarginPx
         val tallBubble = UpdateBubbleLayoutCalculator.computePlacement(
             containerWidthPx = 1080f,
             gearCenterXPx = 948f,
