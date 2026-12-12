@@ -114,8 +114,9 @@ internal object DocxPageLayoutEngine {
             val list = parent.childNodes
             for (i in 0 until list.length) {
                 val el = list.item(i) as? Element ?: continue
-                when (el.tagName) {
-                    "w:p" -> {
+                val local = DocxDomUtils.localName(el)
+                when {
+                    el.tagName == "w:p" -> {
                         currentRun.elements.add(el)
                         val pSect = findFirstChild(el, "w:pPr")?.let { findFirstChild(it, "w:sectPr") }
                         if (pSect != null) {
@@ -124,11 +125,17 @@ internal object DocxPageLayoutEngine {
                             currentRun = SectionRun()
                         }
                     }
-                    "w:tbl" -> currentRun.elements.add(el)
-                    "w:sdt" -> findFirstChild(el, "w:sdtContent")?.let { collectTopLevelIntoRuns(it) }
-                    "mc:AlternateContent" -> {
-                        val choice = findFirstChild(el, "mc:Choice") ?: findFirstChild(el, "mc:Fallback")
+                    el.tagName == "w:tbl" || local == "oMathPara" || local == "oMath" -> currentRun.elements.add(el)
+                    el.tagName == "w:sdt" -> findFirstChild(el, "w:sdtContent")?.let { collectTopLevelIntoRuns(it) }
+                    el.tagName == "mc:AlternateContent" -> {
+                        val choice = findFirstChild(el, "mc:Choice")
+                        val fallback = findFirstChild(el, "mc:Fallback")
+                        val beforeSize = currentRun.elements.size
+                        val beforeRuns = runs.size
                         if (choice != null) collectTopLevelIntoRuns(choice)
+                        if (currentRun.elements.size == beforeSize && runs.size == beforeRuns && fallback != null) {
+                            collectTopLevelIntoRuns(fallback)
+                        }
                     }
                 }
             }
@@ -153,8 +160,9 @@ internal object DocxPageLayoutEngine {
             val parasList = findDirectChildren(parent, "w:p")
             for (i in 0 until children.length) {
                 val child = children.item(i) as? Element ?: continue
-                when (child.tagName) {
-                    "w:p" -> {
+                val childLocal = DocxDomUtils.localName(child)
+                when {
+                    child.tagName == "w:p" -> {
                         val curPStyle = findFirstChild(child, "w:pPr")?.let { findFirstChild(it, "w:pStyle") }?.getAttribute("w:val")
                         val pIdxInList = parasList.indexOf(child)
                         val nextP = if (pIdxInList >= 0 && pIdxInList + 1 < parasList.size) parasList[pIdxInList + 1] else null
@@ -162,15 +170,23 @@ internal object DocxPageLayoutEngine {
                         val sameStyleNext = curPStyle != null && curPStyle == nextPStyle
                         sb.append(DocxFieldAndTextRenderer.renderParagraph(child, ctx, cellOverride = cellOverride, collapseContextualAfter = sameStyleNext))
                     }
-                    "w:tbl" -> sb.append(
+                    childLocal == "oMathPara" || childLocal == "oMath" -> {
+                        val mathHtml = DocxOmmlRenderer.renderOmmlElementHtml(child, ctx.editable) { innerRun ->
+                            DocxFieldAndTextRenderer.renderStandaloneRun(innerRun, ctx)
+                        }
+                        if (mathHtml.isNotEmpty()) sb.append("<p style=\"margin:2pt 0 4pt 0;text-align:center;\">$mathHtml</p>")
+                    }
+                    child.tagName == "w:tbl" -> sb.append(
                         DocxTableLayoutEngine.renderTable(child, ctx) { cellEl, cellCtx, ov ->
                             renderContainerChildren(cellEl, cellCtx, ov)
                         }
                     )
-                    "w:sdt" -> findFirstChild(child, "w:sdtContent")?.let { sb.append(renderContainerChildren(it, ctx, cellOverride)) }
-                    "mc:AlternateContent" -> {
-                        val ch = findFirstChild(child, "mc:Choice") ?: findFirstChild(child, "mc:Fallback")
-                        if (ch != null) sb.append(renderContainerChildren(ch, ctx, cellOverride))
+                    child.tagName == "w:sdt" -> findFirstChild(child, "w:sdtContent")?.let { sb.append(renderContainerChildren(it, ctx, cellOverride)) }
+                    child.tagName == "mc:AlternateContent" -> {
+                        val ch = findFirstChild(child, "mc:Choice")
+                        val fb = findFirstChild(child, "mc:Fallback")
+                        val chHtml = ch?.let { renderContainerChildren(it, ctx, cellOverride) }.orEmpty()
+                        sb.append(chHtml.ifBlank { fb?.let { renderContainerChildren(it, ctx, cellOverride) }.orEmpty() })
                     }
                 }
             }
@@ -304,6 +320,22 @@ internal object DocxPageLayoutEngine {
                             isCurrentPageEmpty = { currentPage.isBlank() },
                             nestedBlockRenderer = { cellEl, cellCtx, ov -> renderContainerChildren(cellEl, cellCtx, ov) }
                         )
+                    }
+                    else -> {
+                        val local = DocxDomUtils.localName(child)
+                        if (local == "oMathPara" || local == "oMath") {
+                            val estH = 26f
+                            if (currentPage.isNotBlank() && currentHeightPt + estH > maxPageHeightPt) {
+                                flushSectionPageIfNonEmpty()
+                            }
+                            val mathHtml = DocxOmmlRenderer.renderOmmlElementHtml(child, sectCtx.editable) { innerRun ->
+                                DocxFieldAndTextRenderer.renderStandaloneRun(innerRun, sectCtx)
+                            }
+                            if (mathHtml.isNotEmpty()) {
+                                currentPage.append("<p style=\"margin:4pt 0 6pt 0;text-align:center;\">$mathHtml</p>")
+                                currentHeightPt += estH
+                            }
+                        }
                     }
                 }
             }

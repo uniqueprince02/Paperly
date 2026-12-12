@@ -1,7 +1,6 @@
 package com.example.service.docx
 
 import com.example.service.docx.DocxDomUtils.escapeHtml
-import com.example.service.docx.DocxDomUtils.findDirectChildren
 import com.example.service.docx.DocxDomUtils.findFirstChild
 import org.w3c.dom.Element
 import java.util.Locale
@@ -25,10 +24,10 @@ internal object DocxOmmlRenderer {
         .omml-frac-nobar .omml-num{border-bottom:none;}
         .omml-rad{display:inline-flex;align-items:stretch;vertical-align:middle;margin:0 1.5pt;}
         .omml-rad-deg{font-size:0.62em;align-self:flex-start;margin-right:-2pt;margin-top:-1pt;}
-        .omml-rad-sign{display:inline-flex;align-items:stretch;width:8pt;min-width:8pt;margin-right:-0.5pt;}
+        .omml-rad-sign{display:inline-flex;align-items:stretch;align-self:stretch;width:8pt;min-width:8pt;min-height:1.15em;margin-right:-0.5pt;}
         .omml-rad-body{border-top:1.05px solid currentColor;padding:1.2pt 2.5pt 0 1.5pt;display:inline-flex;align-items:center;}
         .omml-delim{display:inline-flex;align-items:stretch;vertical-align:middle;gap:1pt;}
-        .omml-delim-chr{display:inline-flex;align-items:stretch;width:7pt;min-width:6pt;}
+        .omml-delim-chr{display:inline-flex;align-items:stretch;align-self:stretch;width:7pt;min-width:6pt;min-height:1.15em;}
         .omml-delim-mid{display:inline-flex;align-items:center;}
         .omml-matrix{display:inline-table;border-collapse:collapse;vertical-align:middle;width:auto !important;margin:0 1.5pt;}
         .omml-matrix td{padding:1pt 4pt;text-align:center;vertical-align:middle;border:none !important;}
@@ -52,15 +51,15 @@ internal object DocxOmmlRenderer {
         runRenderer: (Element) -> String
     ): String {
         val ce = if (editable) " contenteditable=\"false\"" else ""
-        return when (node.tagName) {
-            "m:oMathPara" -> {
-                val jcVal = findFirstChild(node, "m:oMathParaPr")
-                    ?.let { findFirstChild(it, "m:jc") }
-                    ?.getAttribute("m:val")
+        return when (DocxDomUtils.localName(node)) {
+            "oMathPara" -> {
+                val jcVal = DocxDomUtils.findFirstChildByLocal(node, "oMathParaPr")
+                    ?.let { DocxDomUtils.findFirstChildByLocal(it, "jc") }
+                    ?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }
                 val inner = buildString {
                     for (i in 0 until node.childNodes.length) {
                         val c = node.childNodes.item(i) as? Element ?: continue
-                        if (c.tagName == "m:oMathParaPr") continue
+                        if (DocxDomUtils.localName(c) == "oMathParaPr") continue
                         append(renderOmmlInnerHtml(c, editable, runRenderer))
                     }
                 }
@@ -73,7 +72,7 @@ internal object DocxOmmlRenderer {
                     "<span class=\"omml-math omml-para\" style=\"$blockAlign\"$ce>$inner</span>"
                 }
             }
-            "m:oMath" -> {
+            "oMath" -> {
                 val inner = renderOmmlChildrenHtml(node, editable, runRenderer)
                 if (inner.isBlank()) "" else "<span class=\"omml-math\"$ce>$inner</span>"
             }
@@ -97,13 +96,15 @@ internal object DocxOmmlRenderer {
         editable: Boolean,
         runRenderer: (Element) -> String
     ): String {
-        return when (el.tagName) {
-            "m:oMath", "m:oMathPara" -> renderOmmlChildrenHtml(el, editable, runRenderer)
-            "m:r" -> renderMathRun(el)
-            "m:f" -> {
-                val num = findFirstChild(el, "m:num")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val den = findFirstChild(el, "m:den")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val fType = findFirstChild(el, "m:fPr")?.let { findFirstChild(it, "m:type") }?.getAttribute("m:val")
+        val local = DocxDomUtils.localName(el)
+        if (el.tagName == "w:r") return runRenderer(el)
+        return when (local) {
+            "oMath", "oMathPara" -> renderOmmlChildrenHtml(el, editable, runRenderer)
+            "r" -> renderMathRun(el)
+            "f" -> {
+                val num = DocxDomUtils.findFirstChildByLocal(el, "num")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val den = DocxDomUtils.findFirstChildByLocal(el, "den")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val fType = DocxDomUtils.findFirstChildByLocal(el, "fPr")?.let { DocxDomUtils.findFirstChildByLocal(it, "type") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }
                 when (fType) {
                     "lin" -> "$num / $den"
                     "skw" -> "<sup>$num</sup>&#8260;<sub>$den</sub>"
@@ -111,45 +112,45 @@ internal object DocxOmmlRenderer {
                     else -> "<span class=\"omml-frac\"><span class=\"omml-num\">$num</span><span class=\"omml-den\">$den</span></span>"
                 }
             }
-            "m:sSup" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "sSup" -> {
+                val base = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val sup = DocxDomUtils.findFirstChildByLocal(el, "sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "$base<sup>$sup</sup>"
             }
-            "m:sSub" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val sub = findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "sSub" -> {
+                val base = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val sub = DocxDomUtils.findFirstChildByLocal(el, "sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "$base<sub>$sub</sub>"
             }
-            "m:sSubSup" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val sub = findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "sSubSup" -> {
+                val base = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val sub = DocxDomUtils.findFirstChildByLocal(el, "sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val sup = DocxDomUtils.findFirstChildByLocal(el, "sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "$base<span class=\"omml-subsup\"><span>$sup</span><span>$sub</span></span>"
             }
-            "m:sPre" -> {
-                val sub = findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "sPre" -> {
+                val sub = DocxDomUtils.findFirstChildByLocal(el, "sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val sup = DocxDomUtils.findFirstChildByLocal(el, "sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val base = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "<span class=\"omml-subsup\"><span>$sup</span><span>$sub</span></span>$base"
             }
-            "m:rad" -> {
-                val deg = findFirstChild(el, "m:deg")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val degHide = findFirstChild(el, "m:radPr")?.let { findFirstChild(it, "m:degHide") }?.getAttribute("m:val") == "1"
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "rad" -> {
+                val deg = DocxDomUtils.findFirstChildByLocal(el, "deg")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val degHide = DocxDomUtils.findFirstChildByLocal(el, "radPr")?.let { DocxDomUtils.findFirstChildByLocal(it, "degHide") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") } == "1"
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 val degHtml = if (!degHide && deg.isNotBlank()) "<span class=\"omml-rad-deg\">$deg</span>" else ""
                 val radSvg = """<span class="omml-rad-sign"><svg viewBox="0 0 12 24" preserveAspectRatio="none" style="width:100%;height:100%;display:block;overflow:visible;"><polyline points="0.5,14 2.8,13 5.2,22.5 11.2,0.8 12,0.8" fill="none" stroke="currentColor" stroke-width="1.35" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg></span>"""
                 "<span class=\"omml-rad\">$degHtml$radSvg<span class=\"omml-rad-body\">$body</span></span>"
             }
-            "m:d" -> {
-                val dPr = findFirstChild(el, "m:dPr")
-                val begChrEl = dPr?.let { findFirstChild(it, "m:begChr") }
-                val endChrEl = dPr?.let { findFirstChild(it, "m:endChr") }
-                val sepChrEl = dPr?.let { findFirstChild(it, "m:sepChr") }
-                val begChr = if (begChrEl != null) begChrEl.getAttribute("m:val") else "("
-                val endChr = if (endChrEl != null) endChrEl.getAttribute("m:val") else ")"
-                val sepChr = if (sepChrEl != null) sepChrEl.getAttribute("m:val") else "|"
-                val items = findDirectChildren(el, "m:e").map { renderOmmlChildrenHtml(it, editable, runRenderer) }
+            "d" -> {
+                val dPr = DocxDomUtils.findFirstChildByLocal(el, "dPr")
+                val begChrEl = dPr?.let { DocxDomUtils.findFirstChildByLocal(it, "begChr") }
+                val endChrEl = dPr?.let { DocxDomUtils.findFirstChildByLocal(it, "endChr") }
+                val sepChrEl = dPr?.let { DocxDomUtils.findFirstChildByLocal(it, "sepChr") }
+                val begChr = if (begChrEl != null) DocxDomUtils.attrLocal(begChrEl, "m:val", "val") else "("
+                val endChr = if (endChrEl != null) DocxDomUtils.attrLocal(endChrEl, "m:val", "val") else ")"
+                val sepChr = if (sepChrEl != null) DocxDomUtils.attrLocal(sepChrEl, "m:val", "val") else "|"
+                val items = DocxDomUtils.findDirectChildrenByLocal(el, "e").map { renderOmmlChildrenHtml(it, editable, runRenderer) }
                 val sepHtml = if (sepChr.isNotEmpty()) " ${escapeHtml(sepChr)} " else " "
                 val inner = items.joinToString(sepHtml)
                 val isTall = inner.contains("omml-eqarr") || inner.contains("omml-matrix") || inner.contains("omml-frac") || items.size > 1
@@ -157,13 +158,13 @@ internal object DocxOmmlRenderer {
                 val endHtml = if (endChr.isNotEmpty()) renderDelimiter(endChr, isTall) else ""
                 "<span class=\"omml-delim\">$begHtml<span class=\"omml-delim-mid\">$inner</span>$endHtml</span>"
             }
-            "m:m" -> {
-                val rows = findDirectChildren(el, "m:mr")
+            "m" -> {
+                val rows = DocxDomUtils.findDirectChildrenByLocal(el, "mr")
                 buildString {
                     append("<table class=\"omml-matrix\">")
                     for (mr in rows) {
                         append("<tr>")
-                        for (cell in findDirectChildren(mr, "m:e")) {
+                        for (cell in DocxDomUtils.findDirectChildrenByLocal(mr, "e")) {
                             append("<td>${renderOmmlChildrenHtml(cell, editable, runRenderer)}</td>")
                         }
                         append("</tr>")
@@ -171,8 +172,8 @@ internal object DocxOmmlRenderer {
                     append("</table>")
                 }
             }
-            "m:eqArr" -> {
-                val rows = findDirectChildren(el, "m:e")
+            "eqArr" -> {
+                val rows = DocxDomUtils.findDirectChildrenByLocal(el, "e")
                 buildString {
                     append("<span class=\"omml-eqarr\">")
                     for (row in rows) {
@@ -181,15 +182,15 @@ internal object DocxOmmlRenderer {
                     append("</span>")
                 }
             }
-            "m:nary" -> {
-                val nPr = findFirstChild(el, "m:naryPr")
-                val op = nPr?.let { findFirstChild(it, "m:chr") }?.getAttribute("m:val")?.ifEmpty { null } ?: "∫"
-                val limLoc = nPr?.let { findFirstChild(it, "m:limLoc") }?.getAttribute("m:val") ?: "subSup"
-                val subHide = nPr?.let { findFirstChild(it, "m:subHide") }?.getAttribute("m:val") == "1"
-                val supHide = nPr?.let { findFirstChild(it, "m:supHide") }?.getAttribute("m:val") == "1"
-                val sub = if (subHide) "" else findFirstChild(el, "m:sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val sup = if (supHide) "" else findFirstChild(el, "m:sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "nary" -> {
+                val nPr = DocxDomUtils.findFirstChildByLocal(el, "naryPr")
+                val op = nPr?.let { DocxDomUtils.findFirstChildByLocal(it, "chr") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }?.ifEmpty { null } ?: "∫"
+                val limLoc = nPr?.let { DocxDomUtils.findFirstChildByLocal(it, "limLoc") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }?.ifEmpty { null } ?: "subSup"
+                val subHide = nPr?.let { DocxDomUtils.findFirstChildByLocal(it, "subHide") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") } == "1"
+                val supHide = nPr?.let { DocxDomUtils.findFirstChildByLocal(it, "supHide") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") } == "1"
+                val sub = if (subHide) "" else DocxDomUtils.findFirstChildByLocal(el, "sub")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val sup = if (supHide) "" else DocxDomUtils.findFirstChildByLocal(el, "sup")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 if (limLoc == "undOvr" && (sub.isNotBlank() || sup.isNotBlank())) {
                     val supHtml = if (sup.isNotBlank()) "<span style=\"font-size:0.68em;\">$sup</span>" else ""
                     val subHtml = if (sub.isNotBlank()) "<span style=\"font-size:0.68em;\">$sub</span>" else ""
@@ -201,30 +202,30 @@ internal object DocxOmmlRenderer {
                     "<span class=\"omml-nary\"><span class=\"omml-nary-op\">${escapeHtml(op)}</span>$lim<span>$body</span></span>"
                 }
             }
-            "m:func" -> {
-                val fName = findFirstChild(el, "m:fName")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "func" -> {
+                val fName = DocxDomUtils.findFirstChildByLocal(el, "fName")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "$fName&thinsp;$body"
             }
-            "m:limLow" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val lim = findFirstChild(el, "m:lim")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "limLow" -> {
+                val base = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val lim = DocxDomUtils.findFirstChildByLocal(el, "lim")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "<span class=\"omml-lim\"><span>$base</span><span style=\"font-size:0.70em;\">$lim</span></span>"
             }
-            "m:limUpp" -> {
-                val base = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val lim = findFirstChild(el, "m:lim")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "limUpp" -> {
+                val base = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val lim = DocxDomUtils.findFirstChildByLocal(el, "lim")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "<span class=\"omml-lim\"><span style=\"font-size:0.70em;\">$lim</span><span>$base</span></span>"
             }
-            "m:bar" -> {
-                val pos = findFirstChild(el, "m:barPr")?.let { findFirstChild(it, "m:pos") }?.getAttribute("m:val")
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "bar" -> {
+                val pos = DocxDomUtils.findFirstChildByLocal(el, "barPr")?.let { DocxDomUtils.findFirstChildByLocal(it, "pos") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 val cls = if (pos == "bot") "omml-bar-bot" else "omml-bar-top"
                 "<span class=\"$cls\">$body</span>"
             }
-            "m:acc" -> {
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
-                val rawChr = findFirstChild(el, "m:accPr")?.let { findFirstChild(it, "m:chr") }?.getAttribute("m:val").orEmpty()
+            "acc" -> {
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+                val rawChr = DocxDomUtils.findFirstChildByLocal(el, "accPr")?.let { DocxDomUtils.findFirstChildByLocal(it, "chr") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }.orEmpty()
                 val displayChr = when (rawChr) {
                     "\u0302", "^" -> "ˆ"
                     "\u0303", "~" -> "˜"
@@ -237,35 +238,34 @@ internal object DocxOmmlRenderer {
                 }
                 "<span class=\"omml-acc\"><span class=\"omml-acc-chr\">${escapeHtml(displayChr)}</span><span>$body</span></span>"
             }
-            "m:borderBox" -> {
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "borderBox" -> {
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "<span class=\"omml-box\">$body</span>"
             }
-            "m:phant" -> {
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "phant" -> {
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 "<span class=\"omml-phant\">$body</span>"
             }
-            "m:groupChr" -> {
-                val chr = findFirstChild(el, "m:groupChrPr")?.let { findFirstChild(it, "m:chr") }?.getAttribute("m:val").orEmpty()
-                val pos = findFirstChild(el, "m:groupChrPr")?.let { findFirstChild(it, "m:pos") }?.getAttribute("m:val") ?: "bot"
-                val body = findFirstChild(el, "m:e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
+            "groupChr" -> {
+                val chr = DocxDomUtils.findFirstChildByLocal(el, "groupChrPr")?.let { DocxDomUtils.findFirstChildByLocal(it, "chr") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }.orEmpty()
+                val pos = DocxDomUtils.findFirstChildByLocal(el, "groupChrPr")?.let { DocxDomUtils.findFirstChildByLocal(it, "pos") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }?.ifEmpty { null } ?: "bot"
+                val body = DocxDomUtils.findFirstChildByLocal(el, "e")?.let { renderOmmlChildrenHtml(it, editable, runRenderer) }.orEmpty()
                 val brace = chr.ifBlank { if (pos == "top") "⏞" else "⏟" }
                 if (pos == "top") "<span class=\"omml-lim\"><span style=\"font-size:0.8em;\">${escapeHtml(brace)}</span><span>$body</span></span>"
                 else "<span class=\"omml-lim\"><span>$body</span><span style=\"font-size:0.8em;\">${escapeHtml(brace)}</span></span>"
             }
-            "m:e", "m:box" -> renderOmmlChildrenHtml(el, editable, runRenderer)
-            "w:r" -> runRenderer(el)
+            "e", "box" -> renderOmmlChildrenHtml(el, editable, runRenderer)
             else -> {
-                if (el.tagName.endsWith("Pr")) "" else renderOmmlChildrenHtml(el, editable, runRenderer)
+                if (local.endsWith("Pr")) "" else renderOmmlChildrenHtml(el, editable, runRenderer)
             }
         }
     }
 
     private fun renderMathRun(el: Element): String {
-        val rPr = findFirstChild(el, "m:rPr")
-        val sty = rPr?.let { findFirstChild(it, "m:sty") }?.getAttribute("m:val").orEmpty()
-        val scr = rPr?.let { findFirstChild(it, "m:scr") }?.getAttribute("m:val").orEmpty()
-        val isNormal = sty == "p" || (rPr != null && findFirstChild(rPr, "m:nor") != null)
+        val rPr = DocxDomUtils.findFirstChildByLocal(el, "rPr")?.takeIf { it.tagName != "w:rPr" }
+        val sty = rPr?.let { DocxDomUtils.findFirstChildByLocal(it, "sty") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }.orEmpty()
+        val scr = rPr?.let { DocxDomUtils.findFirstChildByLocal(it, "scr") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }.orEmpty()
+        val isNormal = sty == "p" || (rPr != null && DocxDomUtils.findFirstChildByLocal(rPr, "nor") != null)
         val wrPr = findFirstChild(el, "w:rPr")
         val isBold = sty == "b" || sty == "bi" || wrPr?.let { findFirstChild(it, "w:b") } != null
         val color = wrPr?.let { findFirstChild(it, "w:color") }?.getAttribute("w:val")?.let(DocxDomUtils::normalizeHexColor)
@@ -274,7 +274,22 @@ internal object DocxOmmlRenderer {
         val rawText = buildString {
             for (i in 0 until el.childNodes.length) {
                 val c = el.childNodes.item(i) as? Element ?: continue
-                if (c.tagName == "m:t" || c.tagName == "w:t") append(c.textContent.orEmpty())
+                when (c.tagName) {
+                    "m:t", "w:t", "t" -> append(c.textContent.orEmpty())
+                    "w:sym" -> {
+                        val font = c.getAttribute("w:font")
+                        val code = c.getAttribute("w:char").toIntOrNull(16)
+                        if (code != null) {
+                            val rawChar = (code and 0xFF).toChar().toString()
+                            val mapped = if (font.isNotBlank()) com.example.service.MetafileRenderer.decodeSymbolString(rawChar, font, 2) else ""
+                            append(
+                                if (mapped != rawChar && mapped.isNotEmpty()) mapped
+                                else if (code in 32..0xFFFD && code !in 0xF000..0xF0FF) code.toChar().toString()
+                                else com.example.service.MetafileRenderer.decodeSymbolString(rawChar, "Symbol", 2)
+                            )
+                        }
+                    }
+                }
             }
         }
         if (rawText.isEmpty()) return ""
@@ -335,53 +350,54 @@ internal object DocxOmmlRenderer {
     }
 
     fun extractOmmlPlainText(el: Element): String {
-        return when (el.tagName) {
-            "m:t", "w:t" -> el.textContent.orEmpty()
-            "m:f" -> {
-                val num = findFirstChild(el, "m:num")?.let(::extractOmmlPlainText).orEmpty().trim()
-                val den = findFirstChild(el, "m:den")?.let(::extractOmmlPlainText).orEmpty().trim()
+        val local = DocxDomUtils.localName(el)
+        return when (local) {
+            "t" -> el.textContent.orEmpty()
+            "f" -> {
+                val num = DocxDomUtils.findFirstChildByLocal(el, "num")?.let(::extractOmmlPlainText).orEmpty().trim()
+                val den = DocxDomUtils.findFirstChildByLocal(el, "den")?.let(::extractOmmlPlainText).orEmpty().trim()
                 "($num)/($den)"
             }
-            "m:sSup" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                val s = findFirstChild(el, "m:sup")?.let(::extractOmmlPlainText).orEmpty()
+            "sSup" -> {
+                val e = DocxDomUtils.findFirstChildByLocal(el, "e")?.let(::extractOmmlPlainText).orEmpty()
+                val s = DocxDomUtils.findFirstChildByLocal(el, "sup")?.let(::extractOmmlPlainText).orEmpty()
                 "$e^($s)"
             }
-            "m:sSub" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                val s = findFirstChild(el, "m:sub")?.let(::extractOmmlPlainText).orEmpty()
+            "sSub" -> {
+                val e = DocxDomUtils.findFirstChildByLocal(el, "e")?.let(::extractOmmlPlainText).orEmpty()
+                val s = DocxDomUtils.findFirstChildByLocal(el, "sub")?.let(::extractOmmlPlainText).orEmpty()
                 "${e}_($s)"
             }
-            "m:sSubSup" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
-                val sub = findFirstChild(el, "m:sub")?.let(::extractOmmlPlainText).orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let(::extractOmmlPlainText).orEmpty()
+            "sSubSup" -> {
+                val e = DocxDomUtils.findFirstChildByLocal(el, "e")?.let(::extractOmmlPlainText).orEmpty()
+                val sub = DocxDomUtils.findFirstChildByLocal(el, "sub")?.let(::extractOmmlPlainText).orEmpty()
+                val sup = DocxDomUtils.findFirstChildByLocal(el, "sup")?.let(::extractOmmlPlainText).orEmpty()
                 "${e}_($sub)^($sup)"
             }
-            "m:rad" -> {
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
+            "rad" -> {
+                val e = DocxDomUtils.findFirstChildByLocal(el, "e")?.let(::extractOmmlPlainText).orEmpty()
                 "√($e)"
             }
-            "m:d" -> {
-                val dPr = findFirstChild(el, "m:dPr")
-                val beg = dPr?.let { findFirstChild(it, "m:begChr") }?.getAttribute("m:val") ?: "("
-                val end = dPr?.let { findFirstChild(it, "m:endChr") }?.getAttribute("m:val") ?: ")"
-                val items = findDirectChildren(el, "m:e").joinToString(" | ") { extractOmmlPlainText(it) }
+            "d" -> {
+                val dPr = DocxDomUtils.findFirstChildByLocal(el, "dPr")
+                val beg = dPr?.let { DocxDomUtils.findFirstChildByLocal(it, "begChr") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }?.ifEmpty { null } ?: "("
+                val end = dPr?.let { DocxDomUtils.findFirstChildByLocal(it, "endChr") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }?.ifEmpty { null } ?: ")"
+                val items = DocxDomUtils.findDirectChildrenByLocal(el, "e").joinToString(" | ") { extractOmmlPlainText(it) }
                 "$beg$items$end"
             }
-            "m:m" -> findDirectChildren(el, "m:mr").joinToString("; ") { mr ->
-                findDirectChildren(mr, "m:e").joinToString(", ") { extractOmmlPlainText(it) }
+            "m" -> DocxDomUtils.findDirectChildrenByLocal(el, "mr").joinToString("; ") { mr ->
+                DocxDomUtils.findDirectChildrenByLocal(mr, "e").joinToString(", ") { extractOmmlPlainText(it) }
             }
-            "m:eqArr" -> findDirectChildren(el, "m:e").joinToString("; ") { extractOmmlPlainText(it) }
-            "m:nary" -> {
-                val op = findFirstChild(el, "m:naryPr")?.let { findFirstChild(it, "m:chr") }?.getAttribute("m:val")?.ifEmpty { null } ?: "∫"
-                val sub = findFirstChild(el, "m:sub")?.let(::extractOmmlPlainText).orEmpty()
-                val sup = findFirstChild(el, "m:sup")?.let(::extractOmmlPlainText).orEmpty()
-                val e = findFirstChild(el, "m:e")?.let(::extractOmmlPlainText).orEmpty()
+            "eqArr" -> DocxDomUtils.findDirectChildrenByLocal(el, "e").joinToString("; ") { extractOmmlPlainText(it) }
+            "nary" -> {
+                val op = DocxDomUtils.findFirstChildByLocal(el, "naryPr")?.let { DocxDomUtils.findFirstChildByLocal(it, "chr") }?.let { DocxDomUtils.attrLocal(it, "m:val", "val") }?.ifEmpty { null } ?: "∫"
+                val sub = DocxDomUtils.findFirstChildByLocal(el, "sub")?.let(::extractOmmlPlainText).orEmpty()
+                val sup = DocxDomUtils.findFirstChildByLocal(el, "sup")?.let(::extractOmmlPlainText).orEmpty()
+                val e = DocxDomUtils.findFirstChildByLocal(el, "e")?.let(::extractOmmlPlainText).orEmpty()
                 "$op${if (sub.isNotBlank()) "_$sub" else ""}${if (sup.isNotBlank()) "^$sup" else ""} $e"
             }
             else -> {
-                if (el.tagName.endsWith("Pr")) return ""
+                if (local.endsWith("Pr")) return ""
                 buildString {
                     for (i in 0 until el.childNodes.length) {
                         val c = el.childNodes.item(i) as? Element ?: continue

@@ -4,7 +4,23 @@
     android:height="20dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- White rounded document sheet with top-right fold cut -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M6,3h8.5L19,7.5V19a2,2 0,0 1,-2 2H6a2,2 0,0 1,-2 -2V5a2,2 0,0 1,2 -2zM14,4.5V8h3.5L14,4.5zM8,11h8v1.8H8V11zM8,14.5h6v1.8H8v-1.8z" />
+        android:pathData="M4.5,1.5 L12,1.5 L17,6.5 L17,20 A2.5,2.5 0,0,1 14.5,22.5 L4.5,22.5 A2.5,2.5 0,0,1 2,20 L2,4 A2.5,2.5 0,0,1 4.5,1.5 Z" />
+    <!-- Light-peach folded top-right corner -->
+    <path
+        android:fillColor="#FFFFBC8F"
+        android:pathData="M12,1.5 L17,6.5 L13.5,6.5 Q12,6.5 12,5 Z" />
+    <!-- Two light-peach horizontal rectangles -->
+    <path
+        android:fillColor="#FFFEDAC2"
+        android:pathData="M3.9,10.2 H14.8 V11.6 H3.9 Z" />
+    <path
+        android:fillColor="#FFFEDAC2"
+        android:pathData="M3.9,14.4 H13.2 V15.8 H3.9 Z" />
+    <!-- White 4-point sparkle top-right -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19.6,0.8 L20.45,2.95 L22.6,3.8 L20.45,4.65 L19.6,6.8 L18.75,4.65 L16.6,3.8 L18.75,2.95 Z" />
 </vector>

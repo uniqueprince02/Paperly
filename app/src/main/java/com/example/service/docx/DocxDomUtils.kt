@@ -80,6 +80,48 @@ internal object DocxDomUtils {
         return out
     }
 
+    fun localName(el: Element): String = el.tagName.substringAfter(':')
+
+    fun findFirstChildByLocal(parent: Element, localName: String): Element? {
+        val list = parent.childNodes
+        for (i in 0 until list.length) {
+            val n = list.item(i)
+            if (n.nodeType == Node.ELEMENT_NODE) {
+                val el = n as Element
+                if (localName(el) == localName) return el
+            }
+        }
+        return null
+    }
+
+    fun findDirectChildrenByLocal(parent: Element, localName: String): List<Element> {
+        val out = mutableListOf<Element>()
+        val list = parent.childNodes
+        for (i in 0 until list.length) {
+            val n = list.item(i)
+            if (n.nodeType == Node.ELEMENT_NODE) {
+                val el = n as Element
+                if (localName(el) == localName) out.add(el)
+            }
+        }
+        return out
+    }
+
+    fun attrLocal(el: Element?, vararg names: String): String {
+        if (el == null) return ""
+        for (name in names) {
+            val v = el.getAttribute(name)
+            if (v.isNotEmpty()) return v
+        }
+        val attrs = el.attributes
+        for (i in 0 until attrs.length) {
+            val a = attrs.item(i) ?: continue
+            val local = a.nodeName.substringAfter(':')
+            if (local in names && a.nodeValue.isNotEmpty()) return a.nodeValue
+        }
+        return ""
+    }
+
     fun escapeXml(s: String): String = buildString(s.length) {
         for (c in s) {
             when (c) {

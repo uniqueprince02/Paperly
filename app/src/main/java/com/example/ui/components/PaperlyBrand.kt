@@ -48,52 +48,64 @@ fun PaperlyLogo(
             cornerRadius = CornerRadius(r, r)
         )
 
-        // White page silhouette with folded top-right corner
-        val pLeft = w * 0.24f
-        val pTop = h * 0.18f
-        val pRight = w * 0.72f
-        val pBottom = h * 0.82f
-        val fold = w * 0.16f
+        // Rounded white page silhouette with folded top-right corner
+        val pLeft = w * 0.255f
+        val pTop = h * 0.185f
+        val pRight = w * 0.745f
+        val pBottom = h * 0.835f
+        val pageW = pRight - pLeft
+        val pageH = pBottom - pTop
+        val fold = pageW * 0.36f
+        val pageCorner = pageW * 0.14f
+        val foldCorner = fold * 0.28f
 
         val pagePath = Path().apply {
-            moveTo(pLeft, pTop)
+            moveTo(pLeft + pageCorner, pTop)
             lineTo(pRight - fold, pTop)
             lineTo(pRight, pTop + fold)
-            lineTo(pRight, pBottom)
-            lineTo(pLeft, pBottom)
+            lineTo(pRight, pBottom - pageCorner)
+            quadraticTo(pRight, pBottom, pRight - pageCorner, pBottom)
+            lineTo(pLeft + pageCorner, pBottom)
+            quadraticTo(pLeft, pBottom, pLeft, pBottom - pageCorner)
+            lineTo(pLeft, pTop + pageCorner)
+            quadraticTo(pLeft, pTop, pLeft + pageCorner, pTop)
             close()
         }
         drawPath(pagePath, color = Color.White)
 
-        // Folded corner triangle
+        // Light-peach folded corner
         val foldPath = Path().apply {
             moveTo(pRight - fold, pTop)
-            lineTo(pRight - fold, pTop + fold)
             lineTo(pRight, pTop + fold)
+            lineTo(pRight - fold + foldCorner, pTop + fold)
+            quadraticTo(pRight - fold, pTop + fold, pRight - fold, pTop + fold - foldCorner)
             close()
         }
-        drawPath(foldPath, color = Color(0xFFFADCD0))
+        drawPath(foldPath, color = Color(0xFFFFBC8F))
 
-        // Subtle lines on page
-        val lineColor = Color(0xFFEBD9CD)
-        drawLine(
-            color = lineColor,
-            start = Offset(pLeft + w * 0.08f, pTop + h * 0.28f),
-            end = Offset(pRight - w * 0.08f, pTop + h * 0.28f),
-            strokeWidth = w * 0.045f
+        // Two light-peach horizontal rectangles matching the app icon
+        val rectColor = Color(0xFFFEDAC2)
+        val barLeft = pLeft + pageW * 0.125f
+        val barHeight = pageH * 0.068f
+        val barCorner = CornerRadius(barHeight * 0.14f, barHeight * 0.14f)
+        drawRoundRect(
+            color = rectColor,
+            topLeft = Offset(barLeft, pTop + pageH * 0.425f),
+            size = Size(pageW * 0.725f, barHeight),
+            cornerRadius = barCorner
         )
-        drawLine(
-            color = lineColor,
-            start = Offset(pLeft + w * 0.08f, pTop + h * 0.41f),
-            end = Offset(pRight - w * 0.14f, pTop + h * 0.41f),
-            strokeWidth = w * 0.045f
+        drawRoundRect(
+            color = rectColor,
+            topLeft = Offset(barLeft, pTop + pageH * 0.625f),
+            size = Size(pageW * 0.615f, barHeight),
+            cornerRadius = barCorner
         )
 
-        // Small 4-point sparkle beside top-right
-        val sx = w * 0.80f
-        val sy = h * 0.23f
-        val sr = w * 0.11f
-        val inner = sr * 0.28f
+        // Crisp 4-point sparkle beside top-right
+        val sx = w * 0.785f
+        val sy = h * 0.235f
+        val sr = w * 0.105f
+        val inner = sr * 0.27f
         val sparkle = Path().apply {
             moveTo(sx, sy - sr)
             lineTo(sx + inner, sy - inner)

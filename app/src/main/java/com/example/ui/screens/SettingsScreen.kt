@@ -92,9 +92,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
@@ -102,6 +105,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
@@ -111,6 +115,7 @@ import com.example.model.PdfPageSize
 import com.example.model.ThemeMode
 import com.example.service.AppUpdaterInstaller
 import com.example.ui.components.AppUpdatesGlassCard
+import com.example.ui.components.GlassAccessibilityPrefs
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
 import com.example.ui.components.GlassFadeEdgeDirection
@@ -193,7 +198,7 @@ fun SettingsScreen(
         val targetY = appUpdatesCardTopPx ?: return@LaunchedEffect
         if (scrollToUpdates && !didScrollToUpdates && targetY > 0 && headerBodyHeightPx > 0) {
             didScrollToUpdates = true
-            val topPaddingPx = headerBodyHeightPx + with(density) { 12.dp.roundToPx() }
+            val topPaddingPx = headerBodyHeightPx + with(density) { 14.dp.roundToPx() }
             val scrollTarget = (targetY - topPaddingPx).coerceAtLeast(0)
             if (a11y.reduceMotion) {
                 scrollState.scrollTo(scrollTarget)
@@ -234,11 +239,11 @@ fun SettingsScreen(
                 isTablet = isTablet,
                 isLandscapeCompact = isLandscapeCompact
             )
-            val fadeEdgeHeightDp = 26.dp
+            val fadeEdgeHeightDp = 30.dp
             val bodyTopPaddingDp = if (headerBodyHeightPx > 0) {
-                with(density) { headerBodyHeightPx.toDp() } + 10.dp
+                with(density) { headerBodyHeightPx.toDp() } + 14.dp
             } else {
-                topSafeInsetDp + topGapDp + 62.dp + 10.dp
+                topSafeInsetDp + topGapDp + 76.dp + 14.dp
             }
 
             // Scrollable Settings Body (edge-to-edge behind pinned glass header)
@@ -1131,63 +1136,20 @@ fun SettingsScreen(
             }
 
             // Pinned Compact Liquid Glass Settings Header with Blur + Gradient Bottom Fade
-            Box(
+            SettingsGlassTopBar(
+                isDark = isDark,
+                a11y = a11y,
+                backdropLayer = backdropLayer,
+                fadeEdgeHeightDp = fadeEdgeHeightDp,
+                topSafeInsets = topSafeInsets,
+                topGapDp = topGapDp,
+                isScrolled = isScrolled,
+                onHeaderBodyHeightMeasured = { headerBodyHeightPx = it },
+                onNavigateBack = onNavigateBack,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-            ) {
-                GradientGlassOverlayBackdrop(
-                    isDark = isDark,
-                    a11y = a11y,
-                    backdropLayer = backdropLayer,
-                    fadeDirection = GlassFadeEdgeDirection.BOTTOM,
-                    fadeHeight = fadeEdgeHeightDp,
-                    blurRadius = 34.dp,
-                    backdropOffsetYPx = 0f,
-                    showHairline = isScrolled,
-                    modifier = Modifier.matchParentSize()
-                )
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { headerBodyHeightPx = it.height }
-                            .windowInsetsPadding(
-                                topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-                            )
-                            .padding(top = topGapDp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            IconButton(
-                                onClick = onNavigateBack,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("settings_back_button")
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Text(
-                                text = "Settings",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.fillMaxWidth().height(fadeEdgeHeightDp))
-                }
-            }
+            )
         }
     }
 
@@ -1518,6 +1480,89 @@ private fun openExternalUrl(
         context.startActivity(intent)
     } catch (_: Exception) {
         onError()
+    }
+}
+
+@Composable
+internal fun SettingsGlassTopBar(
+    isDark: Boolean,
+    a11y: GlassAccessibilityPrefs,
+    backdropLayer: GraphicsLayer?,
+    fadeEdgeHeightDp: Dp,
+    topSafeInsets: WindowInsets,
+    topGapDp: Dp,
+    isScrolled: Boolean,
+    onHeaderBodyHeightMeasured: (Int) -> Unit,
+    onNavigateBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier) {
+        GradientGlassOverlayBackdrop(
+            isDark = isDark,
+            a11y = a11y,
+            backdropLayer = backdropLayer,
+            fadeDirection = GlassFadeEdgeDirection.BOTTOM,
+            fadeHeight = fadeEdgeHeightDp,
+            blurRadius = 38.dp,
+            backdropOffsetYPx = 0f,
+            showHairline = isScrolled,
+            modifier = Modifier.matchParentSize()
+        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { onHeaderBodyHeightMeasured(it.height) }
+            ) {
+                // Absorb all touches in header & top/bottom padding so scrolled controls
+                // underneath remain unclickable while the Back button above stays active.
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                        .testTag("settings_header_touch_blocker")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(
+                            topSafeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                        )
+                        .padding(top = topGapDp + 8.dp, bottom = 10.dp)
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_back_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.fillMaxWidth().height(fadeEdgeHeightDp))
+        }
     }
 }
 

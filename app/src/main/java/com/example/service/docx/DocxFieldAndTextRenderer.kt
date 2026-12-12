@@ -371,9 +371,10 @@ internal object DocxFieldAndTextRenderer {
         val sb = StringBuilder()
 
         fun processChild(child: Element) {
-            when (child.tagName) {
-                "w:r" -> sb.append(renderRunWithFields(child, baseStyle, ctx, fieldStack, tabStops))
-                "m:oMath", "m:oMathPara" -> {
+            val childLocal = DocxDomUtils.localName(child)
+            when {
+                child.tagName == "w:r" -> sb.append(renderRunWithFields(child, baseStyle, ctx, fieldStack, tabStops))
+                childLocal == "oMath" || childLocal == "oMathPara" -> {
                     val top = fieldStack.lastOrNull()
                     if (top == null || !top.suppressCachedResult) {
                         sb.append(
@@ -383,41 +384,48 @@ internal object DocxFieldAndTextRenderer {
                         )
                     }
                 }
-                "w:fldSimple" -> {
+                child.tagName == "w:fldSimple" -> {
                     val instr = child.getAttribute("w:instr")
                     val resolved = evaluateFieldExpression(instr, ctx)
-                    if (resolved != null) {
-                        val firstRun = findFirstChild(child, "w:r")
-                        val rCss = firstRun?.let { computeRunCss(it, baseStyle, ctx) } ?: ""
-                        if (rCss.isNotEmpty()) sb.append("<span style=\"$rCss\">${escapeHtml(resolved)}</span>")
-                        else sb.append(escapeHtml(resolved))
-                    } else {
-                        for (j in 0 until child.childNodes.length) {
-                            val sub = child.childNodes.item(j) as? Element ?: continue
-                            processChild(sub)
+                    val eqHtml = if (resolved == null) DocxEqFieldParser.parseEqFieldToHtml(instr) else null
+                    val firstRun = findFirstChild(child, "w:r")
+                    val rCss = firstRun?.let { computeRunCss(it, baseStyle, ctx) } ?: ""
+                    when {
+                        resolved != null -> {
+                            if (rCss.isNotEmpty()) sb.append("<span style=\"$rCss\">${escapeHtml(resolved)}</span>")
+                            else sb.append(escapeHtml(resolved))
+                        }
+                        eqHtml != null -> {
+                            if (rCss.isNotEmpty()) sb.append("<span style=\"$rCss\">$eqHtml</span>")
+                            else sb.append(eqHtml)
+                        }
+                        else -> {
+                            for (j in 0 until child.childNodes.length) {
+                                val sub = child.childNodes.item(j) as? Element ?: continue
+                                processChild(sub)
+                            }
                         }
                     }
                 }
-                "w:hyperlink" -> {
+                child.tagName == "w:hyperlink" -> {
                     val rId = child.getAttribute("r:id")
                     val anchorName = child.getAttribute("w:anchor").takeIf { it.isNotBlank() }
                     val rel = ctx.relsMap[rId]
                     val inner = buildString {
-                        val nestedSb = StringBuilder()
                         val kids = child.childNodes
                         for (j in 0 until kids.length) {
                             val sub = kids.item(j) as? Element ?: continue
+                            val subLocal = DocxDomUtils.localName(sub)
                             if (sub.tagName == "w:r") {
-                                nestedSb.append(renderRunWithFields(sub, baseStyle, ctx, fieldStack, tabStops))
-                            } else if (sub.tagName == "m:oMath" || sub.tagName == "m:oMathPara") {
-                                nestedSb.append(
+                                append(renderRunWithFields(sub, baseStyle, ctx, fieldStack, tabStops))
+                            } else if (subLocal == "oMath" || subLocal == "oMathPara") {
+                                append(
                                     DocxOmmlRenderer.renderOmmlElementHtml(sub, ctx.editable) { r ->
                                         renderRunWithFields(r, baseStyle, ctx, fieldStack, tabStops)
                                     }
                                 )
                             }
                         }
-                        append(nestedSb.toString())
                     }
                     when {
                         rel != null && rel.isExternal && inner.isNotEmpty() ->
@@ -427,7 +435,7 @@ internal object DocxFieldAndTextRenderer {
                         else -> sb.append(inner)
                     }
                 }
-                "w:ins" -> {
+                child.tagName == "w:ins" -> {
                     for (j in 0 until child.childNodes.length) {
                         val sub = child.childNodes.item(j) as? Element ?: continue
                         if (ctx.showTrackedChanges) {
@@ -443,7 +451,7 @@ internal object DocxFieldAndTextRenderer {
                         }
                     }
                 }
-                "w:del" -> {
+                child.tagName == "w:del" -> {
                     if (ctx.showTrackedChanges) {
                         for (j in 0 until child.childNodes.length) {
                             val sub = child.childNodes.item(j) as? Element ?: continue
@@ -457,13 +465,13 @@ internal object DocxFieldAndTextRenderer {
                         }
                     }
                 }
-                "w:smartTag", "w:customXml" -> {
+                child.tagName == "w:smartTag" || child.tagName == "w:customXml" -> {
                     for (j in 0 until child.childNodes.length) {
                         val sub = child.childNodes.item(j) as? Element ?: continue
                         processChild(sub)
                     }
                 }
-                "w:sdt" -> {
+                child.tagName == "w:sdt" -> {
                     findFirstChild(child, "w:sdtContent")?.let { sdt ->
                         for (j in 0 until sdt.childNodes.length) {
                             val sub = sdt.childNodes.item(j) as? Element ?: continue
@@ -471,11 +479,19 @@ internal object DocxFieldAndTextRenderer {
                         }
                     }
                 }
-                "mc:AlternateContent" -> {
-                    val choice = findFirstChild(child, "mc:Choice") ?: findFirstChild(child, "mc:Fallback")
+                child.tagName == "mc:AlternateContent" -> {
+                    val choice = findFirstChild(child, "mc:Choice")
+                    val fallback = findFirstChild(child, "mc:Fallback")
+                    val beforeLen = sb.length
                     if (choice != null) {
                         for (j in 0 until choice.childNodes.length) {
                             val sub = choice.childNodes.item(j) as? Element ?: continue
+                            processChild(sub)
+                        }
+                    }
+                    if (sb.length == beforeLen && fallback != null) {
+                        for (j in 0 until fallback.childNodes.length) {
+                            val sub = fallback.childNodes.item(j) as? Element ?: continue
                             processChild(sub)
                         }
                     }
@@ -496,6 +512,16 @@ internal object DocxFieldAndTextRenderer {
             if (f.hyperlinkOpened) sb.append("</a>")
         }
         return sb.toString()
+    }
+
+    fun renderStandaloneRun(r: Element, ctx: DocxRenderContext): String {
+        return renderRunWithFields(
+            r = r,
+            pBase = ctx.resolveStyle(null),
+            ctx = ctx,
+            fieldStack = mutableListOf(),
+            tabStops = emptyList()
+        )
     }
 
     private fun renderRunWithFields(
@@ -551,12 +577,23 @@ internal object DocxFieldAndTextRenderer {
                                 val instr = top.instr.toString().trim()
                                 val computed = evaluateFieldExpression(instr, ctx)
                                 val hlTarget = extractHyperlinkFieldTarget(instr)
+                                val eqHtml = if (computed == null && hlTarget == null) {
+                                    DocxEqFieldParser.parseEqFieldToHtml(instr)
+                                } else null
                                 when {
                                     computed != null -> {
                                         val cssToUse = top.firstRunStyleCss.ifBlank { runCss }
                                         val renderedVal = if (cssToUse.isNotEmpty()) {
                                             "<span style=\"$cssToUse\">${escapeHtml(computed)}</span>"
                                         } else escapeHtml(computed)
+                                        out.append(renderedVal)
+                                        top.suppressCachedResult = true
+                                    }
+                                    eqHtml != null -> {
+                                        val cssToUse = top.firstRunStyleCss.ifBlank { runCss }
+                                        val renderedVal = if (cssToUse.isNotEmpty()) {
+                                            "<span style=\"$cssToUse\">$eqHtml</span>"
+                                        } else eqHtml
                                         out.append(renderedVal)
                                         top.suppressCachedResult = true
                                     }
@@ -572,13 +609,20 @@ internal object DocxFieldAndTextRenderer {
                             val top = fieldStack.removeLastOrNull()
                             if (top != null) {
                                 if (!top.inResultPhase) {
-                                    // Field with no `separate` node (e.g. `{ PAGE }` directly terminated by `end`)
-                                    val computed = evaluateFieldExpression(top.instr.toString().trim(), ctx)
+                                    // Field with no `separate` node (e.g. `{ PAGE }` or `{ EQ \f(1,2) }` terminated by `end`)
+                                    val instr = top.instr.toString().trim()
+                                    val computed = evaluateFieldExpression(instr, ctx)
+                                    val eqHtml = if (computed == null) DocxEqFieldParser.parseEqFieldToHtml(instr) else null
+                                    val cssToUse = top.firstRunStyleCss.ifBlank { runCss }
                                     if (computed != null) {
-                                        val cssToUse = top.firstRunStyleCss.ifBlank { runCss }
                                         out.append(
                                             if (cssToUse.isNotEmpty()) "<span style=\"$cssToUse\">${escapeHtml(computed)}</span>"
                                             else escapeHtml(computed)
+                                        )
+                                    } else if (eqHtml != null) {
+                                        out.append(
+                                            if (cssToUse.isNotEmpty()) "<span style=\"$cssToUse\">$eqHtml</span>"
+                                            else eqHtml
                                         )
                                     }
                                 }
@@ -601,6 +645,11 @@ internal object DocxFieldAndTextRenderer {
                         val computed = evaluateFieldExpression(txt, ctx)
                         if (computed != null) {
                             normalInner.append(escapeHtml(computed))
+                        } else {
+                            DocxEqFieldParser.parseEqFieldToHtml(txt)?.let { eqHtml ->
+                                flushNormalInner()
+                                out.append(if (runCss.isNotEmpty()) "<span style=\"$runCss\">$eqHtml</span>" else eqHtml)
+                            }
                         }
                     }
                 }
@@ -684,7 +733,7 @@ internal object DocxFieldAndTextRenderer {
                         }
                     )
                 }
-                "m:oMath", "m:oMathPara" -> {
+                "m:oMath", "m:oMathPara", "oMath", "oMathPara" -> {
                     flushNormalInner()
                     out.append(
                         DocxOmmlRenderer.renderOmmlElementHtml(child, ctx.editable) { innerRun ->
@@ -693,36 +742,37 @@ internal object DocxFieldAndTextRenderer {
                     )
                 }
                 "mc:AlternateContent" -> {
-                    val choice = findFirstChild(child, "mc:Choice") ?: findFirstChild(child, "mc:Fallback")
-                    choice?.let { ch ->
-                        val d = findFirstDescendant(ch, "w:drawing")
+                    fun renderAcBranch(branch: Element): String {
+                        val d = findFirstDescendant(branch, "w:drawing")
                         if (d != null) {
-                            flushNormalInner()
-                            out.append(
-                                DocxDrawingAndAnchorRenderer.renderDrawing(d, ctx.toAnchorContext()) { txbx ->
-                                    ctx.txbxRenderer?.invoke(txbx, ctx.copy(suppressEditIds = true, editable = false)) ?: ""
-                                }
-                            )
-                        } else {
-                            val pict = findFirstDescendant(ch, "w:pict") ?: findFirstDescendant(ch, "w:object")
-                            if (pict != null) {
-                                flushNormalInner()
-                                out.append(
-                                    DocxDrawingAndAnchorRenderer.renderVmlPictOrObject(pict, ctx.toAnchorContext(), posHalfPt) { txbx ->
-                                        ctx.txbxRenderer?.invoke(txbx, ctx.copy(suppressEditIds = true, editable = false)) ?: ""
-                                    }
-                                )
-                            } else {
-                                findFirstDescendant(ch, "m:oMath")?.let {
-                                    flushNormalInner()
-                                    out.append(
-                                        DocxOmmlRenderer.renderOmmlElementHtml(it, ctx.editable) { innerRun ->
-                                            renderRunWithFields(innerRun, pBase, ctx, fieldStack, tabStops)
-                                        }
-                                    )
-                                }
+                            val rendered = DocxDrawingAndAnchorRenderer.renderDrawing(d, ctx.toAnchorContext()) { txbx ->
+                                ctx.txbxRenderer?.invoke(txbx, ctx.copy(suppressEditIds = true, editable = false)) ?: ""
+                            }
+                            if (rendered.isNotBlank()) return rendered
+                        }
+                        val pict = findFirstDescendant(branch, "w:pict") ?: findFirstDescendant(branch, "w:object")
+                        if (pict != null) {
+                            val rendered = DocxDrawingAndAnchorRenderer.renderVmlPictOrObject(pict, ctx.toAnchorContext(), posHalfPt) { txbx ->
+                                ctx.txbxRenderer?.invoke(txbx, ctx.copy(suppressEditIds = true, editable = false)) ?: ""
+                            }
+                            if (rendered.isNotBlank()) return rendered
+                        }
+                        val omath = findFirstDescendant(branch, "m:oMath")
+                            ?: DocxDomUtils.findFirstChildByLocal(branch, "oMath")
+                        if (omath != null) {
+                            return DocxOmmlRenderer.renderOmmlElementHtml(omath, ctx.editable) { innerRun ->
+                                renderRunWithFields(innerRun, pBase, ctx, fieldStack, tabStops)
                             }
                         }
+                        return ""
+                    }
+                    val choice = findFirstChild(child, "mc:Choice")
+                    val fallback = findFirstChild(child, "mc:Fallback")
+                    val renderedChoice = choice?.let(::renderAcBranch).orEmpty()
+                    val rendered = renderedChoice.ifBlank { fallback?.let(::renderAcBranch).orEmpty() }
+                    if (rendered.isNotBlank()) {
+                        flushNormalInner()
+                        out.append(rendered)
                     }
                 }
             }
@@ -914,10 +964,27 @@ internal object DocxFieldAndTextRenderer {
             val children = node.childNodes
             for (i in 0 until children.length) {
                 val c = children.item(i) as? Element ?: continue
-                when (c.tagName) {
-                    "w:del" -> Unit // ignore deleted revisions in plain text
-                    "w:t", "w:delText" -> sb.append(c.textContent.orEmpty())
-                    "w:sym" -> {
+                val local = DocxDomUtils.localName(c)
+                when {
+                    c.tagName == "w:del" -> Unit // ignore deleted revisions in plain text
+                    c.tagName == "w:t" || c.tagName == "w:delText" -> sb.append(c.textContent.orEmpty())
+                    c.tagName == "w:fldSimple" -> {
+                        val eqPlain = DocxEqFieldParser.parseEqFieldToPlainText(c.getAttribute("w:instr"))
+                        if (eqPlain != null) {
+                            if (sb.isNotEmpty() && !sb.last().isWhitespace()) sb.append(' ')
+                            sb.append(eqPlain)
+                        } else {
+                            walk(c)
+                        }
+                    }
+                    c.tagName == "w:instrText" -> {
+                        val eqPlain = DocxEqFieldParser.parseEqFieldToPlainText(c.textContent.orEmpty())
+                        if (eqPlain != null) {
+                            if (sb.isNotEmpty() && !sb.last().isWhitespace()) sb.append(' ')
+                            sb.append(eqPlain)
+                        }
+                    }
+                    c.tagName == "w:sym" -> {
                         val hex = c.getAttribute("w:char")
                         val font = c.getAttribute("w:font")
                         val code = hex.toIntOrNull(16)
@@ -926,7 +993,7 @@ internal object DocxFieldAndTextRenderer {
                             sb.append(mapped)
                         }
                     }
-                    "m:oMath", "m:oMathPara" -> {
+                    local == "oMath" || local == "oMathPara" -> {
                         val eq = DocxOmmlRenderer.extractOmmlPlainText(c).trim()
                         if (eq.isNotEmpty()) {
                             if (sb.isNotEmpty() && !sb.last().isWhitespace()) sb.append(' ')

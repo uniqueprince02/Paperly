@@ -293,14 +293,20 @@ internal object DocxDrawingAndAnchorRenderer {
             return "<div style=\"$posCss\">${txbxRenderer(vTextbox)}</div>"
         }
 
-        if (imageData == null && node.tagName == "w:object") {
+        fun resolveOleFallbackHtml(): String? {
             val oleObj = findFirstChild(node, "o:OLEObject")
-            val oleRelId = oleObj?.getAttribute("r:id").orEmpty()
-            val oleTarget = ctx.relsMap[oleRelId]?.target
-            val oleBytes = oleTarget?.let { DocxDomUtils.findEntry(ctx.entries, "word/${it.removePrefix("/")}") }
-            val mtefHtml = oleBytes?.let { DocxMetafileAndMediaPipeline.tryRenderOleEquationFallbackHtml(it) }
-            if (mtefHtml != null) return mtefHtml
-            return ""
+                ?: DocxDomUtils.findFirstChildByLocal(node, "OLEObject")
+                ?: return null
+            val oleRelId = oleObj.getAttribute("r:id").ifBlank { DocxDomUtils.attrLocal(oleObj, "id") }
+            val oleTarget = ctx.relsMap[oleRelId]?.target ?: return null
+            val cleanTarget = oleTarget.removePrefix("/").removePrefix("../")
+            val entryPath = if (cleanTarget.startsWith("word/", ignoreCase = true)) cleanTarget else "word/$cleanTarget"
+            val oleBytes = DocxDomUtils.findEntry(ctx.entries, entryPath) ?: return null
+            return DocxMetafileAndMediaPipeline.tryRenderOleEquationFallbackHtml(oleBytes)
+        }
+
+        if (imageData == null && node.tagName == "w:object") {
+            return resolveOleFallbackHtml() ?: ""
         }
 
         val rId = imageData?.getAttribute("r:id")?.ifBlank { imageData.getAttribute("o:relid") } ?: return ""
@@ -310,13 +316,8 @@ internal object DocxDrawingAndAnchorRenderer {
         val hPt = vHeightPt ?: media?.heightPt
 
         if (media != null && !media.isDecodedImage) {
-            // Try OLE fallback if this was an Equation 3.0 object whose WMF failed on host
             if (node.tagName == "w:object") {
-                val oleRelId = findFirstChild(node, "o:OLEObject")?.getAttribute("r:id").orEmpty()
-                val oleTarget = ctx.relsMap[oleRelId]?.target
-                val oleBytes = oleTarget?.let { DocxDomUtils.findEntry(ctx.entries, "word/${it.removePrefix("/")}") }
-                val mtefHtml = oleBytes?.let { DocxMetafileAndMediaPipeline.tryRenderOleEquationFallbackHtml(it) }
-                if (mtefHtml != null) return mtefHtml
+                resolveOleFallbackHtml()?.let { return it }
             }
             return DocxMetafileAndMediaPipeline.neutralImagePlaceholderHtml(wPt, hPt)
         }

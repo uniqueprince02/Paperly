@@ -153,25 +153,43 @@ class DocxService {
             return rows
         }
 
+        fun appendEqText(eqText: String, sb: StringBuilder) {
+            val trimmed = eqText.trim()
+            if (trimmed.isNotEmpty()) {
+                if (sb.isNotEmpty() && !sb.last().isWhitespace()) sb.append(' ')
+                sb.append(trimmed)
+            }
+        }
+
         fun visitBodyNode(container: Element) {
             val children = container.childNodes
             for (i in 0 until children.length) {
                 val el = children.item(i) as? Element ?: continue
-                when (el.tagName) {
-                    "w:tbl" -> {
+                val local = DocxDomUtils.localName(el)
+                when {
+                    el.tagName == "w:tbl" -> {
                         val rows = extractTableRows(el)
                         if (rows.isNotEmpty()) {
                             blocks.add(RichBlock(type = RichBlockType.TABLE, tableRows = rows))
                         }
                     }
-                    "w:sdt" -> {
+                    local == "oMath" || local == "oMathPara" -> {
+                        val eq = DocxOmmlRenderer.extractOmmlPlainText(el).trim()
+                        if (eq.isNotEmpty()) {
+                            blocks.add(RichBlock(type = RichBlockType.PARAGRAPH, text = eq, alignment = BlockAlignment.CENTER))
+                        }
+                    }
+                    el.tagName == "w:sdt" -> {
                         findFirstChild(el, "w:sdtContent")?.let { visitBodyNode(it) }
                     }
-                    "mc:AlternateContent" -> {
-                        val choice = findFirstChild(el, "mc:Choice") ?: findFirstChild(el, "mc:Fallback")
-                        if (choice != null) visitBodyNode(choice)
+                    el.tagName == "mc:AlternateContent" -> {
+                        val beforeCount = blocks.size
+                        findFirstChild(el, "mc:Choice")?.let { visitBodyNode(it) }
+                        if (blocks.size == beforeCount) {
+                            findFirstChild(el, "mc:Fallback")?.let { visitBodyNode(it) }
+                        }
                     }
-                    "w:p" -> {
+                    el.tagName == "w:p" -> {
                         val pPr = findFirstChild(el, "w:pPr")
                         val pStyle = pPr?.let { findFirstChild(it, "w:pStyle") }?.getAttribute("w:val").orEmpty()
                         val baseStyle = ctx.resolveStyle(pStyle.ifBlank { null })
@@ -243,6 +261,9 @@ class DocxService {
                                 val rc = rChildren.item(j) as? Element ?: continue
                                 when (rc.tagName) {
                                     "w:t", "w:delText" -> textSb.append(rc.textContent.orEmpty())
+                                    "w:instrText" -> com.example.service.docx.DocxEqFieldParser.parseEqFieldToPlainText(rc.textContent.orEmpty())?.let {
+                                        appendEqText(it, textSb)
+                                    }
                                     "w:sym" -> {
                                         val hex = rc.getAttribute("w:char")
                                         val font = rc.getAttribute("w:font")
@@ -316,47 +337,59 @@ class DocxService {
                         val pChildren = el.childNodes
                         for (j in 0 until pChildren.length) {
                             val pc = pChildren.item(j) as? Element ?: continue
-                            when (pc.tagName) {
-                                "w:r" -> processRunElement(pc)
-                                "m:oMath", "m:oMathPara" -> {
-                                    val eqText = DocxOmmlRenderer.extractOmmlPlainText(pc).trim()
-                                    if (eqText.isNotEmpty()) {
-                                        if (textSb.isNotEmpty() && !textSb.last().isWhitespace()) textSb.append(' ')
-                                        textSb.append(eqText)
-                                    }
+                            val pcLocal = DocxDomUtils.localName(pc)
+                            when {
+                                pc.tagName == "w:r" -> processRunElement(pc)
+                                pc.tagName == "w:fldSimple" -> {
+                                    val eqPlain = com.example.service.docx.DocxEqFieldParser.parseEqFieldToPlainText(pc.getAttribute("w:instr"))
+                                    if (eqPlain != null) appendEqText(eqPlain, textSb)
+                                    else findFirstChild(pc, "w:r")?.let(::processRunElement)
                                 }
-                                "mc:AlternateContent" -> {
-                                    val choice = findFirstChild(pc, "mc:Choice") ?: findFirstChild(pc, "mc:Fallback")
-                                    if (choice != null) {
-                                        for (k in 0 until choice.childNodes.length) {
-                                            val cc = choice.childNodes.item(k) as? Element ?: continue
-                                            when (cc.tagName) {
-                                                "w:r" -> processRunElement(cc)
-                                                "m:oMath", "m:oMathPara" -> {
-                                                    val eqText = DocxOmmlRenderer.extractOmmlPlainText(cc).trim()
-                                                    if (eqText.isNotEmpty()) {
-                                                        if (textSb.isNotEmpty() && !textSb.last().isWhitespace()) textSb.append(' ')
-                                                        textSb.append(eqText)
-                                                    }
+                                pcLocal == "oMath" || pcLocal == "oMathPara" -> {
+                                    appendEqText(DocxOmmlRenderer.extractOmmlPlainText(pc), textSb)
+                                }
+                                pc.tagName == "mc:AlternateContent" -> {
+                                    fun processAcBranch(branch: Element) {
+                                        for (k in 0 until branch.childNodes.length) {
+                                            val cc = branch.childNodes.item(k) as? Element ?: continue
+                                            val ccLocal = DocxDomUtils.localName(cc)
+                                            when {
+                                                cc.tagName == "w:r" -> processRunElement(cc)
+                                                ccLocal == "oMath" || ccLocal == "oMathPara" -> {
+                                                    appendEqText(DocxOmmlRenderer.extractOmmlPlainText(cc), textSb)
                                                 }
                                             }
                                         }
                                     }
+                                    val beforeLen = textSb.length
+                                    val beforeImgs = extractedImages.size
+                                    findFirstChild(pc, "mc:Choice")?.let(::processAcBranch)
+                                    if (textSb.length == beforeLen && extractedImages.size == beforeImgs) {
+                                        findFirstChild(pc, "mc:Fallback")?.let(::processAcBranch)
+                                    }
                                 }
-                                "w:hyperlink" -> {
+                                pc.tagName == "w:hyperlink" -> {
                                     val rId = pc.getAttribute("r:id")
                                     val rel = relsMap[rId]
                                     if (rel != null && rel.isExternal) pLinkUrl = rel.target
                                     for (k in 0 until pc.childNodes.length) {
                                         val hr = pc.childNodes.item(k) as? Element ?: continue
+                                        val hrLocal = DocxDomUtils.localName(hr)
                                         if (hr.tagName == "w:r") processRunElement(hr)
+                                        else if (hrLocal == "oMath" || hrLocal == "oMathPara") {
+                                            appendEqText(DocxOmmlRenderer.extractOmmlPlainText(hr), textSb)
+                                        }
                                     }
                                 }
-                                "w:sdt" -> {
+                                pc.tagName == "w:sdt" -> {
                                     findFirstChild(pc, "w:sdtContent")?.let { sdt ->
                                         for (k in 0 until sdt.childNodes.length) {
                                             val sr = sdt.childNodes.item(k) as? Element ?: continue
+                                            val srLocal = DocxDomUtils.localName(sr)
                                             if (sr.tagName == "w:r") processRunElement(sr)
+                                            else if (srLocal == "oMath" || srLocal == "oMathPara") {
+                                                appendEqText(DocxOmmlRenderer.extractOmmlPlainText(sr), textSb)
+                                            }
                                         }
                                     }
                                 }
